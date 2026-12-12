@@ -1,0 +1,607 @@
+//! `0700` 安全状态目录、`0600` 原子凭据落盘（同目录临时文件 `fsync -> rename -> 父目录 fsync`）
+//! 与 SQLite `WAL` + `PRAGMA synchronous = FULL` 本地持久化账本。
+
+use crate::error::ClientError;
+use atlink_core::{
+    Ed25519KeyPair, LocalAckDecision, LocalAckInput, RedactedSecret, TrustedKeyRing,
+    crypto::encode_hex_lower, evaluate_local_delivery_ack, wire::TurnFinalizedParams,
+};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use ring::rand::{SecureRandom, SystemRandom};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use std::fs::{self, File, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// 凭据文件名（位于 `0700` 状态目录内，文件权限 `0600`）。
+pub const IDENTITY_FILE_NAME: &str = "identity.json";
+
+/// SQLite 账本文件名（位于 `0700` 状态目录内，文件及 `-wal`/`-shm` 均受 `0700` 目录与 `0600` 保护）。
+pub const LEDGER_FILE_NAME: &str = "ledger.sqlite";
+
+static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// 使用 CSPRNG 生成指定字节长度的小写十六进制随机标识（如 `ledgerId`、`instanceId`）。
+pub fn generate_random_hex_id(byte_len: usize) -> Result<String, ClientError> {
+    let mut buf = vec![0u8; byte_len];
+    SystemRandom::new()
+        .fill(&mut buf)
+        .map_err(|_| ClientError::BindFailed("系统 CSPRNG 生成随机 ID 失败".into()))?;
+    Ok(encode_hex_lower(&buf))
+}
+
+/// 确保状态目录存在且在 Unix 平台上强制锁定为 `0700` 权限。
+pub fn ensure_secure_dir_0700(dir: &Path) -> Result<(), ClientError> {
+    if !dir.exists() {
+        fs::create_dir_all(dir)?;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+/// 若文件存在，在 Unix 平台上强制收紧权限为 `0600`。
+pub fn enforce_file_mode_0600(path: &Path) -> Result<(), ClientError> {
+    #[cfg(unix)]
+    if path.exists() {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
+/// 原子持久化敏感文件：
+/// 1. 确保父目录 `0700`；
+/// 2. 在同目录以 `create_new` + `0600` 创建临时文件，杜绝权限时间窗；
+/// 3. 写入完整内容并 `fsync`；
+/// 4. 原子 `rename` 覆盖目标路径；
+/// 5. 对父目录执行 `fsync` 确保目录项落盘。
+pub fn atomic_write_0600(path: &Path, bytes: &[u8]) -> Result<(), ClientError> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| ClientError::BindFailed("目标文件缺少父目录".into()))?;
+    ensure_secure_dir_0700(parent)?;
+
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("secret");
+    let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = parent.join(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
+
+    let write_res = write_and_fsync_temp_0600(&tmp_path, bytes);
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+
+    if let Err(err) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(ClientError::Io(err));
+    }
+
+    enforce_file_mode_0600(path)?;
+    sync_parent_dir(parent)?;
+    Ok(())
+}
+
+fn write_and_fsync_temp_0600(tmp_path: &Path, bytes: &[u8]) -> Result<(), ClientError> {
+    let mut opts = OpenOptions::new();
+    opts.create_new(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts.open(tmp_path)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    Ok(())
+}
+
+fn sync_parent_dir(parent: &Path) -> Result<(), ClientError> {
+    #[cfg(unix)]
+    {
+        let dir = File::open(parent)?;
+        dir.sync_all()?;
+    }
+    #[cfg(not(unix))]
+    let _ = parent;
+    Ok(())
+}
+
+/// 绑定完成后原子落盘在 `0600` `identity.json` 中的本机身份与信任锚。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BoundIdentity {
+    pub hub_url: String,
+    pub discovery_url: String,
+    pub agent_id: String,
+    pub agent_token: Option<RedactedSecret>,
+    pub ledger_id: String,
+    pub instance_id: String,
+    pub host_signing_pkcs8_base64: RedactedSecret,
+    pub keyring: TrustedKeyRing,
+}
+
+impl BoundIdentity {
+    /// 构造并落盘新绑定身份。
+    pub fn save_to_dir(&self, state_dir: &Path) -> Result<PathBuf, ClientError> {
+        let path = state_dir.join(IDENTITY_FILE_NAME);
+        let payload = serde_json::to_vec_pretty(self)?;
+        atomic_write_0600(&path, &payload)?;
+        Ok(path)
+    }
+
+    /// 从状态目录加载本机绑定身份。
+    pub fn load_from_dir(state_dir: &Path) -> Result<Self, ClientError> {
+        let path = state_dir.join(IDENTITY_FILE_NAME);
+        if !path.exists() {
+            return Err(ClientError::MissingCredentials("未找到 identity.json"));
+        }
+        let bytes = fs::read(&path)?;
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+
+    /// 载入本机 Ed25519 宿主签名密钥对。
+    pub fn host_keypair(&self) -> Result<Ed25519KeyPair, ClientError> {
+        let pkcs8 = BASE64_STANDARD
+            .decode(self.host_signing_pkcs8_base64.expose_for_bearer_header())
+            .map_err(|_| atlink_core::CoreError::InvalidBase64)?;
+        Ok(Ed25519KeyPair::from_pkcs8(&pkcs8)?)
+    }
+
+    /// 读取当前有效 `agentToken`，若已被吊销清空则报错。
+    pub fn require_agent_token(&self) -> Result<&RedactedSecret, ClientError> {
+        self.agent_token
+            .as_ref()
+            .filter(|tok| !tok.is_empty())
+            .ok_or(ClientError::MissingCredentials("agentToken 已被吊销或清空"))
+    }
+
+    /// 长期凭据被吊销（`4001`/`4003`/`token_revoked`）时原子清空 `agentToken` 并持久化。
+    pub fn clear_agent_token_and_save(&mut self, state_dir: &Path) -> Result<(), ClientError> {
+        self.agent_token = None;
+        self.save_to_dir(state_dir)?;
+        Ok(())
+    }
+}
+
+/// 基于 SQLite（`WAL` + `synchronous = FULL` + `0700`/`0600`）的本机持久化去重与补交账本。
+pub struct LocalLedger {
+    conn: Connection,
+    db_path: PathBuf,
+}
+
+impl LocalLedger {
+    /// 在指定 `0700` 状态目录内打开或初始化 `ledger.sqlite`。
+    pub fn open(state_dir: &Path, ledger_id: &str) -> Result<Self, ClientError> {
+        ensure_secure_dir_0700(state_dir)?;
+        let db_path = state_dir.join(LEDGER_FILE_NAME);
+        let conn = Connection::open(&db_path)?;
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = FULL;
+             PRAGMA busy_timeout = 5000;
+             PRAGMA foreign_keys = ON;
+             CREATE TABLE IF NOT EXISTS meta (
+                 key TEXT PRIMARY KEY,
+                 value TEXT NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS deliveries (
+                 delivery_id TEXT PRIMARY KEY,
+                 session_id TEXT NOT NULL,
+                 turn_token TEXT NOT NULL,
+                 status TEXT NOT NULL,
+                 created_at_ms INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS pending_finalized (
+                 delivery_id TEXT PRIMARY KEY,
+                 payload_json TEXT NOT NULL,
+                 created_at_ms INTEGER NOT NULL
+             );",
+        )?;
+        enforce_sqlite_files_0600(&db_path)?;
+
+        let mut ledger = Self { conn, db_path };
+        ledger.init_meta_if_absent(ledger_id)?;
+        Ok(ledger)
+    }
+
+    /// 获取账本路径。
+    pub fn db_path(&self) -> &Path {
+        &self.db_path
+    }
+
+    /// 查询持久化的 `ledgerId`。
+    pub fn ledger_id(&self) -> Result<String, ClientError> {
+        self.get_meta("ledger_id")?
+            .ok_or(ClientError::MissingCredentials("账本缺少 ledger_id"))
+    }
+
+    /// 查询最近一次握手提交的 `lastCommittedLeaseEpoch`。
+    pub fn last_committed_lease_epoch(&self) -> Result<u64, ClientError> {
+        Ok(self
+            .get_meta("last_committed_lease_epoch")?
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(0))
+    }
+
+    /// 查询最近一次 Hub 确认落库的 `lastAckedSeq`。
+    pub fn last_acked_seq(&self) -> Result<u64, ClientError> {
+        Ok(self
+            .get_meta("last_acked_seq")?
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(0))
+    }
+
+    /// WebSocket 握手生效瞬间原子持久化 `lastCommittedLeaseEpoch`（规范 §3.3）。
+    pub fn commit_lease_epoch(&mut self, epoch: u64) -> Result<(), ClientError> {
+        let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute(
+            "INSERT INTO meta (key, value) VALUES ('last_committed_lease_epoch', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![epoch.to_string()],
+        )?;
+        tx.commit()?;
+        enforce_sqlite_files_0600(&self.db_path)?;
+        Ok(())
+    }
+
+    /// 收到 `session/prompt` 时：先查去重账本、占有限队列槽并 `synchronous=FULL` 落盘，
+    /// 仅在落盘提交成功后准回 `Accepted` / `BusyQueued`，满槽必回 `Rejected(queue_full)`（AL-I7）。
+    pub fn record_delivery_and_reserve_slot(
+        &mut self,
+        delivery_id: &str,
+        session_id: &str,
+        turn_token: &str,
+        queue_capacity: usize,
+        active_turn_running: bool,
+        now_ms: u64,
+    ) -> Result<LocalAckDecision, ClientError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+
+        let exists: Option<String> = tx
+            .query_row(
+                "SELECT status FROM deliveries WHERE delivery_id = ?1",
+                params![delivery_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if exists.is_some() {
+            return Ok(evaluate_local_delivery_ack(LocalAckInput {
+                already_in_dedup_ledger: true,
+                active_turn_running,
+                queue_len: 0,
+                queue_capacity,
+                fsync_committed: false,
+            })?);
+        }
+
+        let in_flight: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM deliveries WHERE status IN ('accepted', 'busy_queued')",
+            [],
+            |row| row.get(0),
+        )?;
+        let queue_len = usize::try_from(in_flight.max(0)).unwrap_or(usize::MAX);
+        if queue_len >= queue_capacity {
+            return Ok(evaluate_local_delivery_ack(LocalAckInput {
+                already_in_dedup_ledger: false,
+                active_turn_running,
+                queue_len,
+                queue_capacity,
+                fsync_committed: false,
+            })?);
+        }
+
+        let status_label = if active_turn_running {
+            "busy_queued"
+        } else {
+            "accepted"
+        };
+        tx.execute(
+            "INSERT INTO deliveries (delivery_id, session_id, turn_token, status, created_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![delivery_id, session_id, turn_token, status_label, now_ms as i64],
+        )?;
+        tx.commit()?;
+        enforce_sqlite_files_0600(&self.db_path)?;
+
+        Ok(evaluate_local_delivery_ack(LocalAckInput {
+            already_in_dedup_ledger: false,
+            active_turn_running,
+            queue_len,
+            queue_capacity,
+            fsync_committed: true,
+        })?)
+    }
+
+    /// 列出所有仍在途或排队的 `deliveryId`（用于 `_cn.at/lifecycle/ready` 对账）。
+    pub fn known_in_flight_deliveries(&self) -> Result<Vec<String>, ClientError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT delivery_id FROM deliveries
+             WHERE status IN ('accepted', 'busy_queued')
+             ORDER BY created_at_ms ASC",
+        )?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        let mut ids = Vec::new();
+        for id in rows {
+            ids.push(id?);
+        }
+        Ok(ids)
+    }
+
+    /// 标记失败派活：保留去重记录防重复执行，同时置 `status = 'failed'` 释放队列槽并移出在途集合。
+    pub fn mark_failed(&mut self, delivery_id: &str) -> Result<(), ClientError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute(
+            "UPDATE deliveries SET status = 'failed' WHERE delivery_id = ?1",
+            params![delivery_id],
+        )?;
+        tx.commit()?;
+        enforce_sqlite_files_0600(&self.db_path)?;
+        Ok(())
+    }
+
+    /// 回合完成后原子持久化待确认 `_cn.at/turn/finalized` 并释放队列槽位。
+    pub fn mark_completed_and_queue_finalized(
+        &mut self,
+        params_payload: &TurnFinalizedParams,
+        now_ms: u64,
+    ) -> Result<(), ClientError> {
+        let json = serde_json::to_string(params_payload)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute(
+            "UPDATE deliveries SET status = 'completed' WHERE delivery_id = ?1",
+            params![params_payload.delivery_id],
+        )?;
+        tx.execute(
+            "INSERT OR REPLACE INTO pending_finalized (delivery_id, payload_json, created_at_ms)
+             VALUES (?1, ?2, ?3)",
+            params![params_payload.delivery_id, json, now_ms as i64],
+        )?;
+        tx.commit()?;
+        enforce_sqlite_files_0600(&self.db_path)?;
+        Ok(())
+    }
+
+    /// 按时间顺序列出全部尚未获 Hub 确认的 `_cn.at/turn/finalized`（用于重连 Step 3 补交）。
+    pub fn list_pending_finalized(&self) -> Result<Vec<TurnFinalizedParams>, ClientError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT payload_json FROM pending_finalized ORDER BY created_at_ms ASC",
+        )?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for raw in rows {
+            out.push(serde_json::from_str(&raw?)?);
+        }
+        Ok(out)
+    }
+
+    /// Hub 确认 `_cn.at/turn/finalized` 并返回 `msgSeq` 后，原子删除待补交记录并推进 `lastAckedSeq`。
+    pub fn confirm_finalized_acked(
+        &mut self,
+        delivery_id: &str,
+        msg_seq: u64,
+    ) -> Result<(), ClientError> {
+        let prev_seq = self.last_acked_seq()?;
+        let next_seq = prev_seq.max(msg_seq);
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute(
+            "DELETE FROM pending_finalized WHERE delivery_id = ?1",
+            params![delivery_id],
+        )?;
+        tx.execute(
+            "INSERT INTO meta (key, value) VALUES ('last_acked_seq', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![next_seq.to_string()],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn init_meta_if_absent(&mut self, ledger_id: &str) -> Result<(), ClientError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute(
+            "INSERT OR IGNORE INTO meta (key, value) VALUES ('ledger_id', ?1)",
+            params![ledger_id],
+        )?;
+        tx.execute(
+            "INSERT OR IGNORE INTO meta (key, value) VALUES ('last_committed_lease_epoch', '0')",
+            [],
+        )?;
+        tx.execute(
+            "INSERT OR IGNORE INTO meta (key, value) VALUES ('last_acked_seq', '0')",
+            [],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn get_meta(&self, key: &str) -> Result<Option<String>, ClientError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT value FROM meta WHERE key = ?1",
+                params![key],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+}
+
+fn enforce_sqlite_files_0600(db_path: &Path) -> Result<(), ClientError> {
+    enforce_file_mode_0600(db_path)?;
+    let base = db_path.as_os_str().to_string_lossy();
+    enforce_file_mode_0600(Path::new(&format!("{base}-wal")))?;
+    enforce_file_mode_0600(Path::new(&format!("{base}-shm")))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use atlink_core::{AssuranceLevel, Ed25519KeyPair, TrustedOwnerKey};
+
+    fn make_temp_state_dir(tag: &str) -> PathBuf {
+        let suffix = generate_random_hex_id(8).unwrap();
+        let dir = std::env::temp_dir().join(format!("atlink-client-test-{tag}-{suffix}"));
+        ensure_secure_dir_0700(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn identity_atomic_write_enforces_0700_dir_and_0600_file_permissions() {
+        let dir = make_temp_state_dir("perm");
+        let (pkcs8, host_kp) = Ed25519KeyPair::generate().unwrap();
+        let owner_kp = Ed25519KeyPair::from_seed(&[0x55; 32]).unwrap();
+        let mut identity = BoundIdentity {
+            hub_url: "https://link.example.test".into(),
+            discovery_url: "https://link.example.test/link/v0/endpoint".into(),
+            agent_id: "ag-1".into(),
+            agent_token: Some(RedactedSecret::new("tok-secret")),
+            ledger_id: "ledger-1".into(),
+            instance_id: "inst-1".into(),
+            host_signing_pkcs8_base64: RedactedSecret::new(
+                BASE64_STANDARD.encode(pkcs8.expose_bytes()),
+            ),
+            keyring: TrustedKeyRing::with_anchor(TrustedOwnerKey {
+                key_id: owner_kp.public_key().default_key_id(),
+                public_key: owner_kp.public_key(),
+                assurance_level: AssuranceLevel::Aal1HubHosted,
+            }),
+        };
+
+        let path = identity.save_to_dir(&dir).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let dir_mode = fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+            let file_mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(dir_mode, 0o700);
+            assert_eq!(file_mode, 0o600);
+        }
+
+        let loaded = BoundIdentity::load_from_dir(&dir).unwrap();
+        assert_eq!(loaded.host_keypair().unwrap().public_key(), host_kp.public_key());
+
+        identity.clear_agent_token_and_save(&dir).unwrap();
+        let reloaded = BoundIdentity::load_from_dir(&dir).unwrap();
+        assert!(reloaded.require_agent_token().is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sqlite_ledger_enforces_dedup_queue_cap_wal_and_pending_finalized_recovery() {
+        let dir = make_temp_state_dir("ledger");
+        let mut ledger = LocalLedger::open(&dir, "ledger-abc").unwrap();
+
+        ledger.commit_lease_epoch(7).unwrap();
+        assert_eq!(ledger.last_committed_lease_epoch().unwrap(), 7);
+
+        // 队列容量 2：首发 accepted、次发 busy_queued、重发 duplicate、满槽 rejected(queue_full)
+        assert_eq!(
+            ledger
+                .record_delivery_and_reserve_slot("d-1", "s-1", "t-1", 2, false, 100)
+                .unwrap(),
+            LocalAckDecision::Accepted
+        );
+        assert_eq!(
+            ledger
+                .record_delivery_and_reserve_slot("d-1", "s-1", "t-1", 2, true, 101)
+                .unwrap(),
+            LocalAckDecision::Duplicate
+        );
+        assert_eq!(
+            ledger
+                .record_delivery_and_reserve_slot("d-2", "s-1", "t-2", 2, true, 102)
+                .unwrap(),
+            LocalAckDecision::BusyQueued
+        );
+        assert_eq!(
+            ledger
+                .record_delivery_and_reserve_slot("d-3", "s-1", "t-3", 2, true, 103)
+                .unwrap(),
+            LocalAckDecision::Rejected {
+                reason: "queue_full"
+            }
+        );
+        assert_eq!(
+            ledger.known_in_flight_deliveries().unwrap(),
+            vec!["d-1".to_string(), "d-2".to_string()]
+        );
+
+        // 完工后落盘 pending_finalized 并释放队列槽位，支持重开连接补交
+        let fin = TurnFinalizedParams {
+            delivery_id: "d-1".into(),
+            session_id: "s-1".into(),
+            turn_token: "t-1".into(),
+            stop_reason: "end_turn".into(),
+            final_text: "done".into(),
+            truncated: false,
+            steps_summary: vec!["step1".into()],
+        };
+        ledger.mark_completed_and_queue_finalized(&fin, 200).unwrap();
+        drop(ledger);
+
+        let mut reopened = LocalLedger::open(&dir, "ignored-existing").unwrap();
+        assert_eq!(reopened.ledger_id().unwrap(), "ledger-abc");
+        assert_eq!(reopened.last_committed_lease_epoch().unwrap(), 7);
+        assert_eq!(reopened.list_pending_finalized().unwrap(), vec![fin]);
+        assert_eq!(
+            reopened.known_in_flight_deliveries().unwrap(),
+            vec!["d-2".to_string()]
+        );
+
+        reopened.confirm_finalized_acked("d-1", 55).unwrap();
+        assert!(reopened.list_pending_finalized().unwrap().is_empty());
+        assert_eq!(reopened.last_acked_seq().unwrap(), 55);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sqlite_ledger_mark_failed_releases_slot_while_preserving_dedup() {
+        let dir = make_temp_state_dir("ledger-fail");
+        let mut ledger = LocalLedger::open(&dir, "ledger-fail").unwrap();
+        assert_eq!(
+            ledger
+                .record_delivery_and_reserve_slot("d-fail", "s-1", "t-1", 1, false, 100)
+                .unwrap(),
+            LocalAckDecision::Accepted
+        );
+        ledger.mark_failed("d-fail").unwrap();
+        assert!(ledger.known_in_flight_deliveries().unwrap().is_empty());
+        assert_eq!(
+            ledger
+                .record_delivery_and_reserve_slot("d-fail", "s-1", "t-1", 1, false, 101)
+                .unwrap(),
+            LocalAckDecision::Duplicate
+        );
+        assert_eq!(
+            ledger
+                .record_delivery_and_reserve_slot("d-next", "s-1", "t-2", 1, false, 102)
+                .unwrap(),
+            LocalAckDecision::Accepted
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

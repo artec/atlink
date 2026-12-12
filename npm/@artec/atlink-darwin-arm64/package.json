@@ -1,0 +1,9 @@
+{
+  "name": "@artec/atlink-darwin-arm64",
+  "version": "0.1.0",
+  "description": "Prebuilt ATLink CLI binary for macOS arm64",
+  "license": "MIT",
+  "os": ["darwin"],
+  "cpu": ["arm64"],
+  "files": ["bin/atlink"]
+}

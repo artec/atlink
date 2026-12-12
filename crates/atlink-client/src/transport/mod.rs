@@ -1,0 +1,1081 @@
+//! 同步阻塞动态发现、WebSocket 反向拨号、§3.4 严格重连序、Pong 心跳自检、
+//! 3 秒落盘 ACK、分片重组与权限审批单飞六检引擎（零 Tokio）。
+
+pub mod worker;
+
+use crate::backend::{AgentBackend, BackendPermissionRequest, CancelHandle};
+use crate::bind::{
+    build_blocking_http_agent, build_domain_fence, ensure_rustls_ring_provider,
+    post_json_with_bearer,
+};
+use crate::error::ClientError;
+use crate::storage::{BoundIdentity, LocalLedger, generate_random_hex_id};
+use crate::transport::worker::{
+    WorkerCommand, WorkerHandle, WorkerHeartbeat, WorkerOutbound, now_epoch_ms,
+    spawn_backend_worker,
+};
+use atlink_core::{
+    AcpPermissionOutcome, AcpPermissionResponse, ChunkReassembler, ClientConfig, ConflictPolicy,
+    DEFAULT_FINAL_TEXT_MAX_BYTES, DeliveryAckStatus, DomainFence, Ed25519KeyPair,
+    Ed25519Signature, ErrorDisposition, FrameChunk, HttpEndpointKind, JsonRpcFrame, JsonRpcId,
+    LocalAckDecision, LocalDecisionSource, OutboundScrubber, PROTOCOL_VERSION,
+    PendingPermissionSlot, PermRequestSignInput, PermissionPolicy, PermissionSingleFlight,
+    RedactedSecret, RemotePermissionApproval, canonical_json, classify_http_error,
+    classify_ws_close, crypto::sign_permission_request, filter_outbound_permission_options,
+    sha256_hex_lower, split_into_chunks,
+    wire::{
+        CAP_DELIVERY_FINALIZED, CAP_FRAME_CHUNK, ClientSoftwareInfo, DeliveryAckParams,
+        EndpointDiscoveryRequest, EndpointDiscoveryResponse, JSONRPC_INVALID_PARAMS,
+        LifecycleReadyParams, META_APPROVAL_KEY_ID, META_APPROVAL_SIG, META_EXPIRES_AT_MS,
+        META_HOST_SIG_BASE64, META_SUMMARY_SHA256, METHOD_DELIVERY_ACK, METHOD_FRAME_CHUNK,
+        METHOD_LIFECYCLE_READY, METHOD_PERMISSION_RESOLVED, METHOD_TURN_FINALIZED,
+        PermissionResolvedParams, TurnFinalizedParams,
+    },
+};
+use serde_json::{Map, Value, json};
+use std::collections::{HashMap, HashSet};
+use std::io::ErrorKind;
+use std::net::TcpStream;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::thread;
+use std::time::Duration;
+use tungstenite::client::IntoClientRequest;
+use tungstenite::http::header::{AUTHORIZATION, HeaderValue};
+use tungstenite::protocol::WebSocketConfig;
+use tungstenite::stream::MaybeTlsStream;
+use tungstenite::{Message, WebSocket};
+
+type ClientWs = WebSocket<MaybeTlsStream<TcpStream>>;
+type HeartbeatHook = Arc<dyn Fn(&WorkerHeartbeat) + Send + Sync>;
+
+/// 本地 TUI/Workbench 抢答权限事件（供单飞封口与双发 `$/cancel_request` + `_cn.at/permission/resolved`）。
+#[derive(Debug, Clone)]
+pub struct LocalPermissionCommand {
+    pub perm_request_id: String,
+    pub option_id: String,
+    pub source: LocalDecisionSource,
+}
+
+/// 反向拨号运行配置。
+#[derive(Debug, Clone)]
+pub struct ReverseDialConfig {
+    pub state_dir: PathBuf,
+    pub software: ClientSoftwareInfo,
+    pub conflict_policy: ConflictPolicy,
+    pub permission_policy: PermissionPolicy,
+    pub scrubber: OutboundScrubber,
+    pub queue_capacity: usize,
+    pub final_text_max_bytes: usize,
+    pub allow_loopback: bool,
+    pub max_reconnect_attempts: Option<u32>,
+    pub worker_heartbeat_stale_ms_override: Option<u64>,
+}
+
+impl ReverseDialConfig {
+    /// 创建带默认安全参数的反向拨号配置。
+    pub fn new(state_dir: PathBuf, software: ClientSoftwareInfo, scrubber: OutboundScrubber) -> Self {
+        Self {
+            state_dir,
+            software,
+            conflict_policy: ConflictPolicy::Reject,
+            permission_policy: PermissionPolicy::default(),
+            scrubber,
+            queue_capacity: 16,
+            final_text_max_bytes: DEFAULT_FINAL_TEXT_MAX_BYTES,
+            allow_loopback: false,
+            max_reconnect_attempts: None,
+            worker_heartbeat_stale_ms_override: None,
+        }
+    }
+}
+
+/// 动态发现端点：携带 `Authorization: Bearer <agentToken>`，强制围栏与 `clientConfig` Clamp。
+pub fn discover_endpoint(
+    http: &ureq::Agent,
+    fence: &DomainFence,
+    identity: &BoundIdentity,
+    ledger: &LocalLedger,
+    conflict_policy: ConflictPolicy,
+    software: &ClientSoftwareInfo,
+) -> Result<(EndpointDiscoveryResponse, ClientConfig), ClientError> {
+    let token = identity.require_agent_token()?;
+    fence.validate_machine_http_endpoint(&identity.discovery_url)?;
+
+    let req = EndpointDiscoveryRequest {
+        protocol: PROTOCOL_VERSION.to_string(),
+        ledger_id: ledger.ledger_id()?,
+        last_committed_lease_epoch: ledger.last_committed_lease_epoch()?,
+        instance_id: identity.instance_id.clone(),
+        conflict_policy,
+        agent_software: software.clone(),
+    };
+    let resp: EndpointDiscoveryResponse = post_json_with_bearer(
+        http,
+        &identity.discovery_url,
+        token,
+        &req,
+        HttpEndpointKind::Discovery,
+    )?;
+
+    fence.validate_machine_ws_endpoint(&resp.ws_url)?;
+    let clamped = resp.client_config.clamped();
+    Ok((resp, clamped))
+}
+
+/// 携带 `Authorization: Bearer <connectTicket>` 发起同步阻塞 WebSocket 握手。
+pub fn connect_websocket(
+    ws_url: &str,
+    connect_ticket: &RedactedSecret,
+    clamped_config: ClientConfig,
+    candidate_lease_epoch: u64,
+) -> Result<(ClientWs, u64), ClientError> {
+    ensure_rustls_ring_provider();
+    let mut request = ws_url
+        .into_client_request()
+        .map_err(|e| ClientError::HttpTransport(format!("构造 WS 请求失败：{e}")))?;
+    let auth_val = HeaderValue::from_str(&connect_ticket.bearer_header_value())
+        .map_err(|_| ClientError::MissingCredentials("connectTicket 含非法请求头字符"))?;
+    request.headers_mut().insert(AUTHORIZATION, auth_val);
+
+    let max_bytes = clamped_config.max_frame_bytes as usize;
+    let mut ws_cfg = WebSocketConfig::default();
+    ws_cfg.max_frame_size = Some(max_bytes);
+    ws_cfg.max_message_size = Some(max_bytes);
+
+    let (mut ws, response) =
+        tungstenite::client::connect_with_config(request, Some(ws_cfg), 0)
+            .map_err(classify_connect_err)?;
+
+    let committed_epoch = response
+        .headers()
+        .get("x-atlink-lease-epoch")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(candidate_lease_epoch);
+
+    set_ws_read_timeout(&mut ws, Duration::from_millis(50))?;
+    Ok((ws, committed_epoch))
+}
+
+/// 反向拨号客户端运行器（含断线退避重连、短票换新与长期凭据吊销 Fail-Closed 隔离）。
+pub struct ReverseDialRunner {
+    config: ReverseDialConfig,
+    shutdown: Arc<AtomicBool>,
+    local_perm_rx: Option<Receiver<LocalPermissionCommand>>,
+    test_heartbeat_hook: Option<HeartbeatHook>,
+}
+
+impl ReverseDialRunner {
+    /// 创建运行器实例。
+    pub fn new(config: ReverseDialConfig, shutdown: Arc<AtomicBool>) -> Self {
+        Self {
+            config,
+            shutdown,
+            local_perm_rx: None,
+            test_heartbeat_hook: None,
+        }
+    }
+
+    /// 绑定本地 TUI/Workbench 抢答权限通道（用于单飞双发验证）。
+    pub fn with_local_permission_rx(mut self, rx: Receiver<LocalPermissionCommand>) -> Self {
+        self.local_perm_rx = Some(rx);
+        self
+    }
+
+    /// 仅供测试注入：暴露 Worker 心跳句柄以验证假活自断。
+    pub fn with_test_heartbeat_hook(mut self, hook: HeartbeatHook) -> Self {
+        self.test_heartbeat_hook = Some(hook);
+        self
+    }
+
+    /// 阻塞运行反向拨号主循环直至显式关闭、达到重试上限或触发不可恢复终止策略。
+    pub fn run(&mut self, backend: Box<dyn AgentBackend>) -> Result<(), ClientError> {
+        let mut identity = BoundIdentity::load_from_dir(&self.config.state_dir)?;
+        let host_kp = identity.host_keypair()?;
+        let fence = build_domain_fence(&identity.hub_url, self.config.allow_loopback)?;
+        let mut ledger = LocalLedger::open(&self.config.state_dir, &identity.ledger_id)?;
+        let http = build_blocking_http_agent();
+
+        let cancel_handle = backend.cancel_handle();
+        let worker = spawn_backend_worker(
+            backend,
+            self.config.scrubber.clone(),
+            self.config.queue_capacity,
+            self.config.final_text_max_bytes,
+        );
+        if let Some(hook) = &self.test_heartbeat_hook {
+            hook(&worker.heartbeat);
+        }
+
+        let result = self.reconnect_loop(
+            &http,
+            &fence,
+            &mut identity,
+            &host_kp,
+            &mut ledger,
+            &worker,
+            cancel_handle,
+        );
+        worker.shutdown();
+        result
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn reconnect_loop(
+        &mut self,
+        http: &ureq::Agent,
+        fence: &DomainFence,
+        identity: &mut BoundIdentity,
+        host_kp: &Ed25519KeyPair,
+        ledger: &mut LocalLedger,
+        worker: &WorkerHandle,
+        cancel_handle: Arc<dyn CancelHandle>,
+    ) -> Result<(), ClientError> {
+        let mut attempts: u32 = 0;
+        let mut active_sessions: HashSet<String> = HashSet::new();
+        let mut last_cfg = ClientConfig::default();
+
+        while !self.shutdown.load(Ordering::Acquire) {
+            if let Some(max) = self.config.max_reconnect_attempts
+                && attempts >= max
+            {
+                return Ok(());
+            }
+            attempts += 1;
+
+            let step = self.connect_and_serve_once(
+                http,
+                fence,
+                identity,
+                host_kp,
+                ledger,
+                worker,
+                &cancel_handle,
+                &mut active_sessions,
+                &mut last_cfg,
+            );
+            match step {
+                Ok(()) => return Ok(()),
+                Err(err) => match disposition_of(&err) {
+                    ErrorDisposition::RefreshTicket => continue,
+                    ErrorDisposition::FailClosedRevoked => {
+                        for sid in &active_sessions {
+                            cancel_handle.cancel_session(sid);
+                        }
+                        identity.clear_agent_token_and_save(&self.config.state_dir)?;
+                        return Err(err);
+                    }
+                    ErrorDisposition::StopPreserveCredentials => return Err(err),
+                    ErrorDisposition::RetryWithBackoff => {
+                        if let Some(max) = self.config.max_reconnect_attempts
+                            && attempts >= max
+                        {
+                            return Err(err);
+                        }
+                        let delay = compute_backoff_ms(last_cfg, attempts);
+                        thread::sleep(Duration::from_millis(delay));
+                    }
+                },
+            }
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn connect_and_serve_once(
+        &mut self,
+        http: &ureq::Agent,
+        fence: &DomainFence,
+        identity: &BoundIdentity,
+        host_kp: &Ed25519KeyPair,
+        ledger: &mut LocalLedger,
+        worker: &WorkerHandle,
+        cancel_handle: &Arc<dyn CancelHandle>,
+        active_sessions: &mut HashSet<String>,
+        last_cfg: &mut ClientConfig,
+    ) -> Result<(), ClientError> {
+        let (disc, clamped) = discover_endpoint(
+            http,
+            fence,
+            identity,
+            ledger,
+            self.config.conflict_policy,
+            &self.config.software,
+        )?;
+        *last_cfg = clamped;
+
+        let (ws, committed_epoch) = connect_websocket(
+            &disc.ws_url,
+            &disc.connect_ticket,
+            clamped,
+            disc.candidate_lease_epoch,
+        )?;
+        // 握手生效瞬间原子持久化 lastCommittedLeaseEpoch（规范 §3.3）
+        ledger.commit_lease_epoch(committed_epoch)?;
+
+        let mut session = ActiveWsSession::new(
+            ws,
+            clamped,
+            identity,
+            host_kp,
+            ledger,
+            worker,
+            cancel_handle,
+            active_sessions,
+            &self.config,
+            &self.shutdown,
+            self.local_perm_rx.as_ref(),
+        );
+        session.run_strict_lifecycle()
+    }
+}
+
+struct ActiveWsSession<'a> {
+    ws: ClientWs,
+    clamped: ClientConfig,
+    identity: &'a BoundIdentity,
+    host_kp: &'a Ed25519KeyPair,
+    ledger: &'a mut LocalLedger,
+    worker: &'a WorkerHandle,
+    cancel_handle: &'a Arc<dyn CancelHandle>,
+    active_sessions: &'a mut HashSet<String>,
+    config: &'a ReverseDialConfig,
+    shutdown: &'a Arc<AtomicBool>,
+    local_perm_rx: Option<&'a Receiver<LocalPermissionCommand>>,
+    reassembler: ChunkReassembler,
+    perm_sf: PermissionSingleFlight,
+    pending_perm_replies: HashMap<String, (JsonRpcId, SyncSender<Result<String, ClientError>>)>,
+    pending_perm_by_rpc: HashMap<String, String>,
+    pending_finalized_rpcs: HashMap<String, String>,
+    next_rpc_seq: u64,
+    chunking_negotiated: bool,
+}
+
+impl<'a> ActiveWsSession<'a> {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        ws: ClientWs,
+        clamped: ClientConfig,
+        identity: &'a BoundIdentity,
+        host_kp: &'a Ed25519KeyPair,
+        ledger: &'a mut LocalLedger,
+        worker: &'a WorkerHandle,
+        cancel_handle: &'a Arc<dyn CancelHandle>,
+        active_sessions: &'a mut HashSet<String>,
+        config: &'a ReverseDialConfig,
+        shutdown: &'a Arc<AtomicBool>,
+        local_perm_rx: Option<&'a Receiver<LocalPermissionCommand>>,
+    ) -> Self {
+        Self {
+            ws,
+            clamped,
+            identity,
+            host_kp,
+            ledger,
+            worker,
+            cancel_handle,
+            active_sessions,
+            config,
+            shutdown,
+            local_perm_rx,
+            reassembler: ChunkReassembler::new(
+                atlink_core::wire::max_reassembled_bytes_for_frame_limit(
+                    clamped.max_frame_bytes as usize,
+                ),
+            ),
+            perm_sf: PermissionSingleFlight::default(),
+            pending_perm_replies: HashMap::new(),
+            pending_perm_by_rpc: HashMap::new(),
+            pending_finalized_rpcs: HashMap::new(),
+            next_rpc_seq: 1,
+            chunking_negotiated: false,
+        }
+    }
+
+    /// 严格按规范 §3.4 执行重连序：
+    /// 1. WS 握手完成（已持久化 `lastCommittedLeaseEpoch`）；
+    /// 2. 响应 `initialize`；
+    /// 3. 补交本地未确认 `_cn.at/turn/finalized` 并等待确认；
+    /// 4. 汇报活跃会话（禁向 Hub 重灌历史）；
+    /// 5. 发送 `_cn.at/lifecycle/ready` 后开放新投递。
+    fn run_strict_lifecycle(&mut self) -> Result<(), ClientError> {
+        self.await_and_handle_initialize()?;
+        self.resubmit_pending_finalized_before_ready()?;
+        self.send_lifecycle_ready()?;
+
+        while !self.shutdown.load(Ordering::Acquire) {
+            self.drain_worker_outbound()?;
+            self.drain_local_permissions()?;
+            if let Some(frame) = self.read_next_frame_poll()? {
+                self.dispatch_inbound_frame(frame)?;
+            }
+        }
+        let _ = self.ws.close(None);
+        Ok(())
+    }
+
+    fn await_and_handle_initialize(&mut self) -> Result<(), ClientError> {
+        while !self.shutdown.load(Ordering::Acquire) {
+            let Some(frame) = self.read_next_frame_poll()? else {
+                continue;
+            };
+            if frame.method.as_deref() == Some("initialize") {
+                let id = frame.id.ok_or_else(|| {
+                    ClientError::Backend("initialize 请求缺少 id".into())
+                })?;
+                let params = frame.params.unwrap_or_else(|| json!({}));
+                self.chunking_negotiated = params
+                    .pointer("/clientCapabilities/_meta/cn.at~1frame.chunk")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let result = self.call_worker_sync(|reply_tx| WorkerCommand::Initialize {
+                    params,
+                    reply_tx,
+                })?;
+                let enriched = attach_atlink_agent_meta(result);
+                self.send_json_frame(&JsonRpcFrame::success(id, enriched))?;
+                return Ok(());
+            }
+        }
+        Ok(())
+    }
+
+    fn resubmit_pending_finalized_before_ready(&mut self) -> Result<(), ClientError> {
+        let pending = self.ledger.list_pending_finalized()?;
+        for item in pending {
+            let rpc_id = self.alloc_client_rpc_id("fin");
+            let rpc_key = rpc_id.as_key_string();
+            let delivery_id = item.delivery_id.clone();
+            self.pending_finalized_rpcs
+                .insert(rpc_key.clone(), delivery_id.clone());
+            let frame = JsonRpcFrame::request(
+                rpc_id,
+                METHOD_TURN_FINALIZED,
+                serde_json::to_value(&item)?,
+            );
+            self.send_json_frame(&frame)?;
+
+            while self.pending_finalized_rpcs.contains_key(&rpc_key) {
+                if self.shutdown.load(Ordering::Acquire) {
+                    return Ok(());
+                }
+                if let Some(in_frame) = self.read_next_frame_poll()? {
+                    self.handle_response_or_control(in_frame)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn send_lifecycle_ready(&mut self) -> Result<(), ClientError> {
+        let params = LifecycleReadyParams {
+            ledger_id: self.ledger.ledger_id()?,
+            last_committed_lease_epoch: self.ledger.last_committed_lease_epoch()?,
+            last_acked_seq: self.ledger.last_acked_seq()?,
+            known_in_flight_deliveries: self.ledger.known_in_flight_deliveries()?,
+            active_sessions: self.active_sessions.iter().cloned().collect(),
+        };
+        let frame =
+            JsonRpcFrame::notification(METHOD_LIFECYCLE_READY, serde_json::to_value(&params)?);
+        self.send_json_frame(&frame)
+    }
+
+    fn dispatch_inbound_frame(&mut self, frame: JsonRpcFrame) -> Result<(), ClientError> {
+        if frame.method.is_none() {
+            return self.handle_response_or_control(frame);
+        }
+        match frame.method.as_deref().unwrap_or("") {
+            "session/new" => self.handle_session_create(frame),
+            "session/load" | "session/resume" => self.handle_session_load_or_resume(frame),
+            "session/prompt" => self.handle_session_prompt(frame),
+            "session/cancel" => {
+                if let Some(sid) = frame
+                    .params
+                    .as_ref()
+                    .and_then(|p| p.get("sessionId"))
+                    .and_then(Value::as_str)
+                {
+                    self.cancel_handle.cancel_session(sid);
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn handle_session_create(&mut self, frame: JsonRpcFrame) -> Result<(), ClientError> {
+        let Some(id) = frame.id else { return Ok(()) };
+        let mut params = frame.params.unwrap_or_else(|| json!({}));
+        if let Err(err) = rewrite_virtual_cwd(&mut params, &self.config.scrubber) {
+            return self.send_json_frame(&JsonRpcFrame::error(
+                Some(id),
+                JSONRPC_INVALID_PARAMS,
+                err.to_string(),
+            ));
+        }
+        match self.call_worker_sync(|reply_tx| WorkerCommand::CreateSession { params, reply_tx }) {
+            Ok(result) => {
+                if let Some(sid) = result.get("sessionId").and_then(Value::as_str) {
+                    self.active_sessions.insert(sid.to_string());
+                }
+                self.send_json_frame(&JsonRpcFrame::success(
+                    id,
+                    self.config.scrubber.scrub_json(&result),
+                ))
+            }
+            Err(err) => self.send_json_frame(&JsonRpcFrame::error(
+                Some(id),
+                -32000,
+                self.config.scrubber.scrub_text(&err.to_string()),
+            )),
+        }
+    }
+
+    fn handle_session_load_or_resume(&mut self, frame: JsonRpcFrame) -> Result<(), ClientError> {
+        let Some(id) = frame.id else { return Ok(()) };
+        let method = frame.method.unwrap_or_default();
+        let mut params = frame.params.unwrap_or_else(|| json!({}));
+        if params.get("cwd").is_some()
+            && let Err(err) = rewrite_virtual_cwd(&mut params, &self.config.scrubber)
+        {
+            return self.send_json_frame(&JsonRpcFrame::error(
+                Some(id),
+                JSONRPC_INVALID_PARAMS,
+                err.to_string(),
+            ));
+        }
+        match self.call_worker_sync(|reply_tx| WorkerCommand::LoadOrResumeSession {
+            method,
+            params,
+            reply_tx,
+        }) {
+            Ok(result) => {
+                if let Some(sid) = result.get("sessionId").and_then(Value::as_str) {
+                    self.active_sessions.insert(sid.to_string());
+                }
+                self.send_json_frame(&JsonRpcFrame::success(
+                    id,
+                    self.config.scrubber.scrub_json(&result),
+                ))
+            }
+            Err(err) => self.send_json_frame(&JsonRpcFrame::error(
+                Some(id),
+                -32000,
+                self.config.scrubber.scrub_text(&err.to_string()),
+            )),
+        }
+    }
+
+    /// 处理 `session/prompt`：先查去重账本、占队列槽并 SQLite `synchronous=FULL` 落盘，
+    /// 提交成功后才准回发 `_cn.at/delivery/ack`（AL-I7）。
+    fn handle_session_prompt(&mut self, frame: JsonRpcFrame) -> Result<(), ClientError> {
+        let Some(id) = frame.id else { return Ok(()) };
+        let params = frame.params.unwrap_or_else(|| json!({}));
+        let delivery_id = extract_delivery_id(&params, &id);
+        let session_id = params
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .unwrap_or("default")
+            .to_string();
+        let turn_token = params
+            .pointer("/_meta/cn.at~1turnToken")
+            .or_else(|| params.get("turnToken"))
+            .and_then(Value::as_str)
+            .unwrap_or(&delivery_id)
+            .to_string();
+
+        let active_running = self.worker.active_turn.load(Ordering::Acquire);
+        let ack_decision = self.ledger.record_delivery_and_reserve_slot(
+            &delivery_id,
+            &session_id,
+            &turn_token,
+            self.config.queue_capacity,
+            active_running,
+            now_epoch_ms(),
+        )?;
+
+        let ack_params = match &ack_decision {
+            LocalAckDecision::Accepted => DeliveryAckParams {
+                delivery_id: delivery_id.clone(),
+                status: DeliveryAckStatus::Accepted,
+                reason: None,
+            },
+            LocalAckDecision::BusyQueued => DeliveryAckParams {
+                delivery_id: delivery_id.clone(),
+                status: DeliveryAckStatus::BusyQueued,
+                reason: None,
+            },
+            LocalAckDecision::Duplicate => DeliveryAckParams {
+                delivery_id: delivery_id.clone(),
+                status: DeliveryAckStatus::Duplicate,
+                reason: None,
+            },
+            LocalAckDecision::Rejected { reason } => DeliveryAckParams {
+                delivery_id: delivery_id.clone(),
+                status: DeliveryAckStatus::Rejected,
+                reason: Some((*reason).to_string()),
+            },
+        };
+        self.send_json_frame(&JsonRpcFrame::notification(
+            METHOD_DELIVERY_ACK,
+            serde_json::to_value(&ack_params)?,
+        ))?;
+
+        match ack_decision {
+            LocalAckDecision::Accepted | LocalAckDecision::BusyQueued => {
+                self.worker
+                    .cmd_tx
+                    .send(WorkerCommand::RunPrompt {
+                        rpc_id: id,
+                        delivery_id,
+                        session_id,
+                        turn_token,
+                        params,
+                    })
+                    .map_err(|_| ClientError::Backend("Worker 通道已断开".into()))?;
+            }
+            LocalAckDecision::Duplicate => {
+                self.send_json_frame(&JsonRpcFrame::error(Some(id), -32001, "duplicate_delivery"))?;
+            }
+            LocalAckDecision::Rejected { reason } => {
+                self.send_json_frame(&JsonRpcFrame::error(Some(id), -32002, reason))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn drain_worker_outbound(&mut self) -> Result<(), ClientError> {
+        while let Ok(item) = self.worker.outbound_rx.try_recv() {
+            match item {
+                WorkerOutbound::SessionUpdate(clean) => {
+                    self.send_json_frame(&JsonRpcFrame::notification("session/update", clean))?;
+                }
+                WorkerOutbound::PermissionRequest { request, reply_tx } => {
+                    self.emit_signed_permission_request(request, reply_tx)?;
+                }
+                WorkerOutbound::PromptCompleted { rpc_id, finalized } => {
+                    self.persist_and_emit_turn_finalized(rpc_id, finalized)?;
+                }
+                WorkerOutbound::PromptFailed {
+                    rpc_id,
+                    delivery_id,
+                    message,
+                } => {
+                    // 标记失败释放 SQLite 队列槽位，保留去重记录且不污染 known_in_flight
+                    self.ledger.mark_failed(&delivery_id)?;
+                    self.send_json_frame(&JsonRpcFrame::error(Some(rpc_id), -32000, message))?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn persist_and_emit_turn_finalized(
+        &mut self,
+        prompt_rpc_id: JsonRpcId,
+        finalized: TurnFinalizedParams,
+    ) -> Result<(), ClientError> {
+        // 先原子落盘 pending_finalized 并释放队列槽位，再回发 stopReason 与 _cn.at/turn/finalized
+        self.ledger
+            .mark_completed_and_queue_finalized(&finalized, now_epoch_ms())?;
+
+        self.send_json_frame(&JsonRpcFrame::success(
+            prompt_rpc_id,
+            json!({ "stopReason": finalized.stop_reason }),
+        ))?;
+
+        let fin_rpc_id = self.alloc_client_rpc_id("fin");
+        self.pending_finalized_rpcs
+            .insert(fin_rpc_id.as_key_string(), finalized.delivery_id.clone());
+        let fin_frame = JsonRpcFrame::request(
+            fin_rpc_id,
+            METHOD_TURN_FINALIZED,
+            serde_json::to_value(&finalized)?,
+        );
+        self.send_json_frame(&fin_frame)
+    }
+
+    fn emit_signed_permission_request(
+        &mut self,
+        req: BackendPermissionRequest,
+        reply_tx: SyncSender<Result<String, ClientError>>,
+    ) -> Result<(), ClientError> {
+        let filtered = filter_outbound_permission_options(&req.options);
+        let clean_summary = self.config.scrubber.scrub_text(&req.summary_text);
+        let summary_sha = sha256_hex_lower(clean_summary.as_bytes());
+        let canonical_opts = canonical_json(&serde_json::to_value(&filtered)?);
+        let perm_request_id = format!("perm-{}", generate_random_hex_id(8)?);
+        let expires_at_ms = now_epoch_ms().saturating_add(req.ttl_ms.max(1_000));
+
+        let host_sig = sign_permission_request(
+            self.host_kp,
+            &PermRequestSignInput {
+                agent_id: &self.identity.agent_id,
+                session_id: &req.session_id,
+                perm_request_id: &perm_request_id,
+                tool_call_id: &req.tool_call_id,
+                summary_sha256: &summary_sha,
+                canonical_options_json: &canonical_opts,
+                expires_at_ms,
+            },
+        )?;
+
+        self.perm_sf.register(PendingPermissionSlot {
+            agent_id: self.identity.agent_id.clone(),
+            session_id: req.session_id.clone(),
+            perm_request_id: perm_request_id.clone(),
+            tool_call_id: req.tool_call_id.clone(),
+            summary_sha256: summary_sha.clone(),
+            allowed_option_ids: filtered.iter().map(|o| o.option_id.clone()).collect(),
+            expires_at_ms,
+        })?;
+
+        let rpc_id = self.alloc_client_rpc_id("perm");
+        self.pending_perm_by_rpc
+            .insert(rpc_id.as_key_string(), perm_request_id.clone());
+        self.pending_perm_replies
+            .insert(perm_request_id.clone(), (rpc_id.clone(), reply_tx));
+
+        let params = json!({
+            "sessionId": req.session_id,
+            "toolCall": {
+                "toolCallId": req.tool_call_id,
+                "title": clean_summary,
+            },
+            "options": filtered,
+            "_meta": {
+                "cn.at/permRequestId": perm_request_id,
+                META_HOST_SIG_BASE64: host_sig.to_base64(),
+                META_SUMMARY_SHA256: summary_sha,
+                META_EXPIRES_AT_MS: expires_at_ms,
+            }
+        });
+        self.send_json_frame(&JsonRpcFrame::request(
+            rpc_id,
+            "session/request_permission",
+            params,
+        ))
+    }
+
+    fn drain_local_permissions(&mut self) -> Result<(), ClientError> {
+        let Some(rx) = self.local_perm_rx else {
+            return Ok(());
+        };
+        while let Ok(cmd) = rx.try_recv() {
+            if let Ok(resolved) = self.perm_sf.resolve_local(
+                &cmd.perm_request_id,
+                cmd.source,
+                cmd.option_id.clone(),
+            ) && let Some((rpc_id, reply_tx)) =
+                self.pending_perm_replies.remove(&cmd.perm_request_id)
+            {
+                self.pending_perm_by_rpc.remove(&rpc_id.as_key_string());
+                let _ = reply_tx.send(Ok(resolved.option_id.clone()));
+
+                // 本机先裁决：双发 `$/cancel_request` + `_cn.at/permission/resolved`（规范 §7.3）
+                self.send_json_frame(&JsonRpcFrame::notification(
+                    "$/cancel_request",
+                    json!({ "requestId": rpc_id }),
+                ))?;
+                let note = PermissionResolvedParams {
+                    perm_request_id: resolved.perm_request_id,
+                    option_id: resolved.option_id,
+                    resolved_by: format!("{:?}", resolved.source),
+                };
+                self.send_json_frame(&JsonRpcFrame::notification(
+                    METHOD_PERMISSION_RESOLVED,
+                    serde_json::to_value(&note)?,
+                ))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn handle_response_or_control(&mut self, frame: JsonRpcFrame) -> Result<(), ClientError> {
+        let Some(id) = frame.id else { return Ok(()) };
+        let key = id.as_key_string();
+
+        if let Some(delivery_id) = self.pending_finalized_rpcs.remove(&key) {
+            if let Some(res) = frame.result {
+                let msg_seq = res.get("msgSeq").and_then(Value::as_u64).unwrap_or(0);
+                self.ledger.confirm_finalized_acked(&delivery_id, msg_seq)?;
+            }
+            return Ok(());
+        }
+
+        if let Some(perm_req_id) = self.pending_perm_by_rpc.get(&key).cloned() {
+            self.handle_remote_permission_response(&key, &perm_req_id, frame.result);
+        }
+        Ok(())
+    }
+
+    fn handle_remote_permission_response(
+        &mut self,
+        rpc_key: &str,
+        perm_req_id: &str,
+        result: Option<Value>,
+    ) {
+        let Some(res_val) = result else {
+            return;
+        };
+        let Ok(parsed) = serde_json::from_value::<AcpPermissionResponse>(res_val) else {
+            return;
+        };
+        let AcpPermissionOutcome::Selected { option_id } = parsed.outcome else {
+            if let Some((_, tx)) = self.pending_perm_replies.remove(perm_req_id) {
+                self.pending_perm_by_rpc.remove(rpc_key);
+                let _ = tx.send(Err(ClientError::Backend("远端取消权限请求".into())));
+            }
+            return;
+        };
+
+        let Some(sig_b64) = parsed.meta.get(META_APPROVAL_SIG).and_then(Value::as_str) else {
+            return;
+        };
+        let Some(key_id) = parsed.meta.get(META_APPROVAL_KEY_ID).and_then(Value::as_str) else {
+            return;
+        };
+        let Some(sum_sha) = parsed.meta.get(META_SUMMARY_SHA256).and_then(Value::as_str) else {
+            return;
+        };
+        let Ok(sig) = Ed25519Signature::from_base64(sig_b64) else {
+            return;
+        };
+
+        let eval = self.perm_sf.evaluate_remote_approval(
+            &RemotePermissionApproval {
+                perm_request_id: perm_req_id.to_string(),
+                option_id,
+                summary_sha256: sum_sha.to_string(),
+                key_id: key_id.to_string(),
+                approval_sig: sig,
+            },
+            &self.identity.keyring,
+            self.config.permission_policy,
+            now_epoch_ms(),
+        );
+        match eval {
+            Ok(approved) => {
+                if let Some((_, tx)) = self.pending_perm_replies.remove(perm_req_id) {
+                    self.pending_perm_by_rpc.remove(rpc_key);
+                    let _ = tx.send(Ok(approved.option_id));
+                }
+            }
+            Err(atlink_core::PermissionRejection::Expired) => {
+                if let Some((_, tx)) = self.pending_perm_replies.remove(perm_req_id) {
+                    self.pending_perm_by_rpc.remove(rpc_key);
+                    let _ = tx.send(Err(ClientError::Backend("远端权限审批已超时".into())));
+                }
+            }
+            Err(_) => {}
+        }
+    }
+
+    fn read_next_frame_poll(&mut self) -> Result<Option<JsonRpcFrame>, ClientError> {
+        let stale_limit = self
+            .config
+            .worker_heartbeat_stale_ms_override
+            .unwrap_or_else(|| (self.clamped.pong_timeout_ms / 2).max(2_000));
+
+        match self.ws.read() {
+            Ok(Message::Text(text)) => self.decode_text_or_chunk(text.as_str()),
+            Ok(Message::Ping(payload)) => {
+                // 回 Pong 前强制核对 Worker 心跳，卡死自断（规范 §4.2）
+                if !self.worker.heartbeat.is_alive(stale_limit) {
+                    let _ = self.ws.close(None);
+                    return Err(ClientError::WebSocketClosed {
+                        code: None,
+                        reason: "worker_heartbeat_stale".into(),
+                        disposition: ErrorDisposition::RetryWithBackoff,
+                    });
+                }
+                self.ws
+                    .send(Message::Pong(payload))
+                    .map_err(classify_ws_err)?;
+                Ok(None)
+            }
+            Ok(Message::Close(frame)) => {
+                let code = frame.as_ref().map(|f| u16::from(f.code));
+                let reason = frame
+                    .as_ref()
+                    .map_or_else(String::new, |f| f.reason.to_string());
+                let disposition = code.map_or(ErrorDisposition::RetryWithBackoff, classify_ws_close);
+                Err(ClientError::WebSocketClosed {
+                    code,
+                    reason,
+                    disposition,
+                })
+            }
+            Ok(_) => Ok(None),
+            Err(tungstenite::Error::Io(ref e))
+                if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
+            {
+                Ok(None)
+            }
+            Err(err) => Err(classify_ws_err(err)),
+        }
+    }
+
+    fn decode_text_or_chunk(&mut self, text: &str) -> Result<Option<JsonRpcFrame>, ClientError> {
+        let frame: JsonRpcFrame = serde_json::from_str(text)?;
+        if frame.method.as_deref() == Some(METHOD_FRAME_CHUNK) {
+            let chunk_val = frame.params.unwrap_or(Value::Null);
+            let chunk: FrameChunk = serde_json::from_value(chunk_val)?;
+            if let Some(assembled) = self.reassembler.push_chunk(&chunk, now_epoch_ms())? {
+                let inner: JsonRpcFrame = serde_json::from_slice(&assembled)?;
+                return Ok(Some(inner));
+            }
+            return Ok(None);
+        }
+        Ok(Some(frame))
+    }
+
+    fn send_json_frame(&mut self, frame: &JsonRpcFrame) -> Result<(), ClientError> {
+        let raw = serde_json::to_string(frame)?;
+        let max_bytes = self.clamped.max_frame_bytes as usize;
+        if raw.len() <= max_bytes {
+            return self
+                .ws
+                .send(Message::Text(raw.into()))
+                .map_err(classify_ws_err);
+        }
+        if !self.chunking_negotiated {
+            return Err(ClientError::Backend(format!(
+                "出站帧大小 {} 超过上限 {} 且未协商分片能力",
+                raw.len(),
+                max_bytes
+            )));
+        }
+
+        let group_id = format!("chk-{}", generate_random_hex_id(6)?);
+        let chunk_payload_limit = atlink_core::wire::chunk_payload_limit_for_frame(max_bytes);
+        let chunks = split_into_chunks(group_id, raw.as_bytes(), chunk_payload_limit)?;
+        for chunk in chunks {
+            let wrap =
+                JsonRpcFrame::notification(METHOD_FRAME_CHUNK, serde_json::to_value(&chunk)?);
+            let encoded = serde_json::to_string(&wrap)?;
+            self.ws
+                .send(Message::Text(encoded.into()))
+                .map_err(classify_ws_err)?;
+        }
+        Ok(())
+    }
+
+    fn call_worker_sync<F>(&self, build: F) -> Result<Value, ClientError>
+    where
+        F: FnOnce(SyncSender<Result<Value, ClientError>>) -> WorkerCommand,
+    {
+        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+        self.worker
+            .cmd_tx
+            .send(build(reply_tx))
+            .map_err(|_| ClientError::Backend("Worker 通道已断开".into()))?;
+        reply_rx
+            .recv_timeout(Duration::from_secs(30))
+            .map_err(|_| ClientError::Backend("等待 Worker 响应超时".into()))?
+    }
+
+    fn alloc_client_rpc_id(&mut self, prefix: &str) -> JsonRpcId {
+        let seq = self.next_rpc_seq;
+        self.next_rpc_seq += 1;
+        JsonRpcId::String(format!("{prefix}-{seq}"))
+    }
+}
+
+fn attach_atlink_agent_meta(mut init_result: Value) -> Value {
+    let Some(obj) = init_result.as_object_mut() else {
+        return init_result;
+    };
+    let caps = obj
+        .entry("agentCapabilities")
+        .or_insert_with(|| Value::Object(Map::new()));
+    if let Some(caps_obj) = caps.as_object_mut() {
+        let meta = caps_obj
+            .entry("_meta")
+            .or_insert_with(|| Value::Object(Map::new()));
+        if let Some(meta_obj) = meta.as_object_mut() {
+            // 仅注入由 atlink-client 自身实现的扩展能力，不替底层 Agent 伪造 session.resume
+            meta_obj.insert(CAP_DELIVERY_FINALIZED.to_string(), Value::Bool(true));
+            meta_obj.insert(CAP_FRAME_CHUNK.to_string(), Value::Bool(true));
+        }
+    }
+    init_result
+}
+
+fn rewrite_virtual_cwd(params: &mut Value, scrubber: &OutboundScrubber) -> Result<(), ClientError> {
+    let cwd = params
+        .get("cwd")
+        .and_then(Value::as_str)
+        .ok_or(atlink_core::CoreError::InvalidProjectPath("缺少 cwd 字段"))?;
+    let host_path = scrubber.path_mapper().virtual_to_host(cwd)?;
+    if let Some(obj) = params.as_object_mut() {
+        obj.insert("cwd".to_string(), Value::String(host_path));
+    }
+    Ok(())
+}
+
+fn extract_delivery_id(params: &Value, rpc_id: &JsonRpcId) -> String {
+    params
+        .pointer("/_meta/cn.at~1deliveryId")
+        .or_else(|| params.get("deliveryId"))
+        .and_then(Value::as_str)
+        .map(ToString::to_string)
+        .unwrap_or_else(|| rpc_id.as_key_string())
+}
+
+fn set_ws_read_timeout(ws: &mut ClientWs, timeout: Duration) -> Result<(), ClientError> {
+    match ws.get_mut() {
+        MaybeTlsStream::Plain(tcp) => tcp.set_read_timeout(Some(timeout))?,
+        MaybeTlsStream::Rustls(tls) => tls.get_mut().set_read_timeout(Some(timeout))?,
+        _ => {}
+    }
+    Ok(())
+}
+
+fn classify_connect_err(err: tungstenite::Error) -> ClientError {
+    if let tungstenite::Error::Http(resp) = err {
+        let status = resp.status().as_u16();
+        let error_code = resp
+            .body()
+            .as_ref()
+            .and_then(|b| serde_json::from_slice::<Value>(b).ok())
+            .and_then(|v| v.get("error").and_then(Value::as_str).map(ToString::to_string));
+        let disposition =
+            classify_http_error(HttpEndpointKind::WsHandshake, status, error_code.as_deref());
+        return ClientError::HttpStatus {
+            status,
+            error_code,
+            disposition,
+        };
+    }
+    classify_ws_err(err)
+}
+
+fn classify_ws_err(err: tungstenite::Error) -> ClientError {
+    ClientError::WebSocketClosed {
+        code: None,
+        reason: err.to_string(),
+        disposition: ErrorDisposition::RetryWithBackoff,
+    }
+}
+
+fn disposition_of(err: &ClientError) -> ErrorDisposition {
+    match err {
+        ClientError::HttpStatus { disposition, .. }
+        | ClientError::WebSocketClosed { disposition, .. } => *disposition,
+        ClientError::MissingCredentials(_) => ErrorDisposition::StopPreserveCredentials,
+        _ => ErrorDisposition::RetryWithBackoff,
+    }
+}
+
+fn compute_backoff_ms(cfg: ClientConfig, attempt: u32) -> u64 {
+    let shift = attempt.saturating_sub(1).min(10);
+    let exp = cfg.backoff_min_ms.saturating_mul(1u64 << shift);
+    let capped = exp.min(cfg.backoff_max_ms);
+    let jitter_span = (capped / 4).max(1);
+    let jitter = now_epoch_ms() % jitter_span;
+    capped.saturating_sub(jitter_span / 2).saturating_add(jitter)
+}

@@ -1,0 +1,18 @@
+[package]
+name = "atlink-test-hub"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "ATLink v0 P0 故障注入测试 Hub 夹具（崩溃矩阵、恶意 Hub、MCP pending_bind 与北向 sync 验证）"
+
+[dependencies]
+atlink-cli = { path = "../atlink-cli" }
+atlink-client = { path = "../atlink-client" }
+atlink-core.workspace = true
+base64.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tungstenite.workspace = true
+ureq.workspace = true

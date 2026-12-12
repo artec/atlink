@@ -1,0 +1,75 @@
+//! 通用本地 Agent 后端抽象接口（供 `atlink-cli` stdio ACP 桥接、`clat` 宿主机与测试夹具共用）。
+
+use crate::error::ClientError;
+use atlink_core::PermissionOption;
+use serde_json::Value;
+use std::sync::Arc;
+
+/// 单轮 `session/prompt` 执行期间后端产出的流式事件。
+#[derive(Debug, Clone)]
+pub enum TurnStreamEvent {
+    /// 后端仍在等待存活子进程输出时的轻量保活心跳（仅刷新 `WorkerHeartbeat`，不产生 WS 帧）。
+    Heartbeat,
+    /// 正文输出增量（物理写入独立的 256 KB `FinalTextAccumulator`，不受进度缓冲丢旧影响）。
+    TextDelta(String),
+    /// 进度步骤摘要（写入 32 步有界 `ProgressStepRing`）。
+    ProgressStep(String),
+    /// 标准 ACP `session/update` 参数对象（出站前统一经 `OutboundScrubber` 脱敏）。
+    SessionUpdate(Value),
+}
+
+/// 后端发出的权限审批请求草稿（由 `atlink-client` 剥离 `allow_always` 并签 `hostSigBase64`）。
+#[derive(Debug, Clone)]
+pub struct BackendPermissionRequest {
+    pub session_id: String,
+    pub tool_call_id: String,
+    pub summary_text: String,
+    pub options: Vec<PermissionOption>,
+    pub ttl_ms: u64,
+}
+
+/// 权限请求执行器的回调句柄（屏蔽底层传输与单飞细节）。
+pub type PermissionRequester<'a> =
+    &'a mut dyn FnMut(BackendPermissionRequest) -> Result<String, ClientError>;
+
+/// 跨线程取消句柄，供 WS 读线程在 Worker 执行 `run_prompt` 期间立即下发 `session/cancel`。
+pub trait CancelHandle: Send + Sync {
+    /// 取消指定会话当前活跃回合。
+    fn cancel_session(&self, session_id: &str);
+}
+
+/// 空取消句柄（供无需取消语义的简单测试后端使用）。
+pub struct NoopCancelHandle;
+
+impl CancelHandle for NoopCancelHandle {
+    fn cancel_session(&self, _session_id: &str) {}
+}
+
+/// 通用 Agent 后端 trait（严禁按 Agent 名称做协议分支，全部能力通过 `initialize` 协商）。
+pub trait AgentBackend: Send {
+    /// 返回可供 WS 读线程并发触发 `session/cancel` 的取消句柄。
+    fn cancel_handle(&self) -> Arc<dyn CancelHandle> {
+        Arc::new(NoopCancelHandle)
+    }
+
+    /// 处理 ACP `initialize` 请求并返回标准 JSON-RPC result（包含 `agentCapabilities`）。
+    fn initialize(&mut self, params: Value) -> Result<Value, ClientError>;
+
+    /// 处理 ACP `session/new`（`cwd` 已从 `/@at-project/<projectId>` 重写为宿主机真实路径）。
+    fn create_session(&mut self, params: Value) -> Result<Value, ClientError>;
+
+    /// 处理 ACP `session/load` 或 `session/resume`。
+    fn load_or_resume_session(
+        &mut self,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, ClientError>;
+
+    /// 执行一次 `session/prompt` 回合，返回最终 `stopReason`（如 `"end_turn"` / `"cancelled"`）。
+    fn run_prompt(
+        &mut self,
+        params: Value,
+        emit_event: &mut dyn FnMut(TurnStreamEvent),
+        request_permission: PermissionRequester<'_>,
+    ) -> Result<String, ClientError>;
+}

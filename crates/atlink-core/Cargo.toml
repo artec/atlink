@@ -1,0 +1,15 @@
+[package]
+name = "atlink-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "ATLink v0 严格无 I/O（Sans-I/O）协议核心库"
+
+[dependencies]
+base64.workspace = true
+ring.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+url.workspace = true

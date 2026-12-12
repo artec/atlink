@@ -1,0 +1,20 @@
+[package]
+name = "atlink-client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "ATLink v0 同步阻塞本机客户端、设备绑定与 0700/0600 SQLite 持久化账本（零 Tokio）"
+
+[dependencies]
+atlink-core.workspace = true
+base64.workspace = true
+qrcode.workspace = true
+ring.workspace = true
+rusqlite.workspace = true
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tungstenite.workspace = true
+ureq.workspace = true
+url.workspace = true
