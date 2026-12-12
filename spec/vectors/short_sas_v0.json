@@ -1,0 +1,26 @@
+{
+  "spec": "ATLINK-SAS-V0",
+  "version": "0.4",
+  "alphabet": "0123456789ABCDEFGHJKMNPQRSTVWXYZ",
+  "extraction": "first 5 bytes (40-bit big-endian) split into eight 5-bit indices using 8-bit shifts (1..7) only; format XXXX-XXXX",
+  "vectors": [
+    {
+      "name": "aal1_hub_hosted_sequential_keys",
+      "host_signing_pub_key_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "owner_approval_pub_key_hex": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+      "bound_assurance_level": "aal1_hub_hosted",
+      "expected_sha256_hex": "6a79526e35b1fbe0ef07cbb4faebb1a028fd087645d73c7e536e03a2583f76bb",
+      "expected_prefix5_hex": "6a79526e35",
+      "expected_sas": "D9WN-4VHN"
+    },
+    {
+      "name": "aal2_independent_sequential_keys",
+      "host_signing_pub_key_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "owner_approval_pub_key_hex": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+      "bound_assurance_level": "aal2_independent",
+      "expected_sha256_hex": "a0c098d45619ff061cd7075effba8025a76e11e6cdbfb4338d8366b4df0f3ba0",
+      "expected_prefix5_hex": "a0c098d456",
+      "expected_sas": "M309-HN2P"
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+# 锁定跨平台换行符，防止 Windows core.autocrlf 破坏字节级测试向量与规范文件
+* text=auto eol=lf
+spec/vectors/*.json text eol=lf
+*.rs text eol=lf
+*.ts text eol=lf
+*.mjs text eol=lf
+*.md text eol=lf
+*.toml text eol=lf
+*.sh text eol=lf
