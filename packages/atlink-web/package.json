@@ -4,19 +4,47 @@
   "description": "ATLink v0 Web/PWA 轻量逐字节 short_sas、WebCrypto Ed25519 与帧分片工具库",
   "license": "MIT",
   "type": "module",
+  "sideEffects": false,
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
   "exports": {
-    ".": "./src/index.ts"
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
   },
   "files": [
-    "src",
-    "tsconfig.json"
+    "dist",
+    "README.md",
+    "LICENSE"
   ],
+  "keywords": [
+    "atlink",
+    "acp",
+    "ed25519",
+    "webcrypto",
+    "short-sas",
+    "agent"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/artec/atlink.git",
+    "directory": "packages/atlink-web"
+  },
+  "homepage": "https://github.com/artec/atlink#readme",
+  "bugs": {
+    "url": "https://github.com/artec/atlink/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
     "test": "node --test test/*.test.ts",
     "typecheck": "tsc -p tsconfig.json",
-    "build": "tsc -p tsconfig.build.json"
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "prepublishOnly": "npm run typecheck && npm run build && npm test"
   },
   "engines": {
-    "node": ">=22.18.0"
+    "node": ">=20.0.0"
   }
 }
