@@ -30,6 +30,8 @@ pub enum ClientError {
     },
     /// 设备绑定流程失败或被拒绝/超时。
     BindFailed(String),
+    /// 设备绑定流程被调用方显式取消（如 Web/Desktop 界面点击取消）。
+    BindCancelled,
     /// 本地未完成绑定或凭据已被吊销清空。
     MissingCredentials(&'static str),
     /// 后端 Agent 执行或协议交互异常。
@@ -61,6 +63,7 @@ impl fmt::Display for ClientError {
                 "WebSocket 连接终止 code={code:?} reason={reason} disposition={disposition:?}"
             ),
             Self::BindFailed(msg) => write!(f, "设备绑定失败：{msg}"),
+            Self::BindCancelled => write!(f, "设备绑定已取消"),
             Self::MissingCredentials(msg) => write!(f, "缺少有效本机凭据：{msg}"),
             Self::Backend(msg) => write!(f, "本地 Agent 后端错误：{msg}"),
         }

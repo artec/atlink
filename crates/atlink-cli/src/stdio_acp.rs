@@ -352,6 +352,7 @@ fn parse_child_permission_request(params: &Value) -> BackendPermissionRequest {
         .unwrap_or_default();
 
     BackendPermissionRequest {
+        perm_request_id: None,
         session_id,
         tool_call_id,
         summary_text,

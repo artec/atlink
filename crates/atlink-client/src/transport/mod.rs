@@ -164,6 +164,7 @@ pub fn connect_websocket(
 pub struct ReverseDialRunner {
     config: ReverseDialConfig,
     shutdown: Arc<AtomicBool>,
+    online: Option<Arc<AtomicBool>>,
     local_perm_rx: Option<Receiver<LocalPermissionCommand>>,
     test_heartbeat_hook: Option<HeartbeatHook>,
 }
@@ -174,9 +175,16 @@ impl ReverseDialRunner {
         Self {
             config,
             shutdown,
+            online: None,
             local_perm_rx: None,
             test_heartbeat_hook: None,
         }
+    }
+
+    /// 绑定在线状态标志：`lifecycle/ready` 发出后置 `true`，断连或退出时自动重置为 `false`。
+    pub fn with_online_flag(mut self, online: Arc<AtomicBool>) -> Self {
+        self.online = Some(online);
+        self
     }
 
     /// 绑定本地 TUI/Workbench 抢答权限通道（用于单飞双发验证）。
@@ -276,7 +284,7 @@ impl ReverseDialRunner {
                             return Err(err);
                         }
                         let delay = compute_backoff_ms(last_cfg, attempts);
-                        thread::sleep(Duration::from_millis(delay));
+                        sleep_shutdown_interruptible(delay, &self.shutdown);
                     }
                 },
             }
@@ -327,6 +335,7 @@ impl ReverseDialRunner {
             active_sessions,
             &self.config,
             &self.shutdown,
+            self.online.as_deref(),
             self.local_perm_rx.as_ref(),
         );
         session.run_strict_lifecycle()
@@ -344,6 +353,7 @@ struct ActiveWsSession<'a> {
     active_sessions: &'a mut HashSet<String>,
     config: &'a ReverseDialConfig,
     shutdown: &'a Arc<AtomicBool>,
+    online: Option<&'a AtomicBool>,
     local_perm_rx: Option<&'a Receiver<LocalPermissionCommand>>,
     reassembler: ChunkReassembler,
     perm_sf: PermissionSingleFlight,
@@ -367,6 +377,7 @@ impl<'a> ActiveWsSession<'a> {
         active_sessions: &'a mut HashSet<String>,
         config: &'a ReverseDialConfig,
         shutdown: &'a Arc<AtomicBool>,
+        online: Option<&'a AtomicBool>,
         local_perm_rx: Option<&'a Receiver<LocalPermissionCommand>>,
     ) -> Self {
         Self {
@@ -380,6 +391,7 @@ impl<'a> ActiveWsSession<'a> {
             active_sessions,
             config,
             shutdown,
+            online,
             local_perm_rx,
             reassembler: ChunkReassembler::new(
                 atlink_core::wire::max_reassembled_bytes_for_frame_limit(
@@ -402,9 +414,13 @@ impl<'a> ActiveWsSession<'a> {
     /// 4. 汇报活跃会话（禁向 Hub 重灌历史）；
     /// 5. 发送 `_cn.at/lifecycle/ready` 后开放新投递。
     fn run_strict_lifecycle(&mut self) -> Result<(), ClientError> {
+        let _online_guard = OnlineGuard(self.online);
         self.await_and_handle_initialize()?;
         self.resubmit_pending_finalized_before_ready()?;
         self.send_lifecycle_ready()?;
+        if let Some(flag) = self.online {
+            flag.store(true, Ordering::Release);
+        }
 
         while !self.shutdown.load(Ordering::Acquire) {
             self.drain_worker_outbound()?;
@@ -707,7 +723,10 @@ impl<'a> ActiveWsSession<'a> {
         let clean_summary = self.config.scrubber.scrub_text(&req.summary_text);
         let summary_sha = sha256_hex_lower(clean_summary.as_bytes());
         let canonical_opts = canonical_json(&serde_json::to_value(&filtered)?);
-        let perm_request_id = format!("perm-{}", generate_random_hex_id(8)?);
+        let perm_request_id = match req.perm_request_id.as_deref().map(str::trim) {
+            Some(custom) if !custom.is_empty() => custom.to_string(),
+            _ => format!("perm-{}", generate_random_hex_id(8)?),
+        };
         let expires_at_ms = now_epoch_ms().saturating_add(req.ttl_ms.max(1_000));
 
         let host_sig = sign_permission_request(
@@ -1078,4 +1097,25 @@ fn compute_backoff_ms(cfg: ClientConfig, attempt: u32) -> u64 {
     let jitter_span = (capped / 4).max(1);
     let jitter = now_epoch_ms() % jitter_span;
     capped.saturating_sub(jitter_span / 2).saturating_add(jitter)
+}
+
+/// 退避睡眠切片：每 100ms 轮询 `shutdown`，避免停机时阻塞长达数秒。
+fn sleep_shutdown_interruptible(total_ms: u64, shutdown: &AtomicBool) {
+    let mut remaining = total_ms;
+    while remaining > 0 && !shutdown.load(Ordering::Acquire) {
+        let step = remaining.min(100);
+        thread::sleep(Duration::from_millis(step));
+        remaining -= step;
+    }
+}
+
+/// RAII 守卫：确保 WS 会话无论正常退出还是异常中断都将在线标志复位为 `false`。
+struct OnlineGuard<'a>(Option<&'a AtomicBool>);
+
+impl Drop for OnlineGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(flag) = self.0 {
+            flag.store(false, Ordering::Release);
+        }
+    }
 }

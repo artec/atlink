@@ -21,6 +21,9 @@ pub enum TurnStreamEvent {
 /// 后端发出的权限审批请求草稿（由 `atlink-client` 剥离 `allow_always` 并签 `hostSigBase64`）。
 #[derive(Debug, Clone)]
 pub struct BackendPermissionRequest {
+    /// 可选的调用方指定审批 ID（缺省 `None` 时由 `atlink-client` 自动生成；
+    /// 供 `CLAT` 等宿主机与本地审批表共用同一 ID 实现双面首答即赢单飞仲裁）。
+    pub perm_request_id: Option<String>,
     pub session_id: String,
     pub tool_call_id: String,
     pub summary_text: String,

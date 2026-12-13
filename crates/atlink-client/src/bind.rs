@@ -52,13 +52,18 @@ pub struct BindConfirmPrompt {
     pub owner_key_id: String,
 }
 
-/// 设备绑定终端交互钩子（生产用标准输入输出，测试可注入确定性模拟实现）。
+/// 设备绑定终端交互钩子（生产用标准输入输出，测试或 Web/Desktop 宿主机可注入自定义实现）。
 pub trait BindInteraction {
     /// 展示授权页地址、8 位 `userCode` 与基于 `qrHandle` 的终端二维码。
     fn show_device_code(&mut self, info: &BindDisplayInfo);
 
     /// 展示 `short_sas` 与本机锁定信任等级，必须由主人在电脑终端 `[y/N]` 确认。
     fn confirm_sas(&mut self, prompt: &BindConfirmPrompt) -> Result<bool, ClientError>;
+
+    /// 轮询等待期间检查调用方是否已取消本次绑定（默认不取消）。
+    fn is_cancelled(&self) -> bool {
+        false
+    }
 }
 
 /// 默认终端交互实现（提示输出到 stderr，交互读取 stdin，默认拒绝 `N`）。
@@ -191,6 +196,7 @@ pub fn perform_device_bind(
         &auth_resp.device_code,
         auth_resp.poll_interval,
         opts,
+        interaction,
     )?;
 
     finalize_and_persist_bind(opts, &fence, &ceremony, &pkcs8, ledger_id, instance_id, confirmed, interaction)
@@ -283,6 +289,7 @@ fn finalize_and_persist_bind(
     Ok(identity)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn poll_until_confirmed(
     http: &ureq::Agent,
     fence: &DomainFence,
@@ -290,6 +297,7 @@ fn poll_until_confirmed(
     device_code: &str,
     server_poll_interval_s: u64,
     opts: &BindOptions,
+    interaction: &dyn BindInteraction,
 ) -> Result<DeviceTokenPollResponse, ClientError> {
     let sleep_ms = opts
         .poll_interval_override_ms
@@ -297,13 +305,18 @@ fn poll_until_confirmed(
     let max_attempts = opts.max_poll_attempts.max(1);
 
     for _ in 0..max_attempts {
+        if interaction.is_cancelled() {
+            return Err(ClientError::BindCancelled);
+        }
         fence.validate_machine_http_endpoint(&token_url)?;
         let body = serde_json::json!({ "deviceCode": device_code });
         let resp: DeviceTokenPollResponse =
             post_json_without_auth(http, &token_url, &body, HttpEndpointKind::DeviceFlow)?;
         match resp.status {
             DevicePollStatus::Pending | DevicePollStatus::Scanned => {
-                thread::sleep(Duration::from_millis(sleep_ms));
+                if sleep_poll_interruptible(sleep_ms, interaction) {
+                    return Err(ClientError::BindCancelled);
+                }
             }
             DevicePollStatus::Redirect => {
                 let next = resp
@@ -322,6 +335,19 @@ fn poll_until_confirmed(
         }
     }
     Err(ClientError::BindFailed("设备授权轮询超时".into()))
+}
+
+fn sleep_poll_interruptible(total_ms: u64, interaction: &dyn BindInteraction) -> bool {
+    let mut remaining = total_ms;
+    while remaining > 0 {
+        if interaction.is_cancelled() {
+            return true;
+        }
+        let step = remaining.min(100);
+        thread::sleep(Duration::from_millis(step));
+        remaining -= step;
+    }
+    interaction.is_cancelled()
 }
 
 /// 根据是否显式启用本地回环模式构造域名围栏。

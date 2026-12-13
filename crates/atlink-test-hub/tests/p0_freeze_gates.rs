@@ -149,6 +149,7 @@ impl AgentBackend for CountingBackend {
 
         if self.ask_permission {
             let chosen = request_permission(BackendPermissionRequest {
+                perm_request_id: None,
                 session_id: "sess-1".into(),
                 tool_call_id: "tc-perm".into(),
                 summary_text: "Execute sensitive tool".into(),
@@ -1353,6 +1354,226 @@ fn gate7_northbound_sync_403_and_ws_frame_chunk_boundary_probe() {
 
     sd.store(true, Ordering::Release);
     let _ = h.join();
+    hub.stop();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn v0_4_1_online_flag_and_caller_perm_request_id_race_work_deterministically() {
+    struct CustomPermIdBackend {
+        perm_id: String,
+        dispatched: Arc<AtomicBool>,
+        observed_choice: Arc<Mutex<Option<String>>>,
+    }
+    impl AgentBackend for CustomPermIdBackend {
+        fn initialize(&mut self, _params: Value) -> Result<Value, ClientError> {
+            Ok(json!({ "protocolVersion": 1, "agentCapabilities": {} }))
+        }
+        fn create_session(&mut self, _params: Value) -> Result<Value, ClientError> {
+            Ok(json!({ "sessionId": "sess-custom" }))
+        }
+        fn load_or_resume_session(&mut self, _m: &str, _p: Value) -> Result<Value, ClientError> {
+            Ok(json!({ "sessionId": "sess-custom" }))
+        }
+        fn run_prompt(
+            &mut self,
+            _params: Value,
+            emit_event: &mut dyn FnMut(TurnStreamEvent),
+            request_permission: PermissionRequester<'_>,
+        ) -> Result<String, ClientError> {
+            self.dispatched.store(true, Ordering::Release);
+            let choice = request_permission(BackendPermissionRequest {
+                perm_request_id: Some(self.perm_id.clone()),
+                session_id: "sess-custom".into(),
+                tool_call_id: "tc-custom".into(),
+                summary_text: "Write project file".into(),
+                options: vec![
+                    PermissionOption {
+                        option_id: "allow_once".into(),
+                        name: "Allow once".into(),
+                        kind: PermissionOptionKind::AllowOnce,
+                    },
+                    PermissionOption {
+                        option_id: "reject_once".into(),
+                        name: "Reject once".into(),
+                        kind: PermissionOptionKind::RejectOnce,
+                    },
+                ],
+                ttl_ms: 10_000,
+            })?;
+            *self.observed_choice.lock().unwrap() = Some(choice.clone());
+            emit_event(TurnStreamEvent::TextDelta(format!("approved={choice}")));
+            Ok("end_turn".into())
+        }
+    }
+
+    let dir = temp_dir("v041-online-perm");
+    let owner_kp = Ed25519KeyPair::from_seed(&[0x33; 32]).unwrap();
+    let hub = TestHub::start(dir.join("hub.sqlite"), owner_kp).unwrap();
+    let agent_dir = dir.join("agent");
+    seed_identity_for_hub(
+        &agent_dir,
+        &hub,
+        "ag-v041",
+        "owner-v041",
+        "tok-v041",
+        "led-v041",
+        TrustedKeyRing::default(),
+    );
+
+    let online = Arc::new(AtomicBool::new(false));
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let dispatched = Arc::new(AtomicBool::new(false));
+    let observed = Arc::new(Mutex::new(None));
+    let (local_tx, local_rx) = mpsc::channel();
+    let perm_id = "perm-clat-shared-001".to_string();
+
+    let mut cfg = ReverseDialConfig::new(
+        agent_dir,
+        ClientSoftwareInfo {
+            name: "clat-test".into(),
+            version: "0.1.0".into(),
+        },
+        OutboundScrubber::new(DetailLevel::Summary, default_mapper()),
+    );
+    cfg.allow_loopback = true;
+    let backend = CustomPermIdBackend {
+        perm_id: perm_id.clone(),
+        dispatched: Arc::clone(&dispatched),
+        observed_choice: Arc::clone(&observed),
+    };
+    let online_c = Arc::clone(&online);
+    let sd_c = Arc::clone(&shutdown);
+    let handle = thread::spawn(move || {
+        let mut runner = ReverseDialRunner::new(cfg, sd_c)
+            .with_online_flag(online_c)
+            .with_local_permission_rx(local_rx);
+        let _ = runner.run(Box::new(backend));
+    });
+
+    wait_agent_ready(&hub, "ag-v041", 1);
+    wait_until(Duration::from_secs(3), || online.load(Ordering::Acquire));
+    assert!(online.load(Ordering::Acquire), "ready 后在线标志应为 true");
+
+    hub.state
+        .lock()
+        .unwrap()
+        .store
+        .enqueue_delivery("d-v041-perm", "ag-v041", "sess-custom", "t-1", "hi")
+        .unwrap();
+    hub.send_to_agent(
+        "ag-v041",
+        HubWsCommand::DispatchDelivery {
+            delivery_id: "d-v041-perm".into(),
+            crash: DispatchCrashPoint::None,
+        },
+    )
+    .unwrap();
+
+    // 等待远端收到我们透传的 perm_request_id 审批请求帧
+    wait_until(Duration::from_secs(5), || {
+        hub.state
+            .lock()
+            .unwrap()
+            .observed
+            .get("ag-v041")
+            .is_some_and(|obs| {
+                obs.received_frames.iter().any(|f| {
+                    f.method.as_deref() == Some("session/request_permission")
+                        && f.params
+                            .as_ref()
+                            .and_then(|p| p.pointer("/_meta/cn.at~1permRequestId"))
+                            .and_then(Value::as_str)
+                            == Some(perm_id.as_str())
+                })
+            })
+    });
+
+    // 模拟电脑端先点击允许：用同一 perm_id 投递 LocalPermissionCommand
+    local_tx
+        .send(LocalPermissionCommand {
+            perm_request_id: perm_id.clone(),
+            option_id: "allow_once".into(),
+            source: atlink_core::LocalDecisionSource::LocalWorkbench,
+        })
+        .unwrap();
+
+    wait_until(Duration::from_secs(5), || {
+        observed.lock().unwrap().as_deref() == Some("allow_once")
+    });
+    wait_until(Duration::from_secs(5), || {
+        let st = hub.state.lock().unwrap();
+        let Some(obs) = st.observed.get("ag-v041") else {
+            return false;
+        };
+        let has_cancel = obs
+            .received_frames
+            .iter()
+            .any(|f| f.method.as_deref() == Some("$/cancel_request"));
+        let has_resolved = obs
+            .received_frames
+            .iter()
+            .any(|f| f.method.as_deref() == Some(METHOD_PERMISSION_RESOLVED));
+        has_cancel && has_resolved
+    });
+
+    shutdown.store(true, Ordering::Release);
+    let _ = handle.join();
+    assert!(
+        !online.load(Ordering::Acquire),
+        "关闭后在线标志必须自动复位为 false"
+    );
+    hub.stop();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn v0_4_1_bind_interaction_cancel_aborts_polling_promptly() {
+    struct CancellingInteraction {
+        cancelled: Arc<AtomicBool>,
+        saw_code: Arc<AtomicBool>,
+    }
+    impl BindInteraction for CancellingInteraction {
+        fn show_device_code(&mut self, _info: &BindDisplayInfo) {
+            self.saw_code.store(true, Ordering::Release);
+            self.cancelled.store(true, Ordering::Release);
+        }
+        fn confirm_sas(&mut self, _prompt: &BindConfirmPrompt) -> Result<bool, ClientError> {
+            Ok(false)
+        }
+        fn is_cancelled(&self) -> bool {
+            self.cancelled.load(Ordering::Acquire)
+        }
+    }
+
+    let dir = temp_dir("v041-bind-cancel");
+    let owner_kp = Ed25519KeyPair::from_seed(&[0x44; 32]).unwrap();
+    let hub = TestHub::start(dir.join("hub.sqlite"), owner_kp).unwrap();
+    let opts = BindOptions {
+        hub_url: hub.hub_url(),
+        state_dir: dir.join("agent"),
+        machine_label: "cancel-test".into(),
+        software: ClientSoftwareInfo {
+            name: "clat-test".into(),
+            version: "0.1.0".into(),
+        },
+        allow_loopback: true,
+        max_poll_attempts: 60,
+        poll_interval_override_ms: Some(5_000),
+    };
+    let saw_code = Arc::new(AtomicBool::new(false));
+    let mut ui = CancellingInteraction {
+        cancelled: Arc::new(AtomicBool::new(false)),
+        saw_code: Arc::clone(&saw_code),
+    };
+    let started = std::time::Instant::now();
+    let err = perform_device_bind(&opts, &mut ui).unwrap_err();
+    assert!(saw_code.load(Ordering::Acquire));
+    assert!(matches!(err, ClientError::BindCancelled));
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "取消绑定应立即中断，不应卡满 5s 轮询间隔"
+    );
     hub.stop();
     let _ = fs::remove_dir_all(&dir);
 }
