@@ -44,6 +44,7 @@ pub struct MappedProjectRoot {
     pub project_id: String,
     pub host_os: HostOs,
     pub canonical_root: String,
+    pub display_name: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -87,19 +88,64 @@ impl VirtualPathMapper {
         project_id: impl Into<String>,
         host_root: &str,
     ) -> Result<(), CoreError> {
+        self.register_project_with_name(project_id, host_root, None)
+    }
+
+    /// 注册一条附带可选展示名称的白名单项目根路径（展示名称严禁包含宿主机完整路径）。
+    pub fn register_project_with_name(
+        &mut self,
+        project_id: impl Into<String>,
+        host_root: &str,
+        display_name: Option<String>,
+    ) -> Result<(), CoreError> {
         let project_id = project_id.into();
         validate_project_id(&project_id)?;
         let canonical_root = normalize_host_root(self.host_os, host_root)?;
+        let clean_name = display_name
+            .map(|n| n.trim().to_string())
+            .filter(|n| !n.is_empty());
         self.projects.insert(
             project_id.clone(),
             MappedProjectRoot {
                 project_id,
                 host_os: self.host_os,
                 canonical_root,
+                display_name: clean_name,
             },
         );
         self.rebuild_scrub_rules();
         Ok(())
+    }
+
+    /// 是否至少已注册一个白名单项目。
+    pub fn has_projects(&self) -> bool {
+        !self.projects.is_empty()
+    }
+
+    /// 导出脱敏虚拟项目目录（仅含 `projectId`、可读目录名与是否默认，绝不暴露宿主机绝对路径）。
+    pub fn list_virtual_projects(&self) -> Vec<crate::wire::VirtualProjectInfo> {
+        let mut items: Vec<crate::wire::VirtualProjectInfo> = self
+            .projects
+            .values()
+            .map(|proj| {
+                let name = proj
+                    .display_name
+                    .clone()
+                    .unwrap_or_else(|| basename_of_root(proj.host_os, &proj.canonical_root, &proj.project_id));
+                crate::wire::VirtualProjectInfo {
+                    is_default: proj.project_id == "default",
+                    project_id: proj.project_id.clone(),
+                    name,
+                }
+            })
+            .collect();
+        items.sort_by(|a, b| {
+            b.is_default
+                .cmp(&a.is_default)
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+                .then_with(|| a.project_id.cmp(&b.project_id))
+        });
+        items
     }
 
     /// 将线缆虚拟路径 `/@at-project/<projectId>[/<rel>]` 重写为宿主机真实绝对路径。
@@ -289,7 +335,8 @@ fn is_sensitive_content_block(value: &Value) -> bool {
         .is_some_and(|kind| matches!(kind, "diff" | "terminal"))
 }
 
-fn validate_project_id(project_id: &str) -> Result<(), CoreError> {
+/// 校验虚拟项目 `projectId`（仅允许 ASCII 字母数字与 `-`/`_`/`.`，禁止 `.`/`..`/路径分隔符）。
+pub fn validate_project_id(project_id: &str) -> Result<(), CoreError> {
     let valid = !project_id.is_empty()
         && project_id != "."
         && project_id != ".."
@@ -300,6 +347,16 @@ fn validate_project_id(project_id: &str) -> Result<(), CoreError> {
         return Err(CoreError::InvalidProjectPath("projectId 包含非法字符"));
     }
     Ok(())
+}
+
+fn basename_of_root(host_os: HostOs, canonical_root: &str, fallback: &str) -> String {
+    let seg = match host_os {
+        HostOs::Posix => canonical_root.rsplit('/').find(|s| !s.is_empty()),
+        HostOs::Windows => canonical_root
+            .rsplit(['\\', '/'])
+            .find(|s| !s.is_empty() && !s.ends_with(':')),
+    };
+    seg.unwrap_or(fallback).to_string()
 }
 
 fn normalize_host_root(host_os: HostOs, raw: &str) -> Result<String, CoreError> {

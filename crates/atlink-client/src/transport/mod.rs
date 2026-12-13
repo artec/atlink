@@ -24,12 +24,13 @@ use atlink_core::{
     classify_ws_close, crypto::sign_permission_request, filter_outbound_permission_options,
     sha256_hex_lower, split_into_chunks,
     wire::{
-        CAP_DELIVERY_FINALIZED, CAP_FRAME_CHUNK, ClientSoftwareInfo, DeliveryAckParams,
-        EndpointDiscoveryRequest, EndpointDiscoveryResponse, JSONRPC_INVALID_PARAMS,
-        LifecycleReadyParams, META_APPROVAL_KEY_ID, META_APPROVAL_SIG, META_EXPIRES_AT_MS,
-        META_HOST_SIG_BASE64, META_SUMMARY_SHA256, METHOD_DELIVERY_ACK, METHOD_FRAME_CHUNK,
-        METHOD_LIFECYCLE_READY, METHOD_PERMISSION_RESOLVED, METHOD_TURN_FINALIZED,
-        PermissionResolvedParams, TurnFinalizedParams,
+        CAP_DELIVERY_FINALIZED, CAP_FRAME_CHUNK, CAP_PROJECTS_LIST, ClientSoftwareInfo,
+        DeliveryAckParams, EndpointDiscoveryRequest, EndpointDiscoveryResponse,
+        JSONRPC_INVALID_PARAMS, JSONRPC_METHOD_NOT_FOUND, LifecycleReadyParams,
+        META_APPROVAL_KEY_ID, META_APPROVAL_SIG, META_EXPIRES_AT_MS, META_HOST_SIG_BASE64,
+        META_SUMMARY_SHA256, METHOD_DELIVERY_ACK, METHOD_FRAME_CHUNK, METHOD_LIFECYCLE_READY,
+        METHOD_PERMISSION_RESOLVED, METHOD_PROJECTS_LIST, METHOD_SESSIONS_LIST,
+        METHOD_TURN_FINALIZED, PermissionResolvedParams, TurnFinalizedParams,
     },
 };
 use serde_json::{Map, Value, json};
@@ -451,7 +452,10 @@ impl<'a> ActiveWsSession<'a> {
                     params,
                     reply_tx,
                 })?;
-                let enriched = attach_atlink_agent_meta(result);
+                let enriched = attach_atlink_agent_meta(
+                    result,
+                    self.config.scrubber.path_mapper().has_projects(),
+                );
                 self.send_json_frame(&JsonRpcFrame::success(id, enriched))?;
                 return Ok(());
             }
@@ -507,6 +511,8 @@ impl<'a> ActiveWsSession<'a> {
             "session/new" => self.handle_session_create(frame),
             "session/load" | "session/resume" => self.handle_session_load_or_resume(frame),
             "session/prompt" => self.handle_session_prompt(frame),
+            METHOD_PROJECTS_LIST => self.handle_projects_list(frame),
+            METHOD_SESSIONS_LIST => self.handle_sessions_list(frame),
             "session/cancel" => {
                 if let Some(sid) = frame
                     .params
@@ -577,6 +583,66 @@ impl<'a> ActiveWsSession<'a> {
                     self.config.scrubber.scrub_json(&result),
                 ))
             }
+            Err(err) => self.send_json_frame(&JsonRpcFrame::error(
+                Some(id),
+                -32000,
+                self.config.scrubber.scrub_text(&err.to_string()),
+            )),
+        }
+    }
+
+    fn handle_projects_list(&mut self, frame: JsonRpcFrame) -> Result<(), ClientError> {
+        let Some(id) = frame.id else { return Ok(()) };
+        let res = self.call_worker_typed(|reply_tx| WorkerCommand::ListProjects { reply_tx });
+        match res {
+            Ok(Some(projects)) => {
+                let payload = self.config.scrubber.scrub_json(&json!({ "projects": projects }));
+                self.send_json_frame(&JsonRpcFrame::success(id, payload))
+            }
+            Ok(None) => {
+                let projects = self.config.scrubber.path_mapper().list_virtual_projects();
+                self.send_json_frame(&JsonRpcFrame::success(id, json!({ "projects": projects })))
+            }
+            Err(err) => self.send_json_frame(&JsonRpcFrame::error(
+                Some(id),
+                -32000,
+                self.config.scrubber.scrub_text(&err.to_string()),
+            )),
+        }
+    }
+
+    fn handle_sessions_list(&mut self, frame: JsonRpcFrame) -> Result<(), ClientError> {
+        let Some(id) = frame.id else { return Ok(()) };
+        let mut params = frame.params.unwrap_or_else(|| json!({}));
+        if let Err(err) = rewrite_virtual_cwd(&mut params, &self.config.scrubber) {
+            return self.send_json_frame(&JsonRpcFrame::error(
+                Some(id),
+                JSONRPC_INVALID_PARAMS,
+                err.to_string(),
+            ));
+        }
+        let host_cwd = params
+            .get("cwd")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        match self.call_worker_typed(|reply_tx| WorkerCommand::ListSessions {
+            cwd: host_cwd,
+            reply_tx,
+        }) {
+            Ok(Some(mut sessions)) => {
+                for item in &mut sessions {
+                    if let Some(title) = item.title.take() {
+                        item.title = Some(self.config.scrubber.scrub_text(&title));
+                    }
+                }
+                self.send_json_frame(&JsonRpcFrame::success(id, json!({ "sessions": sessions })))
+            }
+            Ok(None) => self.send_json_frame(&JsonRpcFrame::error(
+                Some(id),
+                JSONRPC_METHOD_NOT_FOUND,
+                "backend does not support _cn.at/sessions/list",
+            )),
             Err(err) => self.send_json_frame(&JsonRpcFrame::error(
                 Some(id),
                 -32000,
@@ -987,6 +1053,13 @@ impl<'a> ActiveWsSession<'a> {
     where
         F: FnOnce(SyncSender<Result<Value, ClientError>>) -> WorkerCommand,
     {
+        self.call_worker_typed(build)
+    }
+
+    fn call_worker_typed<T, F>(&self, build: F) -> Result<T, ClientError>
+    where
+        F: FnOnce(SyncSender<Result<T, ClientError>>) -> WorkerCommand,
+    {
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
         self.worker
             .cmd_tx
@@ -1004,7 +1077,7 @@ impl<'a> ActiveWsSession<'a> {
     }
 }
 
-fn attach_atlink_agent_meta(mut init_result: Value) -> Value {
+fn attach_atlink_agent_meta(mut init_result: Value, has_projects: bool) -> Value {
     let Some(obj) = init_result.as_object_mut() else {
         return init_result;
     };
@@ -1016,9 +1089,12 @@ fn attach_atlink_agent_meta(mut init_result: Value) -> Value {
             .entry("_meta")
             .or_insert_with(|| Value::Object(Map::new()));
         if let Some(meta_obj) = meta.as_object_mut() {
-            // 仅注入由 atlink-client 自身实现的扩展能力，不替底层 Agent 伪造 session.resume
+            // 仅注入由 atlink-client 自身实现的扩展能力，不替底层 Agent 伪造 session.resume / sessions.list
             meta_obj.insert(CAP_DELIVERY_FINALIZED.to_string(), Value::Bool(true));
             meta_obj.insert(CAP_FRAME_CHUNK.to_string(), Value::Bool(true));
+            if has_projects {
+                meta_obj.insert(CAP_PROJECTS_LIST.to_string(), Value::Bool(true));
+            }
         }
     }
     init_result

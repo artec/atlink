@@ -34,7 +34,7 @@ pub use sas::{
 };
 pub use scrub::{
     DetailLevel, HOME_PLACEHOLDER, HostOs, OutboundScrubber, VIRTUAL_PROJECT_PREFIX,
-    VirtualPathMapper,
+    VirtualPathMapper, validate_project_id,
 };
 pub use trust::{
     ApprovedRemotePermission, AssuranceLevel, BindingChannel, LocalDecisionSource,
@@ -49,5 +49,6 @@ pub use wire::{
     JsonRpcError, JsonRpcFrame, JsonRpcId, MAX_CHUNKS_PER_FRAME, MAX_CONCURRENT_REASSEMBLY_SLOTS,
     McpAuthError, McpCallRequest, McpTokenRegistry, McpTokenState, NegotiatedCapabilities,
     PROTOCOL_VERSION, RelayDecision, RelayDispatchContext, RelayQuotaPolicy, RelayQuotaReason,
-    evaluate_relay_dispatch, negotiate_capabilities, split_into_chunks,
+    SessionMetadata, VirtualProjectInfo, evaluate_relay_dispatch, negotiate_capabilities,
+    split_into_chunks,
 };

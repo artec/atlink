@@ -1577,3 +1577,175 @@ fn v0_4_1_bind_interaction_cancel_aborts_polling_promptly() {
     hub.stop();
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn v0_4_2_projects_list_and_sessions_list_with_scrubbing_and_fallback() {
+    struct SessionListingBackend;
+    impl AgentBackend for SessionListingBackend {
+        fn initialize(&mut self, _params: Value) -> Result<Value, ClientError> {
+            Ok(json!({
+                "protocolVersion": 1,
+                "agentCapabilities": {
+                    "loadSession": true,
+                    "_meta": {
+                        atlink_core::wire::CAP_SESSIONS_LIST: true
+                    }
+                }
+            }))
+        }
+        fn create_session(&mut self, _params: Value) -> Result<Value, ClientError> {
+            Ok(json!({ "sessionId": "s-new" }))
+        }
+        fn load_or_resume_session(&mut self, _m: &str, p: Value) -> Result<Value, ClientError> {
+            Ok(json!({ "sessionId": p["sessionId"] }))
+        }
+        fn run_prompt(
+            &mut self,
+            _p: Value,
+            _emit: &mut dyn FnMut(TurnStreamEvent),
+            _req_perm: PermissionRequester<'_>,
+        ) -> Result<String, ClientError> {
+            Ok("end_turn".into())
+        }
+        fn list_sessions(
+            &mut self,
+            cwd: &str,
+        ) -> Result<Option<Vec<atlink_core::SessionMetadata>>, ClientError> {
+            Ok(Some(vec![atlink_core::SessionMetadata {
+                session_id: "sess-1".into(),
+                title: Some(format!("修复 {cwd}/src/main.rs 中的路径问题")),
+                last_activity_ms: 1_700_000_000_000,
+                turns: 3,
+                is_active: true,
+            }]))
+        }
+    }
+
+    let dir = temp_dir("v042-context");
+    let owner_kp = Ed25519KeyPair::from_seed(&[0x45; 32]).unwrap();
+    let hub = TestHub::start(dir.join("hub.sqlite"), owner_kp).unwrap();
+    hub.state.lock().unwrap().auto_dispatch_on_ready = false;
+
+    let ag_dir = dir.join("ag-v042");
+    seed_identity_for_hub(&ag_dir, &hub, "ag-v042", "owner-1", "tok-v042", "led-v042", Default::default());
+
+    let mut mapper = VirtualPathMapper::new(HostOs::Posix, Some("/Users/secretuser")).unwrap();
+    mapper
+        .register_project_with_name("default", "/Users/secretuser/work/clat", Some("CLAT".into()))
+        .unwrap();
+    mapper
+        .register_project("ailiao", "/Users/secretuser/work/ailiao")
+        .unwrap();
+
+    let (sd, handle) = spawn_client_runner(
+        ag_dir,
+        Box::new(SessionListingBackend),
+        PermissionPolicy::default(),
+        mapper,
+        None,
+    );
+    wait_agent_ready(&hub, "ag-v042", 1);
+
+    // 1. 查询 _cn.at/projects/list：返回两个脱敏项目，绝对不能泄露 /Users/secretuser
+    hub.send_to_agent(
+        "ag-v042",
+        HubWsCommand::SendFrame(JsonRpcFrame::request(
+            JsonRpcId::String("proj-1".into()),
+            atlink_core::wire::METHOD_PROJECTS_LIST,
+            json!({}),
+        )),
+    )
+    .unwrap();
+    wait_until(Duration::from_secs(5), || {
+        hub.state
+            .lock()
+            .unwrap()
+            .observed
+            .get("ag-v042")
+            .is_some_and(|o| {
+                o.received_frames
+                    .iter()
+                    .any(|f| f.id == Some(JsonRpcId::String("proj-1".into())))
+            })
+    });
+    let proj_frame = hub
+        .state
+        .lock()
+        .unwrap()
+        .observed
+        .get("ag-v042")
+        .unwrap()
+        .received_frames
+        .iter()
+        .find(|f| f.id == Some(JsonRpcId::String("proj-1".into())))
+        .cloned()
+        .unwrap();
+    let proj_json = serde_json::to_string(&proj_frame).unwrap();
+    assert!(!proj_json.contains("/Users/secretuser"), "绝不能泄露宿主机路径: {proj_json}");
+    let projects = proj_frame.result.unwrap()["projects"].as_array().unwrap().clone();
+    assert_eq!(projects.len(), 2);
+    assert_eq!(projects[0]["projectId"], "default");
+    assert_eq!(projects[0]["name"], "CLAT");
+    assert_eq!(projects[0]["isDefault"], true);
+    assert_eq!(projects[1]["projectId"], "ailiao");
+    assert_eq!(projects[1]["name"], "ailiao");
+
+    // 2. 查询 _cn.at/sessions/list：合法虚拟目录返回脱敏标题，越界目录返回 -32602
+    hub.send_to_agent(
+        "ag-v042",
+        HubWsCommand::SendFrame(JsonRpcFrame::request(
+            JsonRpcId::String("sess-ok".into()),
+            atlink_core::wire::METHOD_SESSIONS_LIST,
+            json!({ "cwd": "/@at-project/ailiao" }),
+        )),
+    )
+    .unwrap();
+    hub.send_to_agent(
+        "ag-v042",
+        HubWsCommand::SendFrame(JsonRpcFrame::request(
+            JsonRpcId::String("sess-bad".into()),
+            atlink_core::wire::METHOD_SESSIONS_LIST,
+            json!({ "cwd": "/@at-project/unknown" }),
+        )),
+    )
+    .unwrap();
+    wait_until(Duration::from_secs(5), || {
+        let st = hub.state.lock().unwrap();
+        let Some(o) = st.observed.get("ag-v042") else {
+            return false;
+        };
+        o.received_frames
+            .iter()
+            .any(|f| f.id == Some(JsonRpcId::String("sess-ok".into())))
+            && o.received_frames
+                .iter()
+                .any(|f| f.id == Some(JsonRpcId::String("sess-bad".into())))
+    });
+
+    let st = hub.state.lock().unwrap();
+    let obs = st.observed.get("ag-v042").unwrap();
+    let ok_frame = obs
+        .received_frames
+        .iter()
+        .find(|f| f.id == Some(JsonRpcId::String("sess-ok".into())))
+        .unwrap();
+    let ok_str = serde_json::to_string(ok_frame).unwrap();
+    assert!(!ok_str.contains("/Users/secretuser"), "会话标题必须经过路径脱敏: {ok_str}");
+    assert!(ok_str.contains("/@at-project/ailiao/src/main.rs"));
+
+    let bad_frame = obs
+        .received_frames
+        .iter()
+        .find(|f| f.id == Some(JsonRpcId::String("sess-bad".into())))
+        .unwrap();
+    assert_eq!(
+        bad_frame.error.as_ref().map(|e| e.code),
+        Some(atlink_core::wire::JSONRPC_INVALID_PARAMS)
+    );
+    drop(st);
+
+    sd.store(true, Ordering::Release);
+    let _ = handle.join();
+    hub.stop();
+    let _ = fs::remove_dir_all(&dir);
+}

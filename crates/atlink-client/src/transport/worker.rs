@@ -3,8 +3,8 @@
 use crate::backend::{AgentBackend, BackendPermissionRequest, TurnStreamEvent};
 use crate::error::ClientError;
 use atlink_core::{
-    FinalTextAccumulator, JsonRpcId, OutboundScrubber, ProgressStepRing,
-    wire::TurnFinalizedParams,
+    FinalTextAccumulator, JsonRpcId, OutboundScrubber, ProgressStepRing, SessionMetadata,
+    VirtualProjectInfo, wire::TurnFinalizedParams,
 };
 use serde_json::Value;
 use std::sync::Arc;
@@ -85,6 +85,13 @@ pub enum WorkerCommand {
         method: String,
         params: Value,
         reply_tx: SyncSender<Result<Value, ClientError>>,
+    },
+    ListProjects {
+        reply_tx: SyncSender<Result<Option<Vec<VirtualProjectInfo>>, ClientError>>,
+    },
+    ListSessions {
+        cwd: String,
+        reply_tx: SyncSender<Result<Option<Vec<SessionMetadata>>, ClientError>>,
     },
     RunPrompt {
         rpc_id: JsonRpcId,
@@ -197,6 +204,12 @@ fn worker_loop(
                 reply_tx,
             }) => {
                 let _ = reply_tx.send(backend.load_or_resume_session(&method, params));
+            }
+            Ok(WorkerCommand::ListProjects { reply_tx }) => {
+                let _ = reply_tx.send(backend.list_projects());
+            }
+            Ok(WorkerCommand::ListSessions { cwd, reply_tx }) => {
+                let _ = reply_tx.send(backend.list_sessions(&cwd));
             }
             Ok(WorkerCommand::RunPrompt {
                 rpc_id,

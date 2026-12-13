@@ -1,7 +1,7 @@
 //! 通用本地 Agent 后端抽象接口（供 `atlink-cli` stdio ACP 桥接、`clat` 宿主机与测试夹具共用）。
 
 use crate::error::ClientError;
-use atlink_core::PermissionOption;
+use atlink_core::{PermissionOption, SessionMetadata, VirtualProjectInfo};
 use serde_json::Value;
 use std::sync::Arc;
 
@@ -67,6 +67,16 @@ pub trait AgentBackend: Send {
         method: &str,
         params: Value,
     ) -> Result<Value, ClientError>;
+
+    /// 可选：返回自定义脱敏虚拟项目目录；默认返回 `Ok(None)`，由 `atlink-client` 从 `VirtualPathMapper` 自动生成。
+    fn list_projects(&mut self) -> Result<Option<Vec<VirtualProjectInfo>>, ClientError> {
+        Ok(None)
+    }
+
+    /// 可选：返回指定宿主机项目目录下的轻量会话目录元数据（严禁返回聊天正文）；默认 `Ok(None)` 表示不支持。
+    fn list_sessions(&mut self, _cwd: &str) -> Result<Option<Vec<SessionMetadata>>, ClientError> {
+        Ok(None)
+    }
 
     /// 执行一次 `session/prompt` 回合，返回最终 `stopReason`（如 `"end_turn"` / `"cancelled"`）。
     fn run_prompt(

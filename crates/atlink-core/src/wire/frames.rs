@@ -17,6 +17,9 @@ pub const CAPABILITY_META_PREFIX: &str = "cn.at/";
 pub const CAP_DELIVERY_FINALIZED: &str = "cn.at/delivery.finalized";
 pub const CAP_FRAME_CHUNK: &str = "cn.at/frame.chunk";
 pub const CAP_SESSION_RESUME: &str = "cn.at/session.resume";
+pub const CAP_PROJECTS_LIST: &str = "cn.at/projects.list";
+pub const CAP_SESSIONS_LIST: &str = "cn.at/sessions.list";
+pub const META_FORCE_NEW_SESSION: &str = "cn.at/forceNewSession";
 pub const META_APPROVAL_SIG: &str = "cn.at/approvalSig";
 pub const META_APPROVAL_KEY_ID: &str = "cn.at/approvalKeyId";
 pub const META_SUMMARY_SHA256: &str = "cn.at/summarySha256";
@@ -31,14 +34,38 @@ pub const METHOD_LIFECYCLE_CONFIG: &str = "_cn.at/lifecycle/config";
 pub const METHOD_DELIVERY_ACK: &str = "_cn.at/delivery/ack";
 pub const METHOD_TURN_FINALIZED: &str = "_cn.at/turn/finalized";
 pub const METHOD_PROJECTS_LIST: &str = "_cn.at/projects/list";
+pub const METHOD_SESSIONS_LIST: &str = "_cn.at/sessions/list";
 pub const METHOD_PRESENCE: &str = "_cn.at/presence";
 pub const METHOD_JOBS_NOTIFY: &str = "_cn.at/jobs/notify";
 pub const METHOD_PERMISSION_RESOLVED: &str = "_cn.at/permission/resolved";
 pub const METHOD_STEER: &str = "_cn.at/steer";
 pub const METHOD_FRAME_CHUNK: &str = "_cn.at/frame/chunk";
 
+/// 标准 JSON-RPC 2.0 错误码：方法不支持（用于未实现可选扩展能力的后端）。
+pub const JSONRPC_METHOD_NOT_FOUND: i64 = -32601;
+
 /// 标准 JSON-RPC 2.0 错误码：参数非法（用于未知项目或非法虚拟路径，规范 §5.2）。
 pub const JSONRPC_INVALID_PARAMS: i64 = -32602;
+
+/// 脱敏虚拟项目描述（供 `_cn.at/projects/list` 返回，严禁携带宿主机绝对路径）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VirtualProjectInfo {
+    pub project_id: String,
+    pub name: String,
+    pub is_default: bool,
+}
+
+/// 轻量会话目录元数据（供 `_cn.at/sessions/list` 返回，严禁携带聊天正文）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionMetadata {
+    pub session_id: String,
+    pub title: Option<String>,
+    pub last_activity_ms: i64,
+    pub turns: u64,
+    pub is_active: bool,
+}
 
 /// JSON-RPC 2.0 请求 ID。
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -168,7 +195,7 @@ pub struct AgentCapabilities {
 }
 
 /// 严格按双方 `capabilities` 与 `_meta["cn.at/*"]` 协商出的连接特性（永不按 Agent 名称分支）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct NegotiatedCapabilities {
     /// 双方均声明 `cn.at/delivery.finalized == true` 时，历史库仅由 `_cn.at/turn/finalized` 落库。
     pub delivery_finalized: bool,
@@ -180,6 +207,10 @@ pub struct NegotiatedCapabilities {
     pub session_resume: bool,
     /// Agent 支持 `session/load`。
     pub load_session: bool,
+    /// 双方均支持 `_cn.at/projects/list` 虚拟项目目录查询。
+    pub projects_list: bool,
+    /// 双方均支持 `_cn.at/sessions/list` 轻量会话元数据查询。
+    pub sessions_list: bool,
 }
 
 /// 根据标准 ACP 能力与 `_meta["cn.at/*"]` 计算协商结果，未声明自动降级。
@@ -198,6 +229,8 @@ pub fn negotiate_capabilities(
         frame_chunking: both_meta_true(CAP_FRAME_CHUNK),
         session_resume: both_meta_true(CAP_SESSION_RESUME),
         load_session: agent.load_session,
+        projects_list: both_meta_true(CAP_PROJECTS_LIST),
+        sessions_list: both_meta_true(CAP_SESSIONS_LIST),
     }
 }
 
