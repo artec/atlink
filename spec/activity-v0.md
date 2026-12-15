@@ -48,3 +48,16 @@ prepare_followup_session 与 session/prompt 上的 _meta["cn.at/briefings.follow
 | delete_draft | projectId、id、revision | 仅当前绑定创建且从未在本机确认的草稿 |
 
 `time.kind` 支持 once_at（atMs）、fixed_interval（anchorMs、everyMs）、daily（hour、minute、timezone）和 weekly（额外带单个 weekday，周一为 1）。间隔精确到毫秒，范围为 1000 至 31622400000。previousDay 仅适用于带时区的日历规则。确认、恢复和删除已确认任务均留在本机。
+
+## 独立离开模式
+
+双方分别声明 `cn.at/away: true`，沿用草稿控制的连接身份封装与一次性 RPC 校验，权限独立协商。仅支持草稿的一方不能操作离开模式，反之亦然。不支持时关闭对应入口。请求必须来自当前绑定和连接租约，RPC 标识匹配、未消费且在截止时间内。短期 RPC 时效与下面的项目有效期分别计算。
+
+| 方法 | request | 返回 |
+| --- | --- | --- |
+| `_cn.at/away/get` | 空对象或仅带虚拟 `projectId` | 省略项目时返回 `projects`，指定项目时返回该项目当前状态 |
+| `_cn.at/away/set` | `projectId`、`revision`、`profile`、`minutes` | 仅当观察到的版本仍为当前版本时更新，返回新状态。旧版本返回 `stale_revision`，须重新读取 |
+
+状态含 `projectId`、不透明字符串 `revision`、`profile`、`expiresAtMs` 和 `nowMs`。时间为 Unix 毫秒。严格档 `strict` 配 0 分钟，截止时间为 null。只读档 `read_only` 和报告档 `reports` 仅配 15、30 或 60 分钟。不接收任意命令、路径、额外规则或未知字段。
+
+宿主保留最终否决权。临时档只允许既有本机策略允许的项目读取，报告档可另限于新建报告，不得覆盖、执行命令或代答审批。临时档限定原连接，断连、到期、撤销、宿主重启均回到严格档并使旧版本失效。排队工作在实际调用时重新判定，已执行动作无法撤回。
