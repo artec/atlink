@@ -324,8 +324,8 @@ impl HubStore {
                     )
                     .map_err(|e| e.to_string())?;
                 }
-                ReconcileDecision::AwaitInFlightCompletion
-                | ReconcileDecision::AlreadyTerminal => {}
+                ReconcileDecision::AwaitInFlightCompletion | ReconcileDecision::AlreadyTerminal => {
+                }
             }
         }
         Ok(to_dispatch)

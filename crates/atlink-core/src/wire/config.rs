@@ -25,8 +25,8 @@ const FORBIDDEN_QUERY_KEYS: &[&str] = &[
 
 /// 常见二级公共后缀，防止不同组织域名在同二级后缀下被误判为同可注册父域。
 const TWO_LABEL_PUBLIC_SUFFIXES: &[&str] = &[
-    "com.cn", "net.cn", "org.cn", "gov.cn", "edu.cn", "ac.cn", "co.uk", "org.uk", "ac.uk",
-    "co.jp", "ne.jp", "or.jp", "com.au", "net.au", "org.au", "com.hk", "com.tw", "com.sg",
+    "com.cn", "net.cn", "org.cn", "gov.cn", "edu.cn", "ac.cn", "co.uk", "org.uk", "ac.uk", "co.jp",
+    "ne.jp", "or.jp", "com.au", "net.au", "org.au", "com.hk", "com.tw", "com.sg",
 ];
 
 /// 动态发现返回的客户端运行参数（本机必须经 `clamped()` 硬截断后才可使用）。
@@ -139,8 +139,8 @@ impl DomainFence {
     /// 校验机器侧 WebSocket 端点（`wsUrl`）。
     pub fn validate_machine_ws_endpoint(&self, endpoint: &str) -> Result<Url, CoreError> {
         let parsed = parse_clean_url(endpoint)?;
-        let scheme_ok = parsed.scheme() == "wss"
-            || (self.allow_insecure_loopback && parsed.scheme() == "ws");
+        let scheme_ok =
+            parsed.scheme() == "wss" || (self.allow_insecure_loopback && parsed.scheme() == "ws");
         if !scheme_ok {
             return Err(CoreError::InvalidUrl("机器侧 WS 端点必须使用 wss://"));
         }
@@ -224,14 +224,13 @@ fn reject_user_code_in_uri(parsed: &Url, user_code: &str) -> Result<(), CoreErro
     let decoded_path = percent_decode_recursive(parsed.path());
     let decoded_query = percent_decode_recursive(parsed.query().unwrap_or(""));
     let decoded_fragment = percent_decode_recursive(parsed.fragment().unwrap_or(""));
-    let haystack_raw = format!("{decoded_path}?{decoded_query}#{decoded_fragment}")
-        .to_ascii_uppercase();
+    let haystack_raw =
+        format!("{decoded_path}?{decoded_query}#{decoded_fragment}").to_ascii_uppercase();
     let haystack_compact: String = haystack_raw
         .chars()
         .filter(|c| *c != '-' && *c != ' ')
         .collect();
-    if haystack_raw.contains(&user_code.to_ascii_uppercase())
-        || haystack_compact.contains(&compact)
+    if haystack_raw.contains(&user_code.to_ascii_uppercase()) || haystack_compact.contains(&compact)
     {
         return Err(CoreError::CredentialInUrl(
             "userCode 严禁写入 verificationUri 路径、查询参数或 fragment",
@@ -401,7 +400,10 @@ mod tests {
             .validate_verification_uri("https://app.example.com/device", Some("ABCD-1234"))
             .unwrap();
         assert!(matches!(
-            fence.validate_verification_uri("https://app.example.com/device/ABCD-1234", Some("ABCD-1234")),
+            fence.validate_verification_uri(
+                "https://app.example.com/device/ABCD-1234",
+                Some("ABCD-1234")
+            ),
             Err(CoreError::CredentialInUrl(_))
         ));
         assert!(matches!(
@@ -430,9 +432,7 @@ mod tests {
             Err(CoreError::CredentialInUrl(_))
         ));
         assert!(matches!(
-            fence.validate_machine_http_endpoint(
-                "https://link.example.com/v0?agent%5Ftoken=sec"
-            ),
+            fence.validate_machine_http_endpoint("https://link.example.com/v0?agent%5Ftoken=sec"),
             Err(CoreError::CredentialInUrl(_))
         ));
         assert!(matches!(

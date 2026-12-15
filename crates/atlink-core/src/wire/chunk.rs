@@ -131,7 +131,9 @@ impl ChunkReassembler {
             let actual = self
                 .slots
                 .remove(&chunk.chunk_group_id)
-                .map_or(decoded.len(), |s| s.received_bytes.saturating_add(decoded.len()));
+                .map_or(decoded.len(), |s| {
+                    s.received_bytes.saturating_add(decoded.len())
+                });
             return Err(CoreError::ReassembledSizeExceeded {
                 max: self.max_reassembled_bytes,
                 actual,
@@ -164,7 +166,8 @@ impl ChunkReassembler {
             if slot.parts[chunk.index as usize].is_some() {
                 return Err(CoreError::InvalidChunk("重复分片序号"));
             }
-            self.max_reassembled_bytes.saturating_sub(slot.received_bytes)
+            self.max_reassembled_bytes
+                .saturating_sub(slot.received_bytes)
         } else {
             if self.slots.len() >= MAX_CONCURRENT_REASSEMBLY_SLOTS {
                 return Err(CoreError::ReassemblySlotsFull {
@@ -253,7 +256,10 @@ mod tests {
         let too_many = vec![0u8; 17 * 1024];
         assert_eq!(
             split_into_chunks("grp-big", &too_many, 1024),
-            Err(CoreError::ChunkCountExceeded { max: 16, actual: 17 })
+            Err(CoreError::ChunkCountExceeded {
+                max: 16,
+                actual: 17
+            })
         );
 
         let mut reassembler = ChunkReassembler::new(262_144);

@@ -73,9 +73,17 @@ impl BindInteraction for TerminalBindInteraction {
     fn show_device_code(&mut self, info: &BindDisplayInfo) {
         let mut err = io::stderr().lock();
         let _ = writeln!(err, "\n=== ATLink 设备绑定 ===");
-        let _ = writeln!(err, "请使用手机扫码或手动打开确认页：{}", info.verification_uri);
+        let _ = writeln!(
+            err,
+            "请使用手机扫码或手动打开确认页：{}",
+            info.verification_uri
+        );
         let _ = writeln!(err, "终端核对码（userCode）：{}", info.user_code);
-        let _ = writeln!(err, "二维码便利链接（仅含不透明 qrHandle）：{}", info.qr_convenience_url);
+        let _ = writeln!(
+            err,
+            "二维码便利链接（仅含不透明 qrHandle）：{}",
+            info.qr_convenience_url
+        );
         let _ = writeln!(err, "\n{}", info.qr_terminal_art);
         let _ = writeln!(err, "等待手机端完成确认...");
     }
@@ -123,10 +131,7 @@ pub struct BindOptions {
 pub fn render_qr_terminal(content: &str) -> Result<String, ClientError> {
     let code = QrCode::new(content.as_bytes())
         .map_err(|e| ClientError::BindFailed(format!("生成二维码失败：{e}")))?;
-    Ok(code
-        .render::<unicode::Dense1x2>()
-        .quiet_zone(true)
-        .build())
+    Ok(code.render::<unicode::Dense1x2>().quiet_zone(true).build())
 }
 
 /// 构建带不透明 `qrHandle` 的扫码便利链接（严禁包含 `userCode`，AL-I10）。
@@ -173,8 +178,12 @@ pub fn perform_device_bind(
         ledger_id: ledger_id.clone(),
         host_signing_pub_key: host_kp.public_key(),
     };
-    let auth_resp: DeviceAuthorizeResponse =
-        post_json_without_auth(&http, &authorize_url, &auth_req, HttpEndpointKind::DeviceFlow)?;
+    let auth_resp: DeviceAuthorizeResponse = post_json_without_auth(
+        &http,
+        &authorize_url,
+        &auth_req,
+        HttpEndpointKind::DeviceFlow,
+    )?;
 
     let normalized_code = normalize_user_code(&auth_resp.user_code)?;
     fence.validate_verification_uri(&auth_resp.verification_uri, Some(&normalized_code))?;
@@ -199,7 +208,16 @@ pub fn perform_device_bind(
         interaction,
     )?;
 
-    finalize_and_persist_bind(opts, &fence, &ceremony, &pkcs8, ledger_id, instance_id, confirmed, interaction)
+    finalize_and_persist_bind(
+        opts,
+        &fence,
+        &ceremony,
+        &pkcs8,
+        ledger_id,
+        instance_id,
+        confirmed,
+        interaction,
+    )
 }
 
 /// 离线/独立终端渠道导入 `aal2_independent` 主人审批公钥（规范 §2.1）。
@@ -281,7 +299,9 @@ fn finalize_and_persist_bind(
         agent_token: Some(agent_token),
         ledger_id: ledger_id.clone(),
         instance_id,
-        host_signing_pkcs8_base64: RedactedSecret::new(BASE64_STANDARD.encode(pkcs8.expose_bytes())),
+        host_signing_pkcs8_base64: RedactedSecret::new(
+            BASE64_STANDARD.encode(pkcs8.expose_bytes()),
+        ),
         keyring: TrustedKeyRing::with_anchor(anchored),
     };
     identity.save_to_dir(&opts.state_dir)?;
@@ -319,9 +339,9 @@ fn poll_until_confirmed(
                 }
             }
             DevicePollStatus::Redirect => {
-                let next = resp
-                    .redirect_url
-                    .ok_or_else(|| ClientError::BindFailed("redirect 响应缺少 redirectUrl".into()))?;
+                let next = resp.redirect_url.ok_or_else(|| {
+                    ClientError::BindFailed("redirect 响应缺少 redirectUrl".into())
+                })?;
                 fence.validate_machine_http_endpoint(&next)?;
                 token_url = next;
             }

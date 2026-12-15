@@ -168,7 +168,11 @@ impl Ed25519KeyPair {
 
 impl fmt::Debug for Ed25519KeyPair {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Ed25519KeyPair(pub={})", self.public_key().to_hex_lower())
+        write!(
+            f,
+            "Ed25519KeyPair(pub={})",
+            self.public_key().to_hex_lower()
+        )
     }
 }
 
@@ -273,7 +277,9 @@ pub fn permission_request_payload(input: &PermRequestSignInput<'_>) -> Result<Ve
 }
 
 /// 构造主人权限审批签名原文（规范 §7.2）。
-pub fn permission_approval_payload(input: &PermApprovalSignInput<'_>) -> Result<Vec<u8>, CoreError> {
+pub fn permission_approval_payload(
+    input: &PermApprovalSignInput<'_>,
+) -> Result<Vec<u8>, CoreError> {
     ensure_no_line_breaks("agent_id", input.agent_id)?;
     ensure_no_line_breaks("session_id", input.session_id)?;
     ensure_no_line_breaks("perm_request_id", input.perm_request_id)?;

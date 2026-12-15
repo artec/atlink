@@ -41,7 +41,11 @@ for raw in sys.stdin:
 
 #[test]
 fn stdio_acp_bridge_handles_init_session_updates_and_permission_roundtrip() {
-    let args = vec!["-u".to_string(), "-c".to_string(), MOCK_ACP_PYTHON.to_string()];
+    let args = vec![
+        "-u".to_string(),
+        "-c".to_string(),
+        MOCK_ACP_PYTHON.to_string(),
+    ];
     let mut backend = StdioAcpBackend::spawn("python3", &args, false).unwrap();
 
     let init = backend.initialize(json!({})).unwrap();

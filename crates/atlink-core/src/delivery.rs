@@ -321,9 +321,10 @@ impl HubLeaseTracker {
                         close_code: WS_CLOSE_LEASE_ACTIVE,
                     };
                 }
-                ConflictPolicy::Takeover => {
-                    Some((existing.connection_id.clone(), Some(WS_CLOSE_LEASE_SUPERSEDED)))
-                }
+                ConflictPolicy::Takeover => Some((
+                    existing.connection_id.clone(),
+                    Some(WS_CLOSE_LEASE_SUPERSEDED),
+                )),
             },
             None => None,
         };
@@ -662,17 +663,25 @@ mod tests {
 
         // 场景 B：事务已提交、WS 首字节前崩溃 -> 重启对账置 outcome_unknown，严禁重投
         let mut rec_b = DeliveryRecord::new_queued("del-108-b");
-        let permit = rec_b.commit_dispatch_before_write(true, "conn-1", 1).unwrap();
+        let permit = rec_b
+            .commit_dispatch_before_write(true, "conn-1", 1)
+            .unwrap();
         assert_eq!(permit.delivery_id(), "del-108-b");
         assert_eq!(
             rec_b.reconcile_after_reconnect(&[]),
             ReconcileDecision::MarkedOutcomeUnknown
         );
-        assert!(rec_b.commit_dispatch_before_write(true, "conn-2", 2).is_err());
+        assert!(
+            rec_b
+                .commit_dispatch_before_write(true, "conn-2", 2)
+                .is_err()
+        );
 
         // 场景 C：108 已执行、收 ACK 前崩溃 + Agent 恢复游标 107 旧快照 -> 对端无 108 记录 -> 置 outcome_unknown 零重投
         let mut rec_c = DeliveryRecord::new_queued("del-108-c");
-        rec_c.commit_dispatch_before_write(true, "conn-1", 5).unwrap();
+        rec_c
+            .commit_dispatch_before_write(true, "conn-1", 5)
+            .unwrap();
         let peer_known_from_snapshot_107 = vec!["del-107".to_string()];
         assert_eq!(
             rec_c.reconcile_after_reconnect(&peer_known_from_snapshot_107),

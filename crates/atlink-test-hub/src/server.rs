@@ -13,7 +13,8 @@ use atlink_core::{
     AssuranceLevel, ChunkReassembler, ClientConfig, DeliveryAckStatus, Ed25519KeyPair,
     Ed25519PublicKey, FrameChunk, HubLeaseTracker, JsonRpcFrame, JsonRpcId, McpCallRequest,
     McpTokenRegistry, RedactedSecret, RelayDecision, RelayDispatchContext, RelayQuotaPolicy,
-    SerialCancelDecision, SerialTurnCancelGuard, crypto::sign_bind_confirm,
+    SerialCancelDecision, SerialTurnCancelGuard,
+    crypto::sign_bind_confirm,
     delivery::{DraftPhase, LeaseHandshakeRequest},
     evaluate_relay_dispatch, split_into_chunks,
     wire::{
@@ -168,8 +169,10 @@ impl TestHub {
         }));
 
         let shutdown = Arc::new(AtomicBool::new(false));
-        let http_thread = spawn_http_accept_loop(http_listener, Arc::clone(&state), Arc::clone(&shutdown));
-        let ws_thread = spawn_ws_accept_loop(ws_listener, Arc::clone(&state), Arc::clone(&shutdown));
+        let http_thread =
+            spawn_http_accept_loop(http_listener, Arc::clone(&state), Arc::clone(&shutdown));
+        let ws_thread =
+            spawn_ws_accept_loop(ws_listener, Arc::clone(&state), Arc::clone(&shutdown));
 
         Ok(Self {
             http_addr,
@@ -199,7 +202,8 @@ impl TestHub {
             .agent_cmd_txs
             .get(agent_id)
             .ok_or_else(|| format!("agent `{agent_id}` 当前不在线"))?;
-        tx.send(cmd).map_err(|_| "agent 连接命令通道已关闭".to_string())
+        tx.send(cmd)
+            .map_err(|_| "agent 连接命令通道已关闭".to_string())
     }
 
     /// 串行处理用户点击停止卡片的请求（核对 `turnToken`，旧卡片绝不发 `session/cancel`）。
@@ -216,13 +220,15 @@ impl TestHub {
                 .evaluate_cancel(agent_id, session_id, card_turn_token)
         };
         if decision == SerialCancelDecision::ForwardSessionCancel {
-            let note = JsonRpcFrame::notification(
-                "session/cancel",
-                json!({ "sessionId": session_id }),
-            );
+            let note =
+                JsonRpcFrame::notification("session/cancel", json!({ "sessionId": session_id }));
             let _ = self.send_to_agent(agent_id, HubWsCommand::SendFrame(note));
             if let Ok(mut guard) = self.state.lock() {
-                guard.observed.entry(agent_id.to_string()).or_default().cancel_frames_sent += 1;
+                guard
+                    .observed
+                    .entry(agent_id.to_string())
+                    .or_default()
+                    .cancel_frames_sent += 1;
             }
         }
         decision
@@ -330,10 +336,7 @@ fn handle_device_token(state: &Arc<Mutex<HubSharedState>>, body: &str) -> (u16, 
     let Ok(req) = serde_json::from_str::<Value>(body) else {
         return (400, json!({ "error": "invalid_json" }));
     };
-    let dev_code = req
-        .get("deviceCode")
-        .and_then(Value::as_str)
-        .unwrap_or("");
+    let dev_code = req.get("deviceCode").and_then(Value::as_str).unwrap_or("");
 
     let mut guard = state.lock().unwrap();
     let Some(host_pub) = guard.device_host_pubs.get(dev_code).copied() else {
@@ -437,7 +440,11 @@ fn handle_mcp_call(
         .map_or(0, Vec::len);
 
     let guard = state.lock().unwrap();
-    let has_active_turn = guard.mcp_active_turn.get(token_id).copied().unwrap_or(false);
+    let has_active_turn = guard
+        .mcp_active_turn
+        .get(token_id)
+        .copied()
+        .unwrap_or(false);
     match guard.mcp_registry.authorize_call(McpCallRequest {
         token_id,
         mcp_method: method,
@@ -445,7 +452,10 @@ fn handle_mcp_call(
         has_active_turn,
         mentions_count,
     }) {
-        Ok(()) => (200, json!({ "ok": true, "method": method, "tool": tool_name })),
+        Ok(()) => (
+            200,
+            json!({ "ok": true, "method": method, "tool": tool_name }),
+        ),
         Err(err) => {
             let (status, code) = err.http_status_and_code();
             (status, json!({ "error": code }))
@@ -459,9 +469,7 @@ fn handle_room_sync(
     query: &str,
     headers: &HashMap<String, String>,
 ) -> (u16, Value) {
-    let room_id = path
-        .trim_start_matches("/rooms/")
-        .trim_end_matches("/sync");
+    let room_id = path.trim_start_matches("/rooms/").trim_end_matches("/sync");
     let Some(user_id) = headers.get("x-user-id").map(String::as_str) else {
         return (403, json!({ "error": "forbidden_not_member" }));
     };
@@ -564,11 +572,14 @@ fn accept_ws_handshake_with_lease(
                 return Err(http_401_error("lease_active"));
             }
         };
-        let _ = guard
-            .store
-            .save_agent_lease_meta(&ticket.agent_id, &ticket.ledger_id, committed_epoch);
-        resp.headers_mut()
-            .insert("x-atlink-lease-epoch", committed_epoch.to_string().parse().unwrap());
+        let _ =
+            guard
+                .store
+                .save_agent_lease_meta(&ticket.agent_id, &ticket.ledger_id, committed_epoch);
+        resp.headers_mut().insert(
+            "x-atlink-lease-epoch",
+            committed_epoch.to_string().parse().unwrap(),
+        );
         *info_ref.lock().unwrap() = Some((ticket.agent_id, conn_id, committed_epoch));
         Ok(resp)
     })
@@ -587,7 +598,9 @@ fn handle_ws_client(
     else {
         return;
     };
-    let _ = ws.get_mut().set_read_timeout(Some(Duration::from_millis(30)));
+    let _ = ws
+        .get_mut()
+        .set_read_timeout(Some(Duration::from_millis(30)));
 
     let (cmd_tx, cmd_rx) = mpsc::channel::<HubWsCommand>();
     let max_frame_bytes = {
@@ -718,20 +731,18 @@ fn process_hub_cmd(
                 .is_some_and(|o| o.negotiated_frame_chunk);
             send_ws_frame(ws, &frame, max_frame_bytes, chunking, state, agent_id).is_ok()
         }
-        HubWsCommand::DispatchDelivery { delivery_id, crash } => {
-            dispatch_one_delivery(
-                ws,
-                agent_id,
-                conn_id,
-                lease_epoch,
-                max_frame_bytes,
-                state,
-                &delivery_id,
-                crash,
-                prompt_rpc_to_delivery,
-                rpc_seq,
-            )
-        }
+        HubWsCommand::DispatchDelivery { delivery_id, crash } => dispatch_one_delivery(
+            ws,
+            agent_id,
+            conn_id,
+            lease_epoch,
+            max_frame_bytes,
+            state,
+            &delivery_id,
+            crash,
+            prompt_rpc_to_delivery,
+            rpc_seq,
+        ),
         HubWsCommand::CloseWithCode { code, reason } => {
             let _ = ws.close(Some(tungstenite::protocol::CloseFrame {
                 code: tungstenite::protocol::frame::coding::CloseCode::Library(code),
@@ -757,9 +768,10 @@ fn dispatch_one_delivery(
 ) -> bool {
     let (permit, row, chunking) = {
         let mut guard = state.lock().unwrap();
-        let Ok(permit) = guard
-            .store
-            .persist_before_write_dispatch(delivery_id, conn_id, lease_epoch, crash)
+        let Ok(permit) =
+            guard
+                .store
+                .persist_before_write_dispatch(delivery_id, conn_id, lease_epoch, crash)
         else {
             return true;
         };
@@ -783,7 +795,10 @@ fn dispatch_one_delivery(
         return true;
     };
 
-    let rpc_id = JsonRpcId::String(format!("prompt-{}", rpc_seq.fetch_add(1, Ordering::Relaxed)));
+    let rpc_id = JsonRpcId::String(format!(
+        "prompt-{}",
+        rpc_seq.fetch_add(1, Ordering::Relaxed)
+    ));
     prompt_rpc_to_delivery.insert(rpc_id.as_key_string(), row.delivery_id.clone());
     let mut params: Value = serde_json::from_str(&row.prompt_json).unwrap_or_else(|_| json!({}));
     if let Some(obj) = params.as_object_mut() {
@@ -869,11 +884,7 @@ fn handle_agent_frame(
     }
 }
 
-fn record_observed_frame(
-    state: &Arc<Mutex<HubSharedState>>,
-    agent_id: &str,
-    frame: &JsonRpcFrame,
-) {
+fn record_observed_frame(state: &Arc<Mutex<HubSharedState>>, agent_id: &str, frame: &JsonRpcFrame) {
     let mut guard = state.lock().unwrap();
     let obs = guard.observed.entry(agent_id.to_string()).or_default();
     if frame
@@ -899,7 +910,10 @@ fn handle_delivery_ack(state: &Arc<Mutex<HubSharedState>>, params: Option<Value>
         .get("status")
         .and_then(|v| serde_json::from_value::<DeliveryAckStatus>(v.clone()).ok())
         .unwrap_or(DeliveryAckStatus::Accepted);
-    let reason = p.get("reason").and_then(Value::as_str).map(ToString::to_string);
+    let reason = p
+        .get("reason")
+        .and_then(Value::as_str)
+        .map(ToString::to_string);
     let mut guard = state.lock().unwrap();
     let _ = guard.store.apply_delivery_ack(did, status, reason);
 }
@@ -1016,7 +1030,11 @@ fn handle_agent_response(
     {
         // 规范 §4.3：session/prompt 返回 stopReason 严禁抢先写入永久历史库，仅置内存草稿为 awaiting_finalized
         let mut guard = state.lock().unwrap();
-        let drafts = &mut guard.observed.entry(agent_id.to_string()).or_default().drafts;
+        let drafts = &mut guard
+            .observed
+            .entry(agent_id.to_string())
+            .or_default()
+            .drafts;
         if !matches!(drafts.get(&delivery_id), Some(DraftPhase::Finalized { .. })) {
             drafts.insert(
                 delivery_id,
@@ -1034,8 +1052,8 @@ fn decode_incoming_frame(
 ) -> Result<Option<JsonRpcFrame>, String> {
     let frame: JsonRpcFrame = serde_json::from_str(text).map_err(|e| e.to_string())?;
     if frame.method.as_deref() == Some(METHOD_FRAME_CHUNK) {
-        let chunk: FrameChunk =
-            serde_json::from_value(frame.params.unwrap_or(Value::Null)).map_err(|e| e.to_string())?;
+        let chunk: FrameChunk = serde_json::from_value(frame.params.unwrap_or(Value::Null))
+            .map_err(|e| e.to_string())?;
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as u64);
@@ -1082,7 +1100,8 @@ fn send_ws_frame(
     )
     .map_err(|e| e.to_string())?;
     for c in chunks {
-        let wrap = JsonRpcFrame::notification(METHOD_FRAME_CHUNK, serde_json::to_value(&c).unwrap());
+        let wrap =
+            JsonRpcFrame::notification(METHOD_FRAME_CHUNK, serde_json::to_value(&c).unwrap());
         let encoded = serde_json::to_string(&wrap).unwrap();
         ws.send(Message::Text(encoded.clone().into()))
             .map_err(|e| e.to_string())?;

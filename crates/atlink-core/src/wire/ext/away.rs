@@ -8,7 +8,10 @@ pub fn away_method(method: &str) -> bool {
     matches!(method, AWAY_GET | AWAY_SET)
 }
 pub fn scoped_method(method: &str) -> bool {
-    schedule_method(method) || away_method(method)
+    schedule_method(method)
+        || away_method(method)
+        || memory_method(method)
+        || library_method(method)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

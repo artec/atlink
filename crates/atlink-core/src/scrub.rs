@@ -128,10 +128,9 @@ impl VirtualPathMapper {
             .projects
             .values()
             .map(|proj| {
-                let name = proj
-                    .display_name
-                    .clone()
-                    .unwrap_or_else(|| basename_of_root(proj.host_os, &proj.canonical_root, &proj.project_id));
+                let name = proj.display_name.clone().unwrap_or_else(|| {
+                    basename_of_root(proj.host_os, &proj.canonical_root, &proj.project_id)
+                });
                 crate::wire::VirtualProjectInfo {
                     is_default: proj.project_id == "default",
                     project_id: proj.project_id.clone(),
@@ -152,13 +151,13 @@ impl VirtualPathMapper {
     ///
     /// 未命中白名单或含路径穿越一律返回错误（调用方映射为 JSON-RPC `-32602`）。
     pub fn virtual_to_host(&self, virtual_path: &str) -> Result<String, CoreError> {
-        let rest = virtual_path
-            .strip_prefix(VIRTUAL_PROJECT_PREFIX)
-            .ok_or(CoreError::InvalidProjectPath(
-                "虚拟路径必须以 /@at-project/ 开头",
-            ))?;
+        let rest = virtual_path.strip_prefix(VIRTUAL_PROJECT_PREFIX).ok_or(
+            CoreError::InvalidProjectPath("虚拟路径必须以 /@at-project/ 开头"),
+        )?;
         if rest.contains('\\') || rest.contains('\0') {
-            return Err(CoreError::InvalidProjectPath("虚拟路径禁止包含反斜杠或空字节"));
+            return Err(CoreError::InvalidProjectPath(
+                "虚拟路径禁止包含反斜杠或空字节",
+            ));
         }
 
         let mut parts = rest.split('/');
@@ -571,7 +570,10 @@ fn normalize_trailing_windows_subpath(text: &str, start: usize, out: &mut String
     while pos < text.len() {
         let ch = text[pos..].chars().next().expect("索引必在字符边界");
         if ch.is_whitespace()
-            || matches!(ch, '"' | '\'' | '`' | ',' | ';' | ':' | ')' | ']' | '}' | '>')
+            || matches!(
+                ch,
+                '"' | '\'' | '`' | ',' | ';' | ':' | ')' | ']' | '}' | '>'
+            )
         {
             break;
         }

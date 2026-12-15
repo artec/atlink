@@ -9,11 +9,10 @@ use atlink_client::{
 };
 use atlink_core::{
     AcpPermissionResponse, AssuranceLevel, ChunkReassembler, ClientConfig, CoreError,
-    DEFAULT_FINAL_TEXT_MAX_BYTES, DeliveryState, DetailLevel, Ed25519KeyPair, HostOs,
-    JsonRpcFrame, JsonRpcId, OutboundScrubber, PermApprovalSignInput, PermissionOption,
-    PermissionOptionKind, PermissionPolicy, RedactedSecret, RelayDecision, RelayDispatchContext,
-    RelayQuotaReason, SerialCancelDecision, TrustedKeyRing, TrustedOwnerKey, VirtualPathMapper,
-    compute_short_sas,
+    DEFAULT_FINAL_TEXT_MAX_BYTES, DeliveryState, DetailLevel, Ed25519KeyPair, HostOs, JsonRpcFrame,
+    JsonRpcId, OutboundScrubber, PermApprovalSignInput, PermissionOption, PermissionOptionKind,
+    PermissionPolicy, RedactedSecret, RelayDecision, RelayDispatchContext, RelayQuotaReason,
+    SerialCancelDecision, TrustedKeyRing, TrustedOwnerKey, VirtualPathMapper, compute_short_sas,
     crypto::{key_endorsement_payload, sign_permission_approval},
     wire::{
         ClientSoftwareInfo, JSONRPC_INVALID_PARAMS, META_SUMMARY_SHA256, METHOD_FRAME_CHUNK,
@@ -61,7 +60,9 @@ fn seed_identity_for_hub(
         agent_token: Some(RedactedSecret::new(token)),
         ledger_id: ledger_id.into(),
         instance_id: format!("inst-{agent_id}"),
-        host_signing_pkcs8_base64: RedactedSecret::new(BASE64_STANDARD.encode(pkcs8.expose_bytes())),
+        host_signing_pkcs8_base64: RedactedSecret::new(
+            BASE64_STANDARD.encode(pkcs8.expose_bytes()),
+        ),
         keyring,
     };
     identity.save_to_dir(state_dir).unwrap();
@@ -252,7 +253,15 @@ fn gate1_persist_before_write_three_row_crash_matrix_and_snapshot_107() {
     // --- 行 1：事务未提交崩溃 -> 写 0 字节，重启 queued_unsent 首发，合计执行 1 次 ---
     let hub1 = TestHub::start(hub_db.clone(), owner_kp).unwrap();
     let agent_dir_r1 = dir.join("ag-r1");
-    seed_identity_for_hub(&agent_dir_r1, &hub1, "ag-r1", "owner-1", "tok-r1", "led-r1", Default::default());
+    seed_identity_for_hub(
+        &agent_dir_r1,
+        &hub1,
+        "ag-r1",
+        "owner-1",
+        "tok-r1",
+        "led-r1",
+        Default::default(),
+    );
     {
         let mut g = hub1.state.lock().unwrap();
         g.auto_dispatch_on_ready = false;
@@ -279,9 +288,17 @@ fn gate1_persist_before_write_three_row_crash_matrix_and_snapshot_107() {
     )
     .unwrap();
     thread::sleep(Duration::from_millis(120));
-    assert_eq!(hub1.state.lock().unwrap().observed["ag-r1"].ws_bytes_written, bytes_before);
     assert_eq!(
-        hub1.state.lock().unwrap().store.delivery_state("del-108-r1").unwrap(),
+        hub1.state.lock().unwrap().observed["ag-r1"].ws_bytes_written,
+        bytes_before
+    );
+    assert_eq!(
+        hub1.state
+            .lock()
+            .unwrap()
+            .store
+            .delivery_state("del-108-r1")
+            .unwrap(),
         Some(DeliveryState::QueuedUnsent)
     );
     assert!(exec_r1.lock().unwrap().is_empty());
@@ -290,8 +307,20 @@ fn gate1_persist_before_write_three_row_crash_matrix_and_snapshot_107() {
     hub1.stop();
 
     // 重启 Hub -> 对账 queued_unsent 首发执行 1 次
-    let hub1_re = TestHub::start(hub_db.clone(), Ed25519KeyPair::from_seed(&[0x11; 32]).unwrap()).unwrap();
-    seed_identity_for_hub(&agent_dir_r1, &hub1_re, "ag-r1", "owner-1", "tok-r1", "led-r1", Default::default());
+    let hub1_re = TestHub::start(
+        hub_db.clone(),
+        Ed25519KeyPair::from_seed(&[0x11; 32]).unwrap(),
+    )
+    .unwrap();
+    seed_identity_for_hub(
+        &agent_dir_r1,
+        &hub1_re,
+        "ag-r1",
+        "owner-1",
+        "tok-r1",
+        "led-r1",
+        Default::default(),
+    );
     let (sd1b, h1b) = spawn_client_runner(
         agent_dir_r1.clone(),
         Box::new(CountingBackend::new(Arc::clone(&exec_r1))),
@@ -302,7 +331,13 @@ fn gate1_persist_before_write_three_row_crash_matrix_and_snapshot_107() {
     wait_until(Duration::from_secs(5), || {
         exec_r1.lock().unwrap().len() == 1
             && matches!(
-                hub1_re.state.lock().unwrap().store.delivery_state("del-108-r1").unwrap(),
+                hub1_re
+                    .state
+                    .lock()
+                    .unwrap()
+                    .store
+                    .delivery_state("del-108-r1")
+                    .unwrap(),
                 Some(DeliveryState::Finalized { .. })
             )
     });
@@ -312,9 +347,21 @@ fn gate1_persist_before_write_three_row_crash_matrix_and_snapshot_107() {
     hub1_re.stop();
 
     // --- 行 2：事务已提交、WS 首字节前崩溃 -> 写 0 字节，重启置 outcome_unknown，执行 0 次 ---
-    let hub2 = TestHub::start(hub_db.clone(), Ed25519KeyPair::from_seed(&[0x11; 32]).unwrap()).unwrap();
+    let hub2 = TestHub::start(
+        hub_db.clone(),
+        Ed25519KeyPair::from_seed(&[0x11; 32]).unwrap(),
+    )
+    .unwrap();
     let agent_dir_r2 = dir.join("ag-r2");
-    seed_identity_for_hub(&agent_dir_r2, &hub2, "ag-r2", "owner-1", "tok-r2", "led-r2", Default::default());
+    seed_identity_for_hub(
+        &agent_dir_r2,
+        &hub2,
+        "ag-r2",
+        "owner-1",
+        "tok-r2",
+        "led-r2",
+        Default::default(),
+    );
     {
         let mut g = hub2.state.lock().unwrap();
         g.auto_dispatch_on_ready = false;
@@ -346,15 +393,32 @@ fn gate1_persist_before_write_three_row_crash_matrix_and_snapshot_107() {
         bytes_before_r2
     );
     assert!(matches!(
-        hub2.state.lock().unwrap().store.delivery_state("del-108-r2").unwrap(),
+        hub2.state
+            .lock()
+            .unwrap()
+            .store
+            .delivery_state("del-108-r2")
+            .unwrap(),
         Some(DeliveryState::DispatchedUnacked { .. })
     ));
     sd2.store(true, Ordering::Release);
     let _ = h2.join();
     hub2.stop();
 
-    let hub2_re = TestHub::start(hub_db.clone(), Ed25519KeyPair::from_seed(&[0x11; 32]).unwrap()).unwrap();
-    seed_identity_for_hub(&agent_dir_r2, &hub2_re, "ag-r2", "owner-1", "tok-r2", "led-r2", Default::default());
+    let hub2_re = TestHub::start(
+        hub_db.clone(),
+        Ed25519KeyPair::from_seed(&[0x11; 32]).unwrap(),
+    )
+    .unwrap();
+    seed_identity_for_hub(
+        &agent_dir_r2,
+        &hub2_re,
+        "ag-r2",
+        "owner-1",
+        "tok-r2",
+        "led-r2",
+        Default::default(),
+    );
     let (sd2b, h2b) = spawn_client_runner(
         agent_dir_r2.clone(),
         Box::new(CountingBackend::new(Arc::clone(&exec_r2))),
@@ -365,7 +429,13 @@ fn gate1_persist_before_write_three_row_crash_matrix_and_snapshot_107() {
     wait_agent_ready(&hub2_re, "ag-r2", 1);
     thread::sleep(Duration::from_millis(150));
     assert!(matches!(
-        hub2_re.state.lock().unwrap().store.delivery_state("del-108-r2").unwrap(),
+        hub2_re
+            .state
+            .lock()
+            .unwrap()
+            .store
+            .delivery_state("del-108-r2")
+            .unwrap(),
         Some(DeliveryState::OutcomeUnknown { .. })
     ));
     assert_eq!(exec_r2.lock().unwrap().len(), 0);
@@ -374,9 +444,21 @@ fn gate1_persist_before_write_three_row_crash_matrix_and_snapshot_107() {
     hub2_re.stop();
 
     // --- 行 3：108 执行后收 ACK 前崩溃 + Agent 恢复同 ledgerId 且代际未倒退的游标 107 旧快照 ---
-    let hub3 = TestHub::start(hub_db.clone(), Ed25519KeyPair::from_seed(&[0x11; 32]).unwrap()).unwrap();
+    let hub3 = TestHub::start(
+        hub_db.clone(),
+        Ed25519KeyPair::from_seed(&[0x11; 32]).unwrap(),
+    )
+    .unwrap();
     let agent_dir_r3 = dir.join("ag-r3");
-    seed_identity_for_hub(&agent_dir_r3, &hub3, "ag-r3", "owner-1", "tok-r3", "led-r3", Default::default());
+    seed_identity_for_hub(
+        &agent_dir_r3,
+        &hub3,
+        "ag-r3",
+        "owner-1",
+        "tok-r3",
+        "led-r3",
+        Default::default(),
+    );
     // 先记录 107 并保存 Agent 账本快照（snapshot-107）
     {
         let mut l = LocalLedger::open(&agent_dir_r3, "led-r3").unwrap();
@@ -411,7 +493,9 @@ fn gate1_persist_before_write_three_row_crash_matrix_and_snapshot_107() {
         },
     )
     .unwrap();
-    wait_until(Duration::from_secs(5), || exec_r3.lock().unwrap().len() == 1);
+    wait_until(Duration::from_secs(5), || {
+        exec_r3.lock().unwrap().len() == 1
+    });
     sd3.store(true, Ordering::Release);
     let _ = h3.join();
     let hub_epoch_before_crash = hub3
@@ -434,7 +518,15 @@ fn gate1_persist_before_write_three_row_crash_matrix_and_snapshot_107() {
     }
 
     let hub3_re = TestHub::start(hub_db, Ed25519KeyPair::from_seed(&[0x11; 32]).unwrap()).unwrap();
-    seed_identity_for_hub(&agent_dir_r3, &hub3_re, "ag-r3", "owner-1", "tok-r3", "led-r3", Default::default());
+    seed_identity_for_hub(
+        &agent_dir_r3,
+        &hub3_re,
+        "ag-r3",
+        "owner-1",
+        "tok-r3",
+        "led-r3",
+        Default::default(),
+    );
     let (sd3b, h3b) = spawn_client_runner(
         agent_dir_r3,
         Box::new(CountingBackend::new(Arc::clone(&exec_r3))),
@@ -445,7 +537,13 @@ fn gate1_persist_before_write_three_row_crash_matrix_and_snapshot_107() {
     wait_agent_ready(&hub3_re, "ag-r3", 1);
     thread::sleep(Duration::from_millis(150));
     assert!(matches!(
-        hub3_re.state.lock().unwrap().store.delivery_state("del-108-r3").unwrap(),
+        hub3_re
+            .state
+            .lock()
+            .unwrap()
+            .store
+            .delivery_state("del-108-r3")
+            .unwrap(),
         Some(DeliveryState::OutcomeUnknown { .. })
     ));
     assert_eq!(exec_r3.lock().unwrap().as_slice(), ["del-108-r3"]);
@@ -462,7 +560,11 @@ fn gate1_persist_before_write_three_row_crash_matrix_and_snapshot_107() {
 #[test]
 fn gate2_mcp_pending_bind_closed_and_disconnect_rpc_id_reuse_safe() {
     let dir = temp_dir("gate2");
-    let hub = TestHub::start(dir.join("hub.sqlite"), Ed25519KeyPair::from_seed(&[0x12; 32]).unwrap()).unwrap();
+    let hub = TestHub::start(
+        dir.join("hub.sqlite"),
+        Ed25519KeyPair::from_seed(&[0x12; 32]).unwrap(),
+    )
+    .unwrap();
     let http = http_agent();
     let mcp_url = format!("{}/mcp/v0", hub.hub_url());
 
@@ -556,11 +658,31 @@ fn gate2_mcp_pending_bind_closed_and_disconnect_rpc_id_reuse_safe() {
 #[test]
 fn gate3_stale_card_turn_token_cancel_and_ticket_vs_revocation_isolation() {
     let dir = temp_dir("gate3");
-    let hub = TestHub::start(dir.join("hub.sqlite"), Ed25519KeyPair::from_seed(&[0x13; 32]).unwrap()).unwrap();
+    let hub = TestHub::start(
+        dir.join("hub.sqlite"),
+        Ed25519KeyPair::from_seed(&[0x13; 32]).unwrap(),
+    )
+    .unwrap();
     let dir_a = dir.join("ag-a");
     let dir_b = dir.join("ag-b");
-    seed_identity_for_hub(&dir_a, &hub, "ag-a", "owner-1", "tok-a", "led-a", Default::default());
-    seed_identity_for_hub(&dir_b, &hub, "ag-b", "owner-1", "tok-b", "led-b", Default::default());
+    seed_identity_for_hub(
+        &dir_a,
+        &hub,
+        "ag-a",
+        "owner-1",
+        "tok-a",
+        "led-a",
+        Default::default(),
+    );
+    seed_identity_for_hub(
+        &dir_b,
+        &hub,
+        "ag-b",
+        "owner-1",
+        "tok-b",
+        "led-b",
+        Default::default(),
+    );
 
     // 注入一次短票 HTTP 401 ticket_expired：验证 Agent A 自动重走发现换票不清 agentToken
     {
@@ -601,12 +723,19 @@ fn gate3_stale_card_turn_token_cancel_and_ticket_vs_revocation_isolation() {
     )
     .unwrap();
     wait_agent_ready(&hub, "ag-a", 2);
-    assert!(BoundIdentity::load_from_dir(&dir_a).unwrap().require_agent_token().is_ok());
+    assert!(
+        BoundIdentity::load_from_dir(&dir_a)
+            .unwrap()
+            .require_agent_token()
+            .is_ok()
+    );
 
     // 回合 A 结束进入回合 B：点击携带 turn-A 的旧卡片绝不发 session/cancel
     {
         let mut g = hub.state.lock().unwrap();
-        g.store.enqueue_delivery("d-turn-b", "ag-a", "sess-1", "turn-B", "{}").unwrap();
+        g.store
+            .enqueue_delivery("d-turn-b", "ag-a", "sess-1", "turn-B", "{}")
+            .unwrap();
     }
     hub.send_to_agent(
         "ag-a",
@@ -621,11 +750,19 @@ fn gate3_stale_card_turn_token_cancel_and_ticket_vs_revocation_isolation() {
         hub.request_turn_cancel("ag-a", "sess-1", "turn-A"),
         SerialCancelDecision::IgnoreStaleTurnToken
     );
-    assert_eq!(hub.state.lock().unwrap().observed["ag-a"].cancel_frames_sent, 0);
+    assert_eq!(
+        hub.state.lock().unwrap().observed["ag-a"].cancel_frames_sent,
+        0
+    );
     assert!(cancelled_a.lock().unwrap().is_empty());
 
     // 吊销 Agent A（store.revoke_agent + WS 4001）：仅清空 Agent A 凭据，Agent B 仍可正常接活完成
-    hub.state.lock().unwrap().store.revoke_agent("ag-a").unwrap();
+    hub.state
+        .lock()
+        .unwrap()
+        .store
+        .revoke_agent("ag-a")
+        .unwrap();
     hub.send_to_agent(
         "ag-a",
         HubWsCommand::CloseWithCode {
@@ -635,9 +772,25 @@ fn gate3_stale_card_turn_token_cancel_and_ticket_vs_revocation_isolation() {
     )
     .unwrap();
     let err_a = h_a.join().unwrap().unwrap_err();
-    assert!(matches!(err_a, ClientError::WebSocketClosed { code: Some(4001), .. }));
-    assert!(BoundIdentity::load_from_dir(&dir_a).unwrap().require_agent_token().is_err());
-    assert!(BoundIdentity::load_from_dir(&dir_b).unwrap().require_agent_token().is_ok());
+    assert!(matches!(
+        err_a,
+        ClientError::WebSocketClosed {
+            code: Some(4001),
+            ..
+        }
+    ));
+    assert!(
+        BoundIdentity::load_from_dir(&dir_a)
+            .unwrap()
+            .require_agent_token()
+            .is_err()
+    );
+    assert!(
+        BoundIdentity::load_from_dir(&dir_b)
+            .unwrap()
+            .require_agent_token()
+            .is_ok()
+    );
 
     hub.state
         .lock()
@@ -655,7 +808,12 @@ fn gate3_stale_card_turn_token_cancel_and_ticket_vs_revocation_isolation() {
     .unwrap();
     wait_until(Duration::from_secs(5), || {
         matches!(
-            hub.state.lock().unwrap().store.delivery_state("d-agent-b").unwrap(),
+            hub.state
+                .lock()
+                .unwrap()
+                .store
+                .delivery_state("d-agent-b")
+                .unwrap(),
             Some(DeliveryState::Finalized { .. })
         )
     });
@@ -694,7 +852,11 @@ fn gate4_trust_anchor_adversarial_hub_and_permission_six_checks() {
     let dir = temp_dir("gate4");
     let real_owner_kp = Ed25519KeyPair::from_seed(&[0x21; 32]).unwrap();
     let evil_owner_kp = Ed25519KeyPair::from_seed(&[0x99; 32]).unwrap();
-    let hub = TestHub::start(dir.join("hub.sqlite"), Ed25519KeyPair::from_seed(&[0x21; 32]).unwrap()).unwrap();
+    let hub = TestHub::start(
+        dir.join("hub.sqlite"),
+        Ed25519KeyPair::from_seed(&[0x21; 32]).unwrap(),
+    )
+    .unwrap();
 
     // 4.1 恶意 Hub 替换首把公钥 -> 签名验证或 SAS 必不匹配，拒绝落盘
     hub.state.lock().unwrap().evil_bind = EvilBindMode {
@@ -712,7 +874,10 @@ fn gate4_trust_anchor_adversarial_hub_and_permission_six_checks() {
         hub_url: hub.hub_url(),
         state_dir: bind_dir_1.clone(),
         machine_label: "host".into(),
-        software: ClientSoftwareInfo { name: "p0".into(), version: "0.1".into() },
+        software: ClientSoftwareInfo {
+            name: "p0".into(),
+            version: "0.1".into(),
+        },
         allow_loopback: true,
         max_poll_attempts: 3,
         poll_interval_override_ms: Some(10),
@@ -744,11 +909,17 @@ fn gate4_trust_anchor_adversarial_hub_and_permission_six_checks() {
         }
     }
     let bind_dir_2 = dir.join("bind-downgraded");
-    let opts2 = BindOptions { state_dir: bind_dir_2.clone(), ..opts1 };
+    let opts2 = BindOptions {
+        state_dir: bind_dir_2.clone(),
+        ..opts1
+    };
     let mut ui_ok = AcceptAny(false);
     let mut bound = perform_device_bind(&opts2, &mut ui_ok).unwrap();
     assert!(ui_ok.0);
-    let anchored_aal1 = bound.keyring.get(&real_owner_kp.public_key().default_key_id()).unwrap();
+    let anchored_aal1 = bound
+        .keyring
+        .get(&real_owner_kp.public_key().default_key_id())
+        .unwrap();
     assert_eq!(anchored_aal1.assurance_level, AssuranceLevel::Aal1HubHosted);
 
     // 4.4 AAL-1 背书新增 AAL-2 钥匙被拒
@@ -787,7 +958,9 @@ fn gate4_trust_anchor_adversarial_hub_and_permission_six_checks() {
     });
 
     let perm_dir = dir.join("ag-perm");
-    seed_identity_for_hub(&perm_dir, &hub, "ag-perm", "owner-1", "tok-perm", "led-perm", ring);
+    seed_identity_for_hub(
+        &perm_dir, &hub, "ag-perm", "owner-1", "tok-perm", "led-perm", ring,
+    );
 
     let (local_tx, local_rx) = mpsc::channel::<LocalPermissionCommand>();
     let captured_perm_id: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
@@ -852,7 +1025,9 @@ fn gate4_trust_anchor_adversarial_hub_and_permission_six_checks() {
     let (sd_p, h_p) = spawn_client_runner(
         perm_dir,
         Box::new(pb),
-        PermissionPolicy { strict_zero_hub_tcb: true },
+        PermissionPolicy {
+            strict_zero_hub_tcb: true,
+        },
         default_mapper(),
         Some(local_rx),
     );
@@ -874,7 +1049,12 @@ fn gate4_trust_anchor_adversarial_hub_and_permission_six_checks() {
 
     wait_until(Duration::from_secs(5), || {
         matches!(
-            hub.state.lock().unwrap().store.delivery_state("d-perm").unwrap(),
+            hub.state
+                .lock()
+                .unwrap()
+                .store
+                .delivery_state("d-perm")
+                .unwrap(),
             Some(DeliveryState::Finalized { .. })
         )
     });
@@ -892,10 +1072,16 @@ fn gate4_trust_anchor_adversarial_hub_and_permission_six_checks() {
     let frames = hub.state.lock().unwrap().observed["ag-perm"]
         .received_frames
         .clone();
-    assert!(frames.iter().any(|f| f.method.as_deref() == Some("$/cancel_request")));
-    assert!(frames
-        .iter()
-        .any(|f| f.method.as_deref() == Some(METHOD_PERMISSION_RESOLVED)));
+    assert!(
+        frames
+            .iter()
+            .any(|f| f.method.as_deref() == Some("$/cancel_request"))
+    );
+    assert!(
+        frames
+            .iter()
+            .any(|f| f.method.as_deref() == Some(METHOD_PERMISSION_RESOLVED))
+    );
 
     // 校验跨端 short_sas 已知向量确定性
     let sas_check = compute_short_sas(
@@ -924,9 +1110,21 @@ fn gate4_trust_anchor_adversarial_hub_and_permission_six_checks() {
 #[test]
 fn gate5_long_body_100kb_unique_finalized_and_over_256kb_truncation() {
     let dir = temp_dir("gate5");
-    let hub = TestHub::start(dir.join("hub.sqlite"), Ed25519KeyPair::from_seed(&[0x15; 32]).unwrap()).unwrap();
+    let hub = TestHub::start(
+        dir.join("hub.sqlite"),
+        Ed25519KeyPair::from_seed(&[0x15; 32]).unwrap(),
+    )
+    .unwrap();
     let ag_dir = dir.join("ag-long");
-    seed_identity_for_hub(&ag_dir, &hub, "ag-long", "owner-1", "tok-long", "led-long", Default::default());
+    seed_identity_for_hub(
+        &ag_dir,
+        &hub,
+        "ag-long",
+        "owner-1",
+        "tok-long",
+        "led-long",
+        Default::default(),
+    );
     hub.state.lock().unwrap().auto_dispatch_on_ready = false;
 
     let exec = Arc::new(Mutex::new(Vec::new()));
@@ -956,7 +1154,12 @@ fn gate5_long_body_100kb_unique_finalized_and_over_256kb_truncation() {
     .unwrap();
     wait_until(Duration::from_secs(5), || {
         matches!(
-            hub.state.lock().unwrap().store.delivery_state("d-100kb").unwrap(),
+            hub.state
+                .lock()
+                .unwrap()
+                .store
+                .delivery_state("d-100kb")
+                .unwrap(),
             Some(DeliveryState::Finalized { .. })
         )
     });
@@ -993,7 +1196,12 @@ fn gate5_long_body_100kb_unique_finalized_and_over_256kb_truncation() {
     .unwrap();
     wait_until(Duration::from_secs(5), || {
         matches!(
-            hub.state.lock().unwrap().store.delivery_state("d-300kb").unwrap(),
+            hub.state
+                .lock()
+                .unwrap()
+                .store
+                .delivery_state("d-300kb")
+                .unwrap(),
             Some(DeliveryState::Finalized { .. })
         )
     });
@@ -1034,9 +1242,21 @@ fn gate5_long_body_100kb_unique_finalized_and_over_256kb_truncation() {
 #[test]
 fn gate6_offline_mock_stdio_acp_windows_scrub_and_relay_quota_exceeded() {
     let dir = temp_dir("gate6");
-    let hub = TestHub::start(dir.join("hub.sqlite"), Ed25519KeyPair::from_seed(&[0x16; 32]).unwrap()).unwrap();
+    let hub = TestHub::start(
+        dir.join("hub.sqlite"),
+        Ed25519KeyPair::from_seed(&[0x16; 32]).unwrap(),
+    )
+    .unwrap();
     let ag_dir = dir.join("ag-cli");
-    seed_identity_for_hub(&ag_dir, &hub, "ag-cli", "owner-1", "tok-cli", "led-cli", Default::default());
+    seed_identity_for_hub(
+        &ag_dir,
+        &hub,
+        "ag-cli",
+        "owner-1",
+        "tok-cli",
+        "led-cli",
+        Default::default(),
+    );
     hub.state.lock().unwrap().auto_dispatch_on_ready = false;
 
     let project_dir = dir.join("real-host-project");
@@ -1097,7 +1317,9 @@ for raw in sys.stdin:
             .iter()
             .any(|f| {
                 f.id == Some(JsonRpcId::String("bad-cwd".into()))
-                    && f.error.as_ref().is_some_and(|e| e.code == JSONRPC_INVALID_PARAMS)
+                    && f.error
+                        .as_ref()
+                        .is_some_and(|e| e.code == JSONRPC_INVALID_PARAMS)
             })
     });
 
@@ -1141,7 +1363,12 @@ for raw in sys.stdin:
     .unwrap();
     wait_until(Duration::from_secs(5), || {
         matches!(
-            hub.state.lock().unwrap().store.delivery_state("d-stdio").unwrap(),
+            hub.state
+                .lock()
+                .unwrap()
+                .store
+                .delivery_state("d-stdio")
+                .unwrap(),
             Some(DeliveryState::Finalized { .. })
         )
     });
@@ -1168,7 +1395,9 @@ for raw in sys.stdin:
         .register_project("winp", r"\\?\C:\Users\Alice\Repo")
         .unwrap();
     assert_eq!(
-        win_mapper.virtual_to_host("/@at-project/winp/a/b.rs").unwrap(),
+        win_mapper
+            .virtual_to_host("/@at-project/winp/a/b.rs")
+            .unwrap(),
         r"C:\Users\Alice\Repo\a\b.rs"
     );
     assert_eq!(
@@ -1223,7 +1452,11 @@ for raw in sys.stdin:
 #[test]
 fn gate7_northbound_sync_403_and_ws_frame_chunk_boundary_probe() {
     let dir = temp_dir("gate7");
-    let hub = TestHub::start(dir.join("hub.sqlite"), Ed25519KeyPair::from_seed(&[0x17; 32]).unwrap()).unwrap();
+    let hub = TestHub::start(
+        dir.join("hub.sqlite"),
+        Ed25519KeyPair::from_seed(&[0x17; 32]).unwrap(),
+    )
+    .unwrap();
     {
         let mut g = hub.state.lock().unwrap();
         g.room_id = "room-secret".into();
@@ -1270,7 +1503,10 @@ fn gate7_northbound_sync_403_and_ws_frame_chunk_boundary_probe() {
     assert_eq!(ok_body["messages"].as_array().unwrap().len(), 2);
 
     let mut inc_resp = http
-        .get(&format!("{}/rooms/room-secret/sync?afterSeq=1", hub.hub_url()))
+        .get(&format!(
+            "{}/rooms/room-secret/sync?afterSeq=1",
+            hub.hub_url()
+        ))
         .header("X-User-Id", "alice")
         .call()
         .unwrap();
@@ -1280,7 +1516,15 @@ fn gate7_northbound_sync_403_and_ws_frame_chunk_boundary_probe() {
 
     // Hub ↔ Client 真实 WS 分片探针：在 64 KB 单帧上限下传输 120 KB 正文，自动走 _cn.at/frame/chunk 重组落库
     let ag_dir = dir.join("ag-probe");
-    seed_identity_for_hub(&ag_dir, &hub, "ag-probe", "owner-1", "tok-probe", "led-probe", Default::default());
+    seed_identity_for_hub(
+        &ag_dir,
+        &hub,
+        "ag-probe",
+        "owner-1",
+        "tok-probe",
+        "led-probe",
+        Default::default(),
+    );
     let exec = Arc::new(Mutex::new(Vec::new()));
     let (sd, h) = spawn_client_runner(
         ag_dir,
@@ -1295,7 +1539,13 @@ fn gate7_northbound_sync_403_and_ws_frame_chunk_boundary_probe() {
         .lock()
         .unwrap()
         .store
-        .enqueue_delivery("d-chunk-probe", "ag-probe", "sess-1", "t-chk", r#"{"textKb":120}"#)
+        .enqueue_delivery(
+            "d-chunk-probe",
+            "ag-probe",
+            "sess-1",
+            "t-chk",
+            r#"{"textKb":120}"#,
+        )
         .unwrap();
     hub.send_to_agent(
         "ag-probe",
@@ -1627,11 +1877,23 @@ fn v0_4_2_projects_list_and_sessions_list_with_scrubbing_and_fallback() {
     hub.state.lock().unwrap().auto_dispatch_on_ready = false;
 
     let ag_dir = dir.join("ag-v042");
-    seed_identity_for_hub(&ag_dir, &hub, "ag-v042", "owner-1", "tok-v042", "led-v042", Default::default());
+    seed_identity_for_hub(
+        &ag_dir,
+        &hub,
+        "ag-v042",
+        "owner-1",
+        "tok-v042",
+        "led-v042",
+        Default::default(),
+    );
 
     let mut mapper = VirtualPathMapper::new(HostOs::Posix, Some("/Users/secretuser")).unwrap();
     mapper
-        .register_project_with_name("default", "/Users/secretuser/work/clat", Some("CLAT".into()))
+        .register_project_with_name(
+            "default",
+            "/Users/secretuser/work/clat",
+            Some("CLAT".into()),
+        )
         .unwrap();
     mapper
         .register_project("ailiao", "/Users/secretuser/work/ailiao")
@@ -1681,8 +1943,14 @@ fn v0_4_2_projects_list_and_sessions_list_with_scrubbing_and_fallback() {
         .cloned()
         .unwrap();
     let proj_json = serde_json::to_string(&proj_frame).unwrap();
-    assert!(!proj_json.contains("/Users/secretuser"), "绝不能泄露宿主机路径: {proj_json}");
-    let projects = proj_frame.result.unwrap()["projects"].as_array().unwrap().clone();
+    assert!(
+        !proj_json.contains("/Users/secretuser"),
+        "绝不能泄露宿主机路径: {proj_json}"
+    );
+    let projects = proj_frame.result.unwrap()["projects"]
+        .as_array()
+        .unwrap()
+        .clone();
     assert_eq!(projects.len(), 2);
     assert_eq!(projects[0]["projectId"], "default");
     assert_eq!(projects[0]["name"], "CLAT");
@@ -1730,7 +1998,10 @@ fn v0_4_2_projects_list_and_sessions_list_with_scrubbing_and_fallback() {
         .find(|f| f.id == Some(JsonRpcId::String("sess-ok".into())))
         .unwrap();
     let ok_str = serde_json::to_string(ok_frame).unwrap();
-    assert!(!ok_str.contains("/Users/secretuser"), "会话标题必须经过路径脱敏: {ok_str}");
+    assert!(
+        !ok_str.contains("/Users/secretuser"),
+        "会话标题必须经过路径脱敏: {ok_str}"
+    );
     assert!(ok_str.contains("/@at-project/ailiao/src/main.rs"));
 
     let bad_frame = obs

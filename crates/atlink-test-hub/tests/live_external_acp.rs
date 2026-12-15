@@ -65,7 +65,9 @@ fn run_live_acp_smoke(label: &str, program: &str, args: &[&str]) {
         agent_token: Some(RedactedSecret::new(token)),
         ledger_id: format!("led-{label}"),
         instance_id: format!("inst-{label}"),
-        host_signing_pkcs8_base64: RedactedSecret::new(BASE64_STANDARD.encode(pkcs8.expose_bytes())),
+        host_signing_pkcs8_base64: RedactedSecret::new(
+            BASE64_STANDARD.encode(pkcs8.expose_bytes()),
+        ),
         keyring: Default::default(),
     }
     .save_to_dir(&state_dir)
@@ -166,7 +168,10 @@ fn run_live_acp_smoke(label: &str, program: &str, args: &[&str]) {
         .and_then(Value::as_str)
         .expect("session/new 应返回 sessionId")
         .to_string();
-    println!("[LIVE:{label}] session/new via /@at-project/probe succeeded (sessionId redacted len={})", session_id.len());
+    println!(
+        "[LIVE:{label}] session/new via /@at-project/probe succeeded (sessionId redacted len={})",
+        session_id.len()
+    );
 
     // 3. 发送轻量只读 prompt 验证完整回合 + _cn.at/turn/finalized 落库 + 无本机路径泄漏
     let delivery_id = format!("d-live-{label}");
@@ -208,7 +213,10 @@ fn run_live_acp_smoke(label: &str, program: &str, args: &[&str]) {
             Some(DeliveryState::Finalized { .. })
         )
     });
-    assert!(finalized, "[{label}] 等待 session/prompt + _cn.at/turn/finalized 超时");
+    assert!(
+        finalized,
+        "[{label}] 等待 session/prompt + _cn.at/turn/finalized 超时"
+    );
 
     let rows = hub
         .state

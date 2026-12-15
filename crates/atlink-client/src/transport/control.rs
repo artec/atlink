@@ -12,6 +12,9 @@ pub(super) struct Control {
     connection: Option<ScheduleConnection>,
     schedule: bool,
     away: bool,
+    memory: bool,
+    skills: bool,
+    connectors: bool,
     closed: Arc<AtomicBool>,
     consumed: HashMap<String, u64>,
 }
@@ -76,7 +79,10 @@ impl ActiveWsSession<'_> {
         };
         let schedules = both(CAP_SCHEDULES_DRAFT);
         let away = both(CAP_AWAY);
-        if schedules || away {
+        let memory = both(CAP_MEMORY);
+        let skills = both(CAP_SKILLS);
+        let connectors = both(CAP_CONNECTORS);
+        if schedules || away || memory || skills || connectors {
             self.control.connection =
                 serde_json::from_value::<ScheduleConnection>(peer[SCHEDULE_CONNECTION].clone())
                     .ok()
@@ -88,11 +94,23 @@ impl ActiveWsSession<'_> {
         }
         self.control.schedule = schedules && self.control.connection.is_some();
         self.control.away = away && self.control.connection.is_some();
+        self.control.memory = memory && self.control.connection.is_some();
+        self.control.skills = skills && self.control.connection.is_some();
+        self.control.connectors = connectors && self.control.connection.is_some();
         if !self.control.schedule {
             meta.remove(CAP_SCHEDULES_DRAFT);
         }
         if !self.control.away {
             meta.remove(CAP_AWAY);
+        }
+        if !self.control.memory {
+            meta.remove(CAP_MEMORY);
+        }
+        if !self.control.skills {
+            meta.remove(CAP_SKILLS);
+        }
+        if !self.control.connectors {
+            meta.remove(CAP_CONNECTORS);
         }
         self.control.followup = self.worker.control.is_some()
             && peer[CAP_BRIEFINGS_FOLLOWUP] == true
@@ -108,6 +126,9 @@ impl ActiveWsSession<'_> {
             self.control.followup && method == PREPARE_FOLLOWUP
                 || self.control.schedule && schedule_method(&method)
                 || self.control.away && away_method(&method)
+                || self.control.memory && memory_method(&method)
+                || self.control.skills && skill_method(&method)
+                || self.control.connectors && connector_method(&method)
         }) else {
             return self.send_json_frame(&JsonRpcFrame::error(
                 Some(id),
@@ -157,6 +178,15 @@ impl ActiveWsSession<'_> {
                 let result = match authority {
                     Some((a, body)) if away_method(&method) && a.live() => {
                         handler.away(&a, &method, body)
+                    }
+                    Some((a, body)) if memory_method(&method) && a.live() => {
+                        handler.memory(&a, &method, body)
+                    }
+                    Some((a, body)) if skill_method(&method) && a.live() => {
+                        handler.skills(&a, &method, body)
+                    }
+                    Some((a, body)) if connector_method(&method) && a.live() => {
+                        handler.connectors(&a, &method, body)
                     }
                     Some((a, body)) if a.live() => handler.schedule(&a, &method, body),
                     Some(_) => Err((403, "stale_schedule_control")),

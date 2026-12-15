@@ -44,7 +44,11 @@ pub struct StdioAcpBackend {
 
 impl StdioAcpBackend {
     /// 启动目标 stdio ACP 子进程并建立按行分隔的 JSON-RPC 2.0 管道与非阻塞读线程。
-    pub fn spawn(program: &str, args: &[String], inherit_stderr: bool) -> Result<Self, ClientError> {
+    pub fn spawn(
+        program: &str,
+        args: &[String],
+        inherit_stderr: bool,
+    ) -> Result<Self, ClientError> {
         let mut cmd = Command::new(program);
         cmd.args(args)
             .stdin(Stdio::piped())
@@ -55,9 +59,9 @@ impl StdioAcpBackend {
                 Stdio::null()
             });
 
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| ClientError::Backend(format!("启动外部 ACP 进程 `{program}` 失败：{e}")))?;
+        let mut child = cmd.spawn().map_err(|e| {
+            ClientError::Backend(format!("启动外部 ACP 进程 `{program}` 失败：{e}"))
+        })?;
         let stdin = child
             .stdin
             .take()
@@ -123,7 +127,9 @@ impl StdioAcpBackend {
                     }
                 }
                 Err(RecvTimeoutError::Disconnected) => {
-                    return Err(ClientError::Backend("外部 ACP 子进程 stdout 已意外关闭".into()));
+                    return Err(ClientError::Backend(
+                        "外部 ACP 子进程 stdout 已意外关闭".into(),
+                    ));
                 }
             }
         }
@@ -272,10 +278,7 @@ fn extract_rpc_result(method: &str, frame: JsonRpcFrame) -> Result<Value, Client
     Ok(frame.result.unwrap_or_else(|| json!({})))
 }
 
-fn emit_acp_update_events(
-    update_params: &Value,
-    emit_event: &mut dyn FnMut(TurnStreamEvent),
-) {
+fn emit_acp_update_events(update_params: &Value, emit_event: &mut dyn FnMut(TurnStreamEvent)) {
     let update = update_params.get("update").unwrap_or(update_params);
     let kind = update
         .get("sessionUpdate")

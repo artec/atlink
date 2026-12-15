@@ -215,9 +215,10 @@ mod tests {
             CAP_BRIEFINGS_FOLLOWUP,
             CAP_SCHEDULES_DRAFT,
             CAP_AWAY,
+            CAP_MEMORY,
         ];
-        for i in 0..16 {
-            for j in 0..16 {
+        for i in 0..32 {
+            for j in 0..32 {
                 let mut c = ClientCapabilities::default();
                 let mut a = AgentCapabilities::default();
                 for (bit, key) in caps.iter().enumerate() {
@@ -234,11 +235,26 @@ mod tests {
                         n.activity_publish,
                         n.briefings_followup,
                         n.schedules_draft,
-                        n.away
+                        n.away,
+                        n.memory,
                     ],
-                    [1, 2, 4, 8].map(|b| i & j & b != 0)
+                    [1, 2, 4, 8, 16].map(|b| i & j & b != 0)
                 );
+                assert!(!n.skills && !n.connectors && !n.attachments);
             }
+        }
+        // 校验附件、技能与连接器独立协商，不与其他扩展互相激活
+        for cap in [CAP_SKILLS, CAP_CONNECTORS, CAP_ATTACHMENTS] {
+            let mut c = ClientCapabilities::default();
+            let mut a = AgentCapabilities::default();
+            c.meta.insert(cap.to_string(), true.into());
+            assert_eq!(negotiate_capabilities(&c, &a), Default::default());
+            a.meta.insert(cap.to_string(), true.into());
+            let n = negotiate_capabilities(&c, &a);
+            assert_eq!(n.skills, cap == CAP_SKILLS);
+            assert_eq!(n.connectors, cap == CAP_CONNECTORS);
+            assert_eq!(n.attachments, cap == CAP_ATTACHMENTS);
+            assert!(!n.away && !n.memory && !n.schedules_draft && !n.activity_publish);
         }
     }
 }
@@ -299,3 +315,15 @@ pub use schedules::*;
 
 mod away;
 pub use away::*;
+
+mod memory;
+pub use memory::*;
+
+mod skills;
+pub use skills::*;
+
+mod connectors;
+pub use connectors::*;
+
+mod attachments;
+pub use attachments::*;

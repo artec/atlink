@@ -34,7 +34,9 @@ fn main() -> ExitCode {
         "trust-key" => cmd_trust_key(&args[1..]),
         "run" => cmd_run(&args[1..]),
         "status" => cmd_status(&args[1..]),
-        other => Err(format!("未知子命令 `{other}`，请运行 `atlink --help` 查看用法")),
+        other => Err(format!(
+            "未知子命令 `{other}`，请运行 `atlink --help` 查看用法"
+        )),
     };
 
     match res {
@@ -127,7 +129,10 @@ fn cmd_bind(args: &[String]) -> Result<(), String> {
     };
     let mut ui = TerminalBindInteraction;
     let id = perform_device_bind(&opts, &mut ui).map_err(|e| e.to_string())?;
-    println!("绑定完成（aal1_hub_hosted）：agentId={} ledgerId={}", id.agent_id, id.ledger_id);
+    println!(
+        "绑定完成（aal1_hub_hosted）：agentId={} ledgerId={}",
+        id.agent_id, id.ledger_id
+    );
     Ok(())
 }
 
@@ -177,8 +182,8 @@ fn cmd_trust_key(args: &[String]) -> Result<(), String> {
 fn cmd_run(args: &[String]) -> Result<(), String> {
     let parsed = parse_run_args(args)?;
     let home = env::var("HOME").or_else(|_| env::var("USERPROFILE")).ok();
-    let mut mapper = VirtualPathMapper::new(current_host_os(), home.as_deref())
-        .map_err(|e| e.to_string())?;
+    let mut mapper =
+        VirtualPathMapper::new(current_host_os(), home.as_deref()).map_err(|e| e.to_string())?;
     for (proj_id, host_dir) in &parsed.projects {
         mapper
             .register_project(proj_id, host_dir)
@@ -259,9 +264,9 @@ fn parse_run_args(args: &[String]) -> Result<RunArgs, String> {
         i += 1;
     }
 
-    let cmd = cmd_slice
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| "请通过 `-- <agent-cmd> [args...]` 指定要桥接的 stdio ACP 命令".to_string())?;
+    let cmd = cmd_slice.filter(|s| !s.is_empty()).ok_or_else(|| {
+        "请通过 `-- <agent-cmd> [args...]` 指定要桥接的 stdio ACP 命令".to_string()
+    })?;
     Ok(RunArgs {
         state_dir,
         projects,
@@ -292,7 +297,10 @@ fn cmd_status(args: &[String]) -> Result<(), String> {
     println!("hubUrl                 : {}", id.hub_url);
     println!("agentId                : {}", id.agent_id);
     println!("ledgerId               : {}", id.ledger_id);
-    println!("tokenPresent           : {}", id.require_agent_token().is_ok());
+    println!(
+        "tokenPresent           : {}",
+        id.require_agent_token().is_ok()
+    );
     println!("lastCommittedLeaseEpoch: {epoch}");
     println!("pendingFinalizedCount  : {pending_fin}");
     println!("anchoredKeysCount      : {}", id.keyring.len());

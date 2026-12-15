@@ -498,7 +498,10 @@ mod tests {
         let preview = ceremony
             .verify_confirmation(owner_kp.public_key(), &aal1_sig, Some("aal2_independent"))
             .unwrap();
-        assert_eq!(preview.locked_assurance_level, AssuranceLevel::Aal1HubHosted);
+        assert_eq!(
+            preview.locked_assurance_level,
+            AssuranceLevel::Aal1HubHosted
+        );
         assert!(preview.wire_claimed_level_mismatch);
 
         // 主人拒绝 [y/N] 不可落盘

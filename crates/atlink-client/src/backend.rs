@@ -98,6 +98,30 @@ pub trait ControlHandle: Send + Sync {
     ) -> Result<Value, (i64, &'static str)> {
         Err((-32601, "unsupported_capability"))
     }
+    fn memory(
+        &self,
+        _authority: &ScheduleAuthority,
+        _method: &str,
+        _request: Value,
+    ) -> Result<Value, (i64, &'static str)> {
+        Err((-32601, "unsupported_capability"))
+    }
+    fn skills(
+        &self,
+        _authority: &ScheduleAuthority,
+        _method: &str,
+        _request: Value,
+    ) -> Result<Value, (i64, &'static str)> {
+        Err((-32601, "unsupported_capability"))
+    }
+    fn connectors(
+        &self,
+        _authority: &ScheduleAuthority,
+        _method: &str,
+        _request: Value,
+    ) -> Result<Value, (i64, &'static str)> {
+        Err((-32601, "unsupported_capability"))
+    }
     fn schedule(
         &self,
         _authority: &ScheduleAuthority,

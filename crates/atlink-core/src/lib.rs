@@ -14,8 +14,8 @@ pub mod trust;
 pub mod wire;
 
 pub use crypto::{
-    Ed25519KeyPair, Ed25519PublicKey, Ed25519Signature, PermApprovalSignInput, PermRequestSignInput,
-    canonical_json, sha256_hex_lower,
+    Ed25519KeyPair, Ed25519PublicKey, Ed25519Signature, PermApprovalSignInput,
+    PermRequestSignInput, canonical_json, sha256_hex_lower,
 };
 pub use delivery::{
     ConflictPolicy, DEFAULT_FINAL_TEXT_MAX_BYTES, DeliveryAckStatus, DeliveryRecord, DeliveryState,

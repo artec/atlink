@@ -201,6 +201,10 @@ pub struct NegotiatedCapabilities {
     pub briefings_followup: bool,
     pub schedules_draft: bool,
     pub away: bool,
+    pub memory: bool,
+    pub skills: bool,
+    pub connectors: bool,
+    pub attachments: bool,
     /// 双方均声明 `cn.at/delivery.finalized == true` 时，历史库仅由 `_cn.at/turn/finalized` 落库。
     pub delivery_finalized: bool,
     /// Agent 声明 `mcpCapabilities.http == true` 时才下发 HTTP `mcpServers`，否则降级为空数组。
@@ -232,6 +236,10 @@ pub fn negotiate_capabilities(
         briefings_followup: both_meta_true(super::ext::CAP_BRIEFINGS_FOLLOWUP),
         schedules_draft: both_meta_true(super::ext::CAP_SCHEDULES_DRAFT),
         away: both_meta_true(super::ext::CAP_AWAY),
+        memory: both_meta_true(super::ext::CAP_MEMORY),
+        skills: both_meta_true(super::ext::CAP_SKILLS),
+        connectors: both_meta_true(super::ext::CAP_CONNECTORS),
+        attachments: both_meta_true(super::ext::CAP_ATTACHMENTS),
         delivery_finalized: both_meta_true(CAP_DELIVERY_FINALIZED),
         http_mcp: agent.mcp_capabilities.http,
         frame_chunking: both_meta_true(CAP_FRAME_CHUNK),
@@ -401,7 +409,10 @@ impl AcpPermissionResponse {
         sig: &Ed25519Signature,
     ) -> Self {
         let mut meta = Map::new();
-        meta.insert(META_APPROVAL_SIG.to_string(), Value::String(sig.to_base64()));
+        meta.insert(
+            META_APPROVAL_SIG.to_string(),
+            Value::String(sig.to_base64()),
+        );
         meta.insert(
             META_APPROVAL_KEY_ID.to_string(),
             Value::String(key_id.into()),
@@ -431,7 +442,9 @@ mod tests {
         client
             .meta
             .insert(CAP_DELIVERY_FINALIZED.into(), Value::Bool(true));
-        client.meta.insert(CAP_FRAME_CHUNK.into(), Value::Bool(true));
+        client
+            .meta
+            .insert(CAP_FRAME_CHUNK.into(), Value::Bool(true));
 
         // 最小 L0 Agent：未声明任何扩展与 HTTP MCP
         let minimal_agent = AgentCapabilities::default();

@@ -8,11 +8,8 @@ use std::collections::{HashMap, HashSet};
 pub const MAX_STRUCTURED_MENTIONS: usize = 3;
 
 /// `pending_bind` 期间唯一放行的无状态 MCP 握手与工具目录方法。
-const PENDING_BIND_ALLOWED_METHODS: &[&str] = &[
-    "initialize",
-    "notifications/initialized",
-    "tools/list",
-];
+const PENDING_BIND_ALLOWED_METHODS: &[&str] =
+    &["initialize", "notifications/initialized", "tools/list"];
 
 /// MCP 令牌生命周期状态。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -172,7 +169,8 @@ impl McpTokenRegistry {
     pub fn revoke_session(&mut self, session_id: &str) -> usize {
         let mut count = 0;
         for rec in self.tokens.values_mut() {
-            if matches!(&rec.state, McpTokenState::Active { session_id: sid } if sid == session_id) {
+            if matches!(&rec.state, McpTokenState::Active { session_id: sid } if sid == session_id)
+            {
                 rec.state = McpTokenState::Revoked;
                 count += 1;
             }
@@ -314,12 +312,14 @@ mod tests {
         let mut reg = McpTokenRegistry::default();
         reg.issue_pending_bind("tok-1", "nonce-a", "conn-1", 1, "rpc-1")
             .unwrap();
-        assert!(reg
-            .issue_pending_bind("tok-1", "nonce-b", "conn-1", 1, "rpc-2")
-            .is_err());
-        assert!(reg
-            .issue_pending_bind("tok-2", "nonce-a", "conn-1", 1, "rpc-2")
-            .is_err());
+        assert!(
+            reg.issue_pending_bind("tok-1", "nonce-b", "conn-1", 1, "rpc-2")
+                .is_err()
+        );
+        assert!(
+            reg.issue_pending_bind("tok-2", "nonce-a", "conn-1", 1, "rpc-2")
+                .is_err()
+        );
 
         reg.activate_on_session_created("conn-1", 1, "rpc-1", "nonce-a", "sess-eph")
             .unwrap();

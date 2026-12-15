@@ -7,7 +7,8 @@ use atlink_client::{
 };
 use atlink_core::{
     AssuranceLevel, ClientConfig, DetailLevel, Ed25519KeyPair, HostOs, JsonRpcFrame, JsonRpcId,
-    OutboundScrubber, VirtualPathMapper, crypto::sign_bind_confirm,
+    OutboundScrubber, VirtualPathMapper,
+    crypto::sign_bind_confirm,
     wire::{
         ClientSoftwareInfo, DeviceAuthorizeResponse, DevicePollStatus, DeviceTokenPollResponse,
         EndpointDiscoveryResponse, METHOD_DELIVERY_ACK, METHOD_LIFECYCLE_READY,
@@ -191,7 +192,13 @@ fn device_bind_locks_aal1_ignoring_forged_claim_and_honors_user_rejection() {
     };
     assert!(perform_device_bind(&opts_reject, &mut ui_reject).is_err());
     assert!(!dir_reject.join("identity.json").exists());
-    assert!(ui_reject.seen_prompt.as_ref().unwrap().wire_claimed_level_mismatch);
+    assert!(
+        ui_reject
+            .seen_prompt
+            .as_ref()
+            .unwrap()
+            .wire_claimed_level_mismatch
+    );
 
     // 2. 用户选 Y 确认 -> 强制锁定为 aal1_hub_hosted 并原子落盘
     let dir_ok = temp_dir("bind-ok");
@@ -229,12 +236,10 @@ fn strict_reconnect_order_resubmits_finalized_before_ready_and_enforces_256kb_tr
         agent_token: Some(atlink_core::RedactedSecret::new("tok-live")),
         ledger_id: "ledger-seq".into(),
         instance_id: "inst-1".into(),
-        host_signing_pkcs8_base64: atlink_core::RedactedSecret::new(
-            base64::Engine::encode(
-                &base64::engine::general_purpose::STANDARD,
-                pkcs8.expose_bytes(),
-            ),
-        ),
+        host_signing_pkcs8_base64: atlink_core::RedactedSecret::new(base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            pkcs8.expose_bytes(),
+        )),
         keyring: Default::default(),
     };
     identity.save_to_dir(&dir).unwrap();
@@ -272,7 +277,11 @@ fn strict_reconnect_order_resubmits_finalized_before_ready_and_enforces_256kb_tr
         let (stream, _) = ws_listener.accept().unwrap();
         let mut ws = tungstenite::accept_hdr(stream, |req: &WsReq, mut resp: WsResp| {
             assert_eq!(
-                req.headers().get("authorization").unwrap().to_str().unwrap(),
+                req.headers()
+                    .get("authorization")
+                    .unwrap()
+                    .to_str()
+                    .unwrap(),
                 "Bearer ticket-1"
             );
             resp.headers_mut()
@@ -287,8 +296,10 @@ fn strict_reconnect_order_resubmits_finalized_before_ready_and_enforces_256kb_tr
             "initialize",
             json!({ "clientCapabilities": { "_meta": { "cn.at/delivery.finalized": true, "cn.at/frame.chunk": true } } }),
         );
-        ws.send(Message::Text(serde_json::to_string(&init_req).unwrap().into()))
-            .unwrap();
+        ws.send(Message::Text(
+            serde_json::to_string(&init_req).unwrap().into(),
+        ))
+        .unwrap();
         let init_resp: JsonRpcFrame =
             serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
         assert_eq!(init_resp.id, Some(JsonRpcId::Number(1)));
@@ -304,8 +315,10 @@ fn strict_reconnect_order_resubmits_finalized_before_ready_and_enforces_256kb_tr
         assert_eq!(resub.method.as_deref(), Some(METHOD_TURN_FINALIZED));
         assert_eq!(resub.params.as_ref().unwrap()["deliveryId"], "del-prev");
         let fin_ack = JsonRpcFrame::success(resub.id.unwrap(), json!({ "msgSeq": 10 }));
-        ws.send(Message::Text(serde_json::to_string(&fin_ack).unwrap().into()))
-            .unwrap();
+        ws.send(Message::Text(
+            serde_json::to_string(&fin_ack).unwrap().into(),
+        ))
+        .unwrap();
 
         // Step 5: 收到 _cn.at/lifecycle/ready 且携带持久化的 leaseEpoch=6 与 lastAckedSeq=10
         let ready: JsonRpcFrame =
@@ -320,8 +333,10 @@ fn strict_reconnect_order_resubmits_finalized_before_ready_and_enforces_256kb_tr
             "session/new",
             json!({ "cwd": "/@at-project/demo", "forceFail": true }),
         );
-        ws.send(Message::Text(serde_json::to_string(&bad_sess).unwrap().into()))
-            .unwrap();
+        ws.send(Message::Text(
+            serde_json::to_string(&bad_sess).unwrap().into(),
+        ))
+        .unwrap();
         let bad_resp: JsonRpcFrame =
             serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
         assert_eq!(bad_resp.id, Some(JsonRpcId::Number(99)));
@@ -333,8 +348,10 @@ fn strict_reconnect_order_resubmits_finalized_before_ready_and_enforces_256kb_tr
             "session/prompt",
             json!({ "sessionId": "sess-1", "deliveryId": "del-big", "repeatKb": 300 }),
         );
-        ws.send(Message::Text(serde_json::to_string(&prompt).unwrap().into()))
-            .unwrap();
+        ws.send(Message::Text(
+            serde_json::to_string(&prompt).unwrap().into(),
+        ))
+        .unwrap();
 
         let ack: JsonRpcFrame =
             serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
@@ -343,7 +360,10 @@ fn strict_reconnect_order_resubmits_finalized_before_ready_and_enforces_256kb_tr
 
         let prompt_resp: JsonRpcFrame =
             serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
-        assert_eq!(prompt_resp.result.as_ref().unwrap()["stopReason"], "end_turn");
+        assert_eq!(
+            prompt_resp.result.as_ref().unwrap()["stopReason"],
+            "end_turn"
+        );
 
         // 超 256 KB 帧走分片或直接收取 finalized，断言 truncated: true
         let mut reassembler = atlink_core::ChunkReassembler::new(1_048_576);
@@ -363,8 +383,10 @@ fn strict_reconnect_order_resubmits_finalized_before_ready_and_enforces_256kb_tr
         assert_eq!(fin_big.method.as_deref(), Some(METHOD_TURN_FINALIZED));
         assert_eq!(fin_big.params.as_ref().unwrap()["truncated"], true);
         let big_ack = JsonRpcFrame::success(fin_big.id.unwrap(), json!({ "msgSeq": 11 }));
-        ws.send(Message::Text(serde_json::to_string(&big_ack).unwrap().into()))
-            .unwrap();
+        ws.send(Message::Text(
+            serde_json::to_string(&big_ack).unwrap().into(),
+        ))
+        .unwrap();
         thread::sleep(Duration::from_millis(80));
         let _ = ws.close(None);
     });
@@ -412,12 +434,10 @@ fn pong_refuses_zombie_worker_and_4001_clears_agent_token_fail_closed() {
         agent_token: Some(atlink_core::RedactedSecret::new("tok-revoke-me")),
         ledger_id: "ledger-z".into(),
         instance_id: "inst-z".into(),
-        host_signing_pkcs8_base64: atlink_core::RedactedSecret::new(
-            base64::Engine::encode(
-                &base64::engine::general_purpose::STANDARD,
-                pkcs8.expose_bytes(),
-            ),
-        ),
+        host_signing_pkcs8_base64: atlink_core::RedactedSecret::new(base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            pkcs8.expose_bytes(),
+        )),
         keyring: Default::default(),
     }
     .save_to_dir(&dir)
@@ -454,7 +474,10 @@ fn pong_refuses_zombie_worker_and_4001_clears_agent_token_fail_closed() {
         thread::sleep(Duration::from_millis(90));
         ws1.send(Message::Ping(vec![1, 2, 3].into())).unwrap();
         let msg = ws1.read();
-        assert!(!matches!(msg, Ok(Message::Pong(_))), "Worker 卡死时严禁假活回 Pong");
+        assert!(
+            !matches!(msg, Ok(Message::Pong(_))),
+            "Worker 卡死时严禁假活回 Pong"
+        );
 
         // 第 2 次连接：下发 WS 4001 凭据吊销 -> 客户端 Fail-Closed 停连并清 agentToken
         let (s2, _) = ws_listener.accept().unwrap();

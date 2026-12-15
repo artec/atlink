@@ -3,7 +3,5 @@
 pub mod server;
 pub mod store;
 
-pub use server::{
-    AgentObservedEvents, EvilBindMode, HubSharedState, HubWsCommand, TestHub,
-};
+pub use server::{AgentObservedEvents, EvilBindMode, HubSharedState, HubWsCommand, TestHub};
 pub use store::{DispatchCrashPoint, HubDeliveryRow, HubRoomMessage, HubStore};
