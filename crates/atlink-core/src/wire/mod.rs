@@ -3,6 +3,7 @@
 
 pub mod chunk;
 pub mod config;
+pub mod ext;
 pub mod frames;
 pub mod mcp;
 pub mod relay;

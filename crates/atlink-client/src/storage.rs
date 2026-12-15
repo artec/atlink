@@ -1,6 +1,8 @@
 //! `0700` 安全状态目录、`0600` 原子凭据落盘（同目录临时文件 `fsync -> rename -> 父目录 fsync`）
 //! 与 SQLite `WAL` + `PRAGMA synchronous = FULL` 本地持久化账本。
 
+pub mod activity;
+
 use crate::error::ClientError;
 use atlink_core::{
     Ed25519KeyPair, LocalAckDecision, LocalAckInput, RedactedSecret, TrustedKeyRing,
@@ -203,12 +205,16 @@ impl LocalLedger {
                  status TEXT NOT NULL,
                  created_at_ms INTEGER NOT NULL
              );
+             CREATE TABLE IF NOT EXISTS followup_deliveries (
+                 delivery_id TEXT PRIMARY KEY REFERENCES deliveries(delivery_id) ON DELETE CASCADE
+             );
              CREATE TABLE IF NOT EXISTS pending_finalized (
                  delivery_id TEXT PRIMARY KEY,
                  payload_json TEXT NOT NULL,
                  created_at_ms INTEGER NOT NULL
              );",
         )?;
+        activity::migrate(&conn)?;
         enforce_sqlite_files_0600(&db_path)?;
 
         let mut ledger = Self { conn, db_path };
@@ -245,7 +251,9 @@ impl LocalLedger {
 
     /// WebSocket 握手生效瞬间原子持久化 `lastCommittedLeaseEpoch`（规范 §3.3）。
     pub fn commit_lease_epoch(&mut self, epoch: u64) -> Result<(), ClientError> {
-        let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         tx.execute(
             "INSERT INTO meta (key, value) VALUES ('last_committed_lease_epoch', ?1)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -266,6 +274,28 @@ impl LocalLedger {
         queue_capacity: usize,
         active_turn_running: bool,
         now_ms: u64,
+    ) -> Result<LocalAckDecision, ClientError> {
+        self.reserve_scoped(
+            delivery_id,
+            session_id,
+            turn_token,
+            queue_capacity,
+            active_turn_running,
+            now_ms,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn reserve_scoped(
+        &mut self,
+        delivery_id: &str,
+        session_id: &str,
+        turn_token: &str,
+        queue_capacity: usize,
+        active_turn_running: bool,
+        now_ms: u64,
+        followup: bool,
     ) -> Result<LocalAckDecision, ClientError> {
         let tx = self
             .conn
@@ -312,8 +342,20 @@ impl LocalLedger {
         tx.execute(
             "INSERT INTO deliveries (delivery_id, session_id, turn_token, status, created_at_ms)
              VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![delivery_id, session_id, turn_token, status_label, now_ms as i64],
+            params![
+                delivery_id,
+                session_id,
+                turn_token,
+                status_label,
+                now_ms as i64
+            ],
         )?;
+        if followup {
+            tx.execute(
+                "INSERT INTO followup_deliveries(delivery_id) VALUES(?1)",
+                [delivery_id],
+            )?;
+        }
         tx.commit()?;
         enforce_sqlite_files_0600(&self.db_path)?;
 
@@ -381,9 +423,9 @@ impl LocalLedger {
 
     /// 按时间顺序列出全部尚未获 Hub 确认的 `_cn.at/turn/finalized`（用于重连 Step 3 补交）。
     pub fn list_pending_finalized(&self) -> Result<Vec<TurnFinalizedParams>, ClientError> {
-        let mut stmt = self.conn.prepare(
-            "SELECT payload_json FROM pending_finalized ORDER BY created_at_ms ASC",
-        )?;
+        let mut stmt = self
+            .conn
+            .prepare("SELECT payload_json FROM pending_finalized ORDER BY created_at_ms ASC")?;
         let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
         let mut out = Vec::new();
         for raw in rows {
@@ -398,6 +440,31 @@ impl LocalLedger {
         delivery_id: &str,
         msg_seq: u64,
     ) -> Result<(), ClientError> {
+        self.confirm_receipt(delivery_id, &serde_json::json!({"msgSeq":msg_seq}))
+    }
+
+    pub(crate) fn confirm_receipt(
+        &mut self,
+        delivery_id: &str,
+        result: &serde_json::Value,
+    ) -> Result<(), ClientError> {
+        use atlink_core::wire::ext::FinalReceipt;
+        let followup = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM followup_deliveries WHERE delivery_id=?1)",
+            [delivery_id],
+            |r| r.get(0),
+        )?;
+        let msg_seq = match FinalReceipt::parse(result, delivery_id, followup) {
+            Some(FinalReceipt::Room(n)) => n,
+            Some(FinalReceipt::Followup) => {
+                self.conn.execute(
+                    "DELETE FROM pending_finalized WHERE delivery_id=?1",
+                    [delivery_id],
+                )?;
+                return Ok(());
+            }
+            None => return Err(ClientError::Backend("终态回执不匹配".into())),
+        };
         let prev_seq = self.last_acked_seq()?;
         let next_seq = prev_seq.max(msg_seq);
         let tx = self
@@ -501,7 +568,10 @@ mod tests {
         }
 
         let loaded = BoundIdentity::load_from_dir(&dir).unwrap();
-        assert_eq!(loaded.host_keypair().unwrap().public_key(), host_kp.public_key());
+        assert_eq!(
+            loaded.host_keypair().unwrap().public_key(),
+            host_kp.public_key()
+        );
 
         identity.clear_agent_token_and_save(&dir).unwrap();
         let reloaded = BoundIdentity::load_from_dir(&dir).unwrap();
@@ -560,7 +630,9 @@ mod tests {
             truncated: false,
             steps_summary: vec!["step1".into()],
         };
-        ledger.mark_completed_and_queue_finalized(&fin, 200).unwrap();
+        ledger
+            .mark_completed_and_queue_finalized(&fin, 200)
+            .unwrap();
         drop(ledger);
 
         let mut reopened = LocalLedger::open(&dir, "ignored-existing").unwrap();
@@ -604,4 +676,48 @@ mod tests {
         );
         let _ = fs::remove_dir_all(&dir);
     }
+}
+
+#[test]
+fn followup_terminal_reopen_does_not_advance_room_cursor() {
+    use atlink_core::wire::TurnFinalizedParams;
+    use serde_json::json;
+    let dir = std::env::temp_dir().join(generate_random_hex_id(16).unwrap());
+    let mut l = LocalLedger::open(&dir, "one").unwrap();
+    for id in ["seq", "revoked_discarded", "finalized_purged"] {
+        l.reserve_scoped(id, "s", "t", 10, false, 10, true).unwrap();
+        l.mark_completed_and_queue_finalized(
+            &TurnFinalizedParams {
+                delivery_id: id.into(),
+                session_id: "s".into(),
+                turn_token: "t".into(),
+                final_text: "report".into(),
+                stop_reason: "end_turn".into(),
+                truncated: false,
+                steps_summary: vec![],
+            },
+            20,
+        )
+        .unwrap();
+    }
+    drop(l);
+    let mut l = LocalLedger::open(&dir, "one").unwrap();
+    assert!(l.confirm_finalized_acked("seq", 45).is_err());
+    let mut v = json!({"scope":"briefing_followup","deliveryId":"different","followupSeq":9});
+    assert!(l.confirm_receipt("seq", &v).is_err());
+    v["deliveryId"] = "seq".into();
+    assert!(l.confirm_receipt("ordinary", &v).is_err());
+    assert_eq!(l.list_pending_finalized().unwrap().len(), 3);
+    l.confirm_receipt("seq", &v).unwrap();
+    for id in ["revoked_discarded", "finalized_purged"] {
+        l.confirm_receipt(
+            id,
+            &json!({"deliveryId":id,"scope":"briefing_followup","status":id}),
+        )
+        .unwrap();
+    }
+    assert!(l.list_pending_finalized().unwrap().is_empty());
+    assert_eq!(l.last_acked_seq().unwrap(), 0);
+    drop(l);
+    std::fs::remove_dir_all(dir).unwrap()
 }

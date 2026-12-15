@@ -1,6 +1,9 @@
 //! 同步阻塞动态发现、WebSocket 反向拨号、§3.4 严格重连序、Pong 心跳自检、
 //! 3 秒落盘 ACK、分片重组与权限审批单飞六检引擎（零 Tokio）。
 
+mod activity;
+mod control;
+use atlink_core::wire::ext::{CAP_BRIEFINGS_FOLLOWUP, PREPARE_FOLLOWUP};
 pub mod worker;
 
 use crate::backend::{AgentBackend, BackendPermissionRequest, CancelHandle};
@@ -16,13 +19,13 @@ use crate::transport::worker::{
 };
 use atlink_core::{
     AcpPermissionOutcome, AcpPermissionResponse, ChunkReassembler, ClientConfig, ConflictPolicy,
-    DEFAULT_FINAL_TEXT_MAX_BYTES, DeliveryAckStatus, DomainFence, Ed25519KeyPair,
-    Ed25519Signature, ErrorDisposition, FrameChunk, HttpEndpointKind, JsonRpcFrame, JsonRpcId,
-    LocalAckDecision, LocalDecisionSource, OutboundScrubber, PROTOCOL_VERSION,
-    PendingPermissionSlot, PermRequestSignInput, PermissionPolicy, PermissionSingleFlight,
-    RedactedSecret, RemotePermissionApproval, canonical_json, classify_http_error,
-    classify_ws_close, crypto::sign_permission_request, filter_outbound_permission_options,
-    sha256_hex_lower, split_into_chunks,
+    DEFAULT_FINAL_TEXT_MAX_BYTES, DeliveryAckStatus, DomainFence, Ed25519KeyPair, Ed25519Signature,
+    ErrorDisposition, FrameChunk, HttpEndpointKind, JsonRpcFrame, JsonRpcId, LocalAckDecision,
+    LocalDecisionSource, OutboundScrubber, PROTOCOL_VERSION, PendingPermissionSlot,
+    PermRequestSignInput, PermissionPolicy, PermissionSingleFlight, RedactedSecret,
+    RemotePermissionApproval, canonical_json, classify_http_error, classify_ws_close,
+    crypto::sign_permission_request,
+    filter_outbound_permission_options, sha256_hex_lower, split_into_chunks,
     wire::{
         CAP_DELIVERY_FINALIZED, CAP_FRAME_CHUNK, CAP_PROJECTS_LIST, ClientSoftwareInfo,
         DeliveryAckParams, EndpointDiscoveryRequest, EndpointDiscoveryResponse,
@@ -77,7 +80,11 @@ pub struct ReverseDialConfig {
 
 impl ReverseDialConfig {
     /// 创建带默认安全参数的反向拨号配置。
-    pub fn new(state_dir: PathBuf, software: ClientSoftwareInfo, scrubber: OutboundScrubber) -> Self {
+    pub fn new(
+        state_dir: PathBuf,
+        software: ClientSoftwareInfo,
+        scrubber: OutboundScrubber,
+    ) -> Self {
         Self {
             state_dir,
             software,
@@ -146,9 +153,8 @@ pub fn connect_websocket(
     ws_cfg.max_frame_size = Some(max_bytes);
     ws_cfg.max_message_size = Some(max_bytes);
 
-    let (mut ws, response) =
-        tungstenite::client::connect_with_config(request, Some(ws_cfg), 0)
-            .map_err(classify_connect_err)?;
+    let (mut ws, response) = tungstenite::client::connect_with_config(request, Some(ws_cfg), 0)
+        .map_err(classify_connect_err)?;
 
     let committed_epoch = response
         .headers()
@@ -362,6 +368,8 @@ struct ActiveWsSession<'a> {
     pending_perm_by_rpc: HashMap<String, String>,
     pending_finalized_rpcs: HashMap<String, String>,
     next_rpc_seq: u64,
+    control: control::Control,
+    activity: Option<activity::ActivityPump>,
     chunking_negotiated: bool,
 }
 
@@ -404,6 +412,8 @@ impl<'a> ActiveWsSession<'a> {
             pending_perm_by_rpc: HashMap::new(),
             pending_finalized_rpcs: HashMap::new(),
             next_rpc_seq: 1,
+            control: Default::default(),
+            activity: None,
             chunking_negotiated: false,
         }
     }
@@ -426,6 +436,8 @@ impl<'a> ActiveWsSession<'a> {
         while !self.shutdown.load(Ordering::Acquire) {
             self.drain_worker_outbound()?;
             self.drain_local_permissions()?;
+            self.drain_control()?;
+            self.pump_activity()?;
             if let Some(frame) = self.read_next_frame_poll()? {
                 self.dispatch_inbound_frame(frame)?;
             }
@@ -440,22 +452,24 @@ impl<'a> ActiveWsSession<'a> {
                 continue;
             };
             if frame.method.as_deref() == Some("initialize") {
-                let id = frame.id.ok_or_else(|| {
-                    ClientError::Backend("initialize 请求缺少 id".into())
-                })?;
-                let params = frame.params.unwrap_or_else(|| json!({}));
+                let id = frame
+                    .id
+                    .ok_or_else(|| ClientError::Backend("initialize 请求缺少 id".into()))?;
+                let mut params = frame.params.unwrap_or_else(|| json!({}));
+                let recipient = activity::take_recipient(&mut params);
+                let peer = params.clone();
                 self.chunking_negotiated = params
                     .pointer("/clientCapabilities/_meta/cn.at~1frame.chunk")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
-                let result = self.call_worker_sync(|reply_tx| WorkerCommand::Initialize {
-                    params,
-                    reply_tx,
-                })?;
-                let enriched = attach_atlink_agent_meta(
+                let result = self
+                    .call_worker_sync(|reply_tx| WorkerCommand::Initialize { params, reply_tx })?;
+                let mut enriched = attach_atlink_agent_meta(
                     result,
                     self.config.scrubber.path_mapper().has_projects(),
                 );
+                self.prepare_activity(recipient, &mut enriched)?;
+                self.configure_control(&peer, &mut enriched);
                 self.send_json_frame(&JsonRpcFrame::success(id, enriched))?;
                 return Ok(());
             }
@@ -471,11 +485,8 @@ impl<'a> ActiveWsSession<'a> {
             let delivery_id = item.delivery_id.clone();
             self.pending_finalized_rpcs
                 .insert(rpc_key.clone(), delivery_id.clone());
-            let frame = JsonRpcFrame::request(
-                rpc_id,
-                METHOD_TURN_FINALIZED,
-                serde_json::to_value(&item)?,
-            );
+            let frame =
+                JsonRpcFrame::request(rpc_id, METHOD_TURN_FINALIZED, serde_json::to_value(&item)?);
             self.send_json_frame(&frame)?;
 
             while self.pending_finalized_rpcs.contains_key(&rpc_key) {
@@ -508,6 +519,8 @@ impl<'a> ActiveWsSession<'a> {
             return self.handle_response_or_control(frame);
         }
         match frame.method.as_deref().unwrap_or("") {
+            PREPARE_FOLLOWUP => self.handle_control(frame),
+            method if atlink_core::wire::ext::scoped_method(method) => self.handle_control(frame),
             "session/new" => self.handle_session_create(frame),
             "session/load" | "session/resume" => self.handle_session_load_or_resume(frame),
             "session/prompt" => self.handle_session_prompt(frame),
@@ -596,7 +609,10 @@ impl<'a> ActiveWsSession<'a> {
         let res = self.call_worker_typed(|reply_tx| WorkerCommand::ListProjects { reply_tx });
         match res {
             Ok(Some(projects)) => {
-                let payload = self.config.scrubber.scrub_json(&json!({ "projects": projects }));
+                let payload = self
+                    .config
+                    .scrubber
+                    .scrub_json(&json!({ "projects": projects }));
                 self.send_json_frame(&JsonRpcFrame::success(id, payload))
             }
             Ok(None) => {
@@ -670,13 +686,22 @@ impl<'a> ActiveWsSession<'a> {
             .to_string();
 
         let active_running = self.worker.active_turn.load(Ordering::Acquire);
-        let ack_decision = self.ledger.record_delivery_and_reserve_slot(
+        let followup = params["_meta"].get(CAP_BRIEFINGS_FOLLOWUP).is_some();
+        if followup && !self.control.followup {
+            return self.send_json_frame(&JsonRpcFrame::error(
+                Some(id),
+                403,
+                "followup_not_authorized",
+            ));
+        }
+        let ack_decision = self.ledger.reserve_scoped(
             &delivery_id,
             &session_id,
             &turn_token,
             self.config.queue_capacity,
             active_running,
             now_epoch_ms(),
+            followup,
         )?;
 
         let ack_params = match &ack_decision {
@@ -850,12 +875,11 @@ impl<'a> ActiveWsSession<'a> {
             return Ok(());
         };
         while let Ok(cmd) = rx.try_recv() {
-            if let Ok(resolved) = self.perm_sf.resolve_local(
-                &cmd.perm_request_id,
-                cmd.source,
-                cmd.option_id.clone(),
-            ) && let Some((rpc_id, reply_tx)) =
-                self.pending_perm_replies.remove(&cmd.perm_request_id)
+            if let Ok(resolved) =
+                self.perm_sf
+                    .resolve_local(&cmd.perm_request_id, cmd.source, cmd.option_id.clone())
+                && let Some((rpc_id, reply_tx)) =
+                    self.pending_perm_replies.remove(&cmd.perm_request_id)
             {
                 self.pending_perm_by_rpc.remove(&rpc_id.as_key_string());
                 let _ = reply_tx.send(Ok(resolved.option_id.clone()));
@@ -880,14 +904,19 @@ impl<'a> ActiveWsSession<'a> {
     }
 
     fn handle_response_or_control(&mut self, frame: JsonRpcFrame) -> Result<(), ClientError> {
+        if frame.method.is_none() && self.activity_reply(&frame)? {
+            return Ok(());
+        }
         let Some(id) = frame.id else { return Ok(()) };
         let key = id.as_key_string();
 
-        if let Some(delivery_id) = self.pending_finalized_rpcs.remove(&key) {
-            if let Some(res) = frame.result {
-                let msg_seq = res.get("msgSeq").and_then(Value::as_u64).unwrap_or(0);
-                self.ledger.confirm_finalized_acked(&delivery_id, msg_seq)?;
-            }
+        if let Some(delivery_id) = self.pending_finalized_rpcs.get(&key) {
+            let result = frame
+                .result
+                .filter(|_| frame.error.is_none())
+                .ok_or_else(|| ClientError::Backend("终态未获确认".into()))?;
+            self.ledger.confirm_receipt(delivery_id, &result)?;
+            self.pending_finalized_rpcs.remove(&key);
             return Ok(());
         }
 
@@ -920,7 +949,11 @@ impl<'a> ActiveWsSession<'a> {
         let Some(sig_b64) = parsed.meta.get(META_APPROVAL_SIG).and_then(Value::as_str) else {
             return;
         };
-        let Some(key_id) = parsed.meta.get(META_APPROVAL_KEY_ID).and_then(Value::as_str) else {
+        let Some(key_id) = parsed
+            .meta
+            .get(META_APPROVAL_KEY_ID)
+            .and_then(Value::as_str)
+        else {
             return;
         };
         let Some(sum_sha) = parsed.meta.get(META_SUMMARY_SHA256).and_then(Value::as_str) else {
@@ -987,7 +1020,8 @@ impl<'a> ActiveWsSession<'a> {
                 let reason = frame
                     .as_ref()
                     .map_or_else(String::new, |f| f.reason.to_string());
-                let disposition = code.map_or(ErrorDisposition::RetryWithBackoff, classify_ws_close);
+                let disposition =
+                    code.map_or(ErrorDisposition::RetryWithBackoff, classify_ws_close);
                 Err(ClientError::WebSocketClosed {
                     code,
                     reason,
@@ -1137,7 +1171,11 @@ fn classify_connect_err(err: tungstenite::Error) -> ClientError {
             .body()
             .as_ref()
             .and_then(|b| serde_json::from_slice::<Value>(b).ok())
-            .and_then(|v| v.get("error").and_then(Value::as_str).map(ToString::to_string));
+            .and_then(|v| {
+                v.get("error")
+                    .and_then(Value::as_str)
+                    .map(ToString::to_string)
+            });
         let disposition =
             classify_http_error(HttpEndpointKind::WsHandshake, status, error_code.as_deref());
         return ClientError::HttpStatus {
@@ -1172,7 +1210,9 @@ fn compute_backoff_ms(cfg: ClientConfig, attempt: u32) -> u64 {
     let capped = exp.min(cfg.backoff_max_ms);
     let jitter_span = (capped / 4).max(1);
     let jitter = now_epoch_ms() % jitter_span;
-    capped.saturating_sub(jitter_span / 2).saturating_add(jitter)
+    capped
+        .saturating_sub(jitter_span / 2)
+        .saturating_add(jitter)
 }
 
 /// 退避睡眠切片：每 100ms 轮询 `shutdown`，避免停机时阻塞长达数秒。

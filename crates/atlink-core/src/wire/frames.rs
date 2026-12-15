@@ -197,6 +197,10 @@ pub struct AgentCapabilities {
 /// 严格按双方 `capabilities` 与 `_meta["cn.at/*"]` 协商出的连接特性（永不按 Agent 名称分支）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct NegotiatedCapabilities {
+    pub activity_publish: bool,
+    pub briefings_followup: bool,
+    pub schedules_draft: bool,
+    pub away: bool,
     /// 双方均声明 `cn.at/delivery.finalized == true` 时，历史库仅由 `_cn.at/turn/finalized` 落库。
     pub delivery_finalized: bool,
     /// Agent 声明 `mcpCapabilities.http == true` 时才下发 HTTP `mcpServers`，否则降级为空数组。
@@ -224,6 +228,10 @@ pub fn negotiate_capabilities(
     };
 
     NegotiatedCapabilities {
+        activity_publish: both_meta_true(super::ext::CAP_ACTIVITY_PUBLISH),
+        briefings_followup: both_meta_true(super::ext::CAP_BRIEFINGS_FOLLOWUP),
+        schedules_draft: both_meta_true(super::ext::CAP_SCHEDULES_DRAFT),
+        away: both_meta_true(super::ext::CAP_AWAY),
         delivery_finalized: both_meta_true(CAP_DELIVERY_FINALIZED),
         http_mcp: agent.mcp_capabilities.http,
         frame_chunking: both_meta_true(CAP_FRAME_CHUNK),

@@ -127,6 +127,7 @@ pub enum WorkerOutbound {
 
 /// Worker 线程运行句柄。
 pub struct WorkerHandle {
+    pub(crate) control: Option<Arc<dyn crate::backend::ControlHandle>>,
     pub cmd_tx: SyncSender<WorkerCommand>,
     pub outbound_rx: Receiver<WorkerOutbound>,
     pub heartbeat: WorkerHeartbeat,
@@ -157,6 +158,7 @@ pub fn spawn_backend_worker(
     let heartbeat = WorkerHeartbeat::new();
     let active_turn = Arc::new(AtomicBool::new(false));
 
+    let control = backend.control_handle();
     let hb_clone = heartbeat.clone();
     let active_clone = Arc::clone(&active_turn);
     let join_handle = thread::spawn(move || {
@@ -172,6 +174,7 @@ pub fn spawn_backend_worker(
     });
 
     WorkerHandle {
+        control,
         cmd_tx,
         outbound_rx,
         heartbeat,

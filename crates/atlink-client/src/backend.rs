@@ -50,6 +50,10 @@ impl CancelHandle for NoopCancelHandle {
 
 /// 通用 Agent 后端 trait（严禁按 Agent 名称做协议分支，全部能力通过 `initialize` 协商）。
 pub trait AgentBackend: Send {
+    fn control_handle(&self) -> Option<Arc<dyn ControlHandle>> {
+        None
+    }
+
     /// 返回可供 WS 读线程并发触发 `session/cancel` 的取消句柄。
     fn cancel_handle(&self) -> Arc<dyn CancelHandle> {
         Arc::new(NoopCancelHandle)
@@ -62,11 +66,8 @@ pub trait AgentBackend: Send {
     fn create_session(&mut self, params: Value) -> Result<Value, ClientError>;
 
     /// 处理 ACP `session/load` 或 `session/resume`。
-    fn load_or_resume_session(
-        &mut self,
-        method: &str,
-        params: Value,
-    ) -> Result<Value, ClientError>;
+    fn load_or_resume_session(&mut self, method: &str, params: Value)
+    -> Result<Value, ClientError>;
 
     /// 可选：返回自定义脱敏虚拟项目目录；默认返回 `Ok(None)`，由 `atlink-client` 从 `VirtualPathMapper` 自动生成。
     fn list_projects(&mut self) -> Result<Option<Vec<VirtualProjectInfo>>, ClientError> {
@@ -85,4 +86,56 @@ pub trait AgentBackend: Send {
         emit_event: &mut dyn FnMut(TurnStreamEvent),
         request_permission: PermissionRequester<'_>,
     ) -> Result<String, ClientError>;
+}
+
+/// 非推理控制入口，部署者仅在具备对应权威状态时实现。
+pub trait ControlHandle: Send + Sync {
+    fn away(
+        &self,
+        _authority: &ScheduleAuthority,
+        _method: &str,
+        _request: Value,
+    ) -> Result<Value, (i64, &'static str)> {
+        Err((-32601, "unsupported_capability"))
+    }
+    fn schedule(
+        &self,
+        _authority: &ScheduleAuthority,
+        _method: &str,
+        _request: Value,
+    ) -> Result<Value, (i64, &'static str)> {
+        Err((-32601, "unsupported_capability"))
+    }
+    fn request(&self, method: &str, params: Value) -> Result<Value, (i64, &'static str)>;
+}
+
+/// Transport-issued authority. The handler must check liveness again inside
+/// its write lock, after any potentially blocking project selection.
+pub struct ScheduleAuthority {
+    pub hub_url: String,
+    pub connection: atlink_core::wire::ext::ScheduleConnection,
+    pub rpc_id: String,
+    pub active_grants: std::collections::BTreeMap<String, i64>,
+    pub(crate) expires_at_ms: u64,
+    pub(crate) closed: Arc<std::sync::atomic::AtomicBool>,
+}
+/// 原连接关闭后立即作废。此句柄不能构造新控制请求。
+#[derive(Clone)]
+pub struct ConnectionGuard(Arc<std::sync::atomic::AtomicBool>);
+
+impl ConnectionGuard {
+    pub fn connected(&self) -> bool {
+        !self.0.load(std::sync::atomic::Ordering::Acquire)
+    }
+}
+
+impl ScheduleAuthority {
+    pub fn connection_guard(&self) -> ConnectionGuard {
+        ConnectionGuard(self.closed.clone())
+    }
+
+    pub fn live(&self) -> bool {
+        !self.closed.load(std::sync::atomic::Ordering::Acquire)
+            && crate::transport::worker::now_epoch_ms() < self.expires_at_ms
+    }
 }

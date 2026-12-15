@@ -161,3 +161,7 @@ ATLink 是一种面向个人电脑与远端协作平台之间的通用 Agent 连
 5. **长正文与唯一终态落库**：100 KB 正文 `stopReason` 不抢先落库、仅 `_cn.at/turn/finalized` 落库；>256 KB 显式带 `truncated: true`。
 6. **外部 ACP Agent（Gemini CLI & Codex）真机互通 + Windows 路径脱敏 + 接力 `relay_quota_exceeded`**。
 7. **北向 `sync` 403 非成员拦截与小程序 WS 单帧边界探针**。
+
+## 可选扩展
+
+[动态发布、收件身份与回执](activity-v0.md)

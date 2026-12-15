@@ -1,0 +1,42 @@
+[
+  {
+    "input": {
+      "title": "昨日 \"进度\"",
+      "summary": "完成\\检查",
+      "sourceEventId": "ev1",
+      "scheduleId": "s1",
+      "publishMode": "status_only",
+      "publishAuthEpoch": 9007199254740993,
+      "projectId": "p1",
+      "projectAlias": "旅途",
+      "originalBytes": 0,
+      "originSessionId": "origin",
+      "occurredAtMs": 1797206400000,
+      "kind": "briefing",
+      "bodyTruncated": false
+    },
+    "canonical": "{\"bodyTruncated\":false,\"kind\":\"briefing\",\"occurredAtMs\":1797206400000,\"originSessionId\":\"origin\",\"originalBytes\":0,\"projectAlias\":\"旅途\",\"projectId\":\"p1\",\"publishAuthEpoch\":9007199254740993,\"publishMode\":\"status_only\",\"scheduleId\":\"s1\",\"sourceEventId\":\"ev1\",\"summary\":\"完成\\\\检查\",\"title\":\"昨日 \\\"进度\\\"\"}",
+    "sha256": "3cd448eca53b7fbe8528899cac35f3fc16625cb277fac5c7c919fb39d5b94dd2"
+  },
+  {
+    "input": {
+      "title": "昨日 \"进度\"",
+      "summary": "完成\\检查",
+      "sourceEventId": "ev1",
+      "scheduleId": "s1",
+      "publishMode": "with_body",
+      "publishAuthEpoch": 9007199254740993,
+      "projectId": "p1",
+      "projectAlias": "旅途",
+      "originalBytes": 24,
+      "originSessionId": "origin",
+      "occurredAtMs": 1797206400000,
+      "kind": "briefing",
+      "bodyTruncated": false,
+      "bodyMarkdown": "# 昨日\n\"路径\" \\ 🐳",
+      "statsWindowLabel": "昨日"
+    },
+    "canonical": "{\"bodyMarkdown\":\"# 昨日\\n\\\"路径\\\" \\\\ 🐳\",\"bodyTruncated\":false,\"kind\":\"briefing\",\"occurredAtMs\":1797206400000,\"originSessionId\":\"origin\",\"originalBytes\":24,\"projectAlias\":\"旅途\",\"projectId\":\"p1\",\"publishAuthEpoch\":9007199254740993,\"publishMode\":\"with_body\",\"scheduleId\":\"s1\",\"sourceEventId\":\"ev1\",\"statsWindowLabel\":\"昨日\",\"summary\":\"完成\\\\检查\",\"title\":\"昨日 \\\"进度\\\"\"}",
+    "sha256": "d523667bfca761b00fc3f4d7a35b8803a62c4dd9ae718efead67dd48188146b4"
+  }
+]
