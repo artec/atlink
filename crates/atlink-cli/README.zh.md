@@ -1,0 +1,148 @@
+# `atlink-cli`
+
+[English](README.md) | 中文
+
+ATLink v0 的通用 stdio ACP 桥接 CLI（二进制名：`atlink`）。
+
+## 概览
+
+`atlink-cli` 通过 `atlink-client` 将本机 stdio JSON-RPC 2.0 ACP Agent 接入 ATLink Hub。它不包含任何 Agent 名称特判：任何 stdio ACP 命令都可以通过 `--` 传入。该 crate 还提供 `StdioAcpBackend` 库类型，供测试与嵌入式宿主使用。
+
+构建：
+
+```bash
+cargo build -p atlink-cli
+./target/debug/atlink --help
+./target/debug/atlink --version
+```
+
+npm 包 `@artec/atlink` 是对该二进制的轻量启动器封装。
+
+## 命令
+
+### `atlink bind`
+
+```text
+atlink bind [--hub-url <url>] [--state-dir <dir>] [--machine-label <label>] [--allow-loopback]
+```
+
+执行 Hub 托管设备授权流：打印终端二维码与 `userCode`，校验绑定确认签名，展示 `short_sas` 与本机锁定的信任等级，仅在终端交互确认 `[y/N]` 后才落盘身份。
+
+- 绑定结果始终锁定为 `aal1_hub_hosted`。
+- `--allow-loopback` 仅用于本地测试，允许回环主机使用明文 `http://`/`ws://`。生产环境禁止使用。
+- 落盘前必须在终端显式输入 `[y/N]`。
+- 成功后打印 `agentId` 与 `ledgerId`。
+
+### `atlink trust-key`
+
+```text
+atlink trust-key --aal2 --pub-key <hex> --sig <b64> [--state-dir <dir>]
+```
+
+通过本机终端独立渠道锚定 `aal2_independent` 主人审批公钥。命令要求已有绑定并显式指定 `--aal2`，校验提供的确认签名，要求终端完成 SAS `[y/N]` 确认，并打印派生出的 `keyId`。
+
+### `atlink run`
+
+```text
+atlink run [--state-dir <dir>] [--project <id>=<dir>]... [--detail summary|detailed]
+           [--strict-zero-hub-tcb] [--conflict reject|takeover] [--allow-loopback]
+           -- <agent-cmd> [args...]
+```
+
+启动反向拨号客户端并桥接指定的 stdio ACP Agent 进程。
+
+| 选项 | 默认值 | 说明 |
+| --- | --- | --- |
+| `--state-dir <dir>` | `$ATLINK_STATE_DIR` 或 `~/.atlink` | 本机身份与账本目录。 |
+| `--project <id>=<dir>` | 无 | 注册虚拟项目映射，将 `/@at-project/<id>` 映射到 `<dir>`。可重复指定；未注册项目返回 JSON-RPC `-32602`。 |
+| `--detail <level>` | `summary` | 出站脱敏详细级别：`summary` 或 `detailed`。 |
+| `--strict-zero-hub-tcb` | 关闭 | 拒绝一切 `aal1_hub_hosted` 远端权限审批，仅接受 `aal2_independent`。 |
+| `--conflict <policy>` | `reject` | 租约冲突策略：`reject` 或 `takeover`。 |
+| `--allow-loopback` | 关闭 | 仅允许本地测试使用回环明文 HTTP/WS。 |
+| `-- <agent-cmd> [args...]` | 必填 | 要启动并桥接的外部 stdio ACP 命令；其 stderr 会被透传到终端。 |
+
+子进程使用按行分隔的 JSON-RPC 2.0。桥接器处理 `initialize`、`session/new`、`session/load`/`session/resume`、`session/prompt`、权限请求以及流式 `session/update` 事件。默认 `summary` 脱敏会移除工具载荷中的 `rawInput`、`rawOutput`、`locations`、`diff`、`terminalOutput` 等字段，并擦除出站字符串中已注册项目根路径与 `$HOME`。
+
+### `atlink status`
+
+```text
+atlink status [--state-dir <dir>]
+```
+
+打印本地绑定与账本摘要字段：
+
+```text
+hubUrl
+agentId
+ledgerId
+tokenPresent
+lastCommittedLeaseEpoch
+pendingFinalizedCount
+anchoredKeysCount
+```
+
+### `--version`、`--help`
+
+打印 CLI 版本或用法说明并成功退出。
+
+## 环境变量
+
+| 变量 | 使用方 | 说明 |
+| --- | --- | --- |
+| `ATLINK_HUB_URL` | `bind` | 未指定 `--hub-url` 时的默认 Hub 基础 URL。内置默认值：`https://link.at.cn`。 |
+| `ATLINK_STATE_DIR` | 所有命令 | 未指定 `--state-dir` 时的默认状态目录。 |
+| `HOME` / `USERPROFILE` | 所有命令 | 默认状态目录（`<home>/.atlink`）的基础路径，以及 `run` 中 `$HOME` 路径脱敏的基准。 |
+| `HOSTNAME` | `bind` | 默认 `--machine-label`；缺失时回退为 `local-machine`。 |
+| `ATLINK_BIN_PATH` | `@artec/atlink` npm 启动器 | 覆盖 Node.js 启动器使用的二进制路径，不由此 Rust 二进制读取。 |
+
+状态文件位于状态目录下的 `identity.json` 与 `ledger.sqlite`（含 `-wal`/`-shm` 文件），在 Unix 平台受 `0700`/`0600` 权限保护。
+
+## 示例
+
+```bash
+# 构建
+cargo build -p atlink-cli
+
+# 经 Hub 托管设备授权流绑定（锁定 aal1_hub_hosted）
+./target/debug/atlink bind --hub-url https://link.example.com --state-dir ~/.atlink
+
+# 查看绑定与账本状态
+./target/debug/atlink status --state-dir ~/.atlink
+
+# 桥接任意 stdio ACP Agent，将宿主机目录暴露为 /@at-project/demo
+./target/debug/atlink run --state-dir ~/.atlink \
+  --project demo=/path/to/project \
+  -- <agent-cmd> [args...]
+
+# 绑定后在本机终端锚定独立主人钥匙
+./target/debug/atlink trust-key --aal2 \
+  --pub-key <64-hex> --sig <base64> --state-dir ~/.atlink
+```
+
+## 安全说明
+
+- 网页/小程序设备绑定绝不会产生 `aal2_independent`；该等级只能在本地使用 `trust-key --aal2` 锚定。
+- 令牌与票据只通过 `Authorization: Bearer` 请求头传输，并用 `RedactedSecret` 包装，避免通过日志/Debug 输出泄漏。
+- 权限请求会剔除 `allow_always` 选项，并执行本机六检与单飞裁决。
+- `--allow-loopback` 严格限于本地测试；生产 `hub_url` 必须为 `https://`。
+- 持久化状态依赖本机身份密钥与账本，详见 [`atlink-client` README](../atlink-client/README.md)。
+
+## 测试
+
+```bash
+cargo test -p atlink-cli
+```
+
+离线测试会拉起模拟 stdio ACP 子进程，覆盖 initialize、session、update、权限往返，以及子进程思考期间的心跳输出。
+
+## 相关文档
+
+- [ATLink v0 协议规范](../../spec/atlink-v0.md)
+- [客户端 crate README](../atlink-client/README.md)
+- [核心 crate README](../atlink-core/README.md)
+- [测试 Hub README](../atlink-test-hub/README.md)
+- [仓库 README](../../README.md)
+
+## 许可证
+
+MIT License — 详见[仓库许可证](../../LICENSE)。
