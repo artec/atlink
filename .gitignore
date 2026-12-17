@@ -30,7 +30,11 @@ npm/**/bin/*
 *.sqlite
 *.sqlite-shm
 *.sqlite-wal
+*.sqlite-journal
 *.db
+*.db-journal
+.atlink/
+identity.json
 .env
 .env.*
 !.env.example
@@ -38,6 +42,9 @@ npm/**/bin/*
 *.key
 .local-secrets/
 tmp/
+.tmp/
+*.tmp
+*.log
 
 # === CodeGraph 与 AI 工具索引 ===
 .codegraph/
