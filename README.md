@@ -4,6 +4,8 @@ English | [中文](README.zh.md)
 
 Open reverse-dial ACP protocol, Sans-I/O Rust protocol core, blocking native client, and generic bridge CLI for connecting local AI agents.
 
+To connect a local agent, start with [Connect a local agent to my.at.cn](docs/connect-my.md).
+
 ## Overview
 
 ATLink is an MIT-licensed protocol and toolchain for connecting local AI agents to remote collaboration platforms without opening inbound ports. Agents establish an outbound WebSocket connection while preserving ACP v1 (JSON-RPC 2.0) semantics. Optional HTTP MCP and versioned `_meta["cn.at/*"]` extensions are negotiated by capability; unsupported capabilities degrade gracefully.

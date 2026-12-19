@@ -1,0 +1,142 @@
+//! 给普通用户的一键连接：找出本机已安装的助手，绑定后直接启动。
+
+use std::env;
+use std::path::{Path, PathBuf};
+
+/// 一个可被自动发现的本机助手。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoundAgent {
+    pub label: &'static str,
+    pub command: String,
+    pub args: Vec<String>,
+}
+
+struct Candidate {
+    label: &'static str,
+    command: &'static str,
+    args: &'static [&'static str],
+}
+
+const CANDIDATES: &[Candidate] = &[
+    Candidate {
+        label: "Codex",
+        command: "codex-acp",
+        args: &[],
+    },
+    Candidate {
+        label: "Claude Code",
+        command: "claude-agent-acp",
+        args: &[],
+    },
+    Candidate {
+        label: "agy",
+        command: "agy",
+        args: &["acp"],
+    },
+    Candidate {
+        label: "OpenCode",
+        command: "opencode",
+        args: &["acp"],
+    },
+    Candidate {
+        label: "Gemini",
+        command: "gemini",
+        args: &["--acp"],
+    },
+    Candidate {
+        label: "Kimi",
+        command: "kimi",
+        args: &["acp"],
+    },
+    Candidate {
+        label: "DeepSeek",
+        command: "dsh",
+        args: &["acp"],
+    },
+    Candidate {
+        label: "Grok",
+        command: "grok",
+        args: &["--no-auto-update", "agent", "stdio"],
+    },
+    Candidate {
+        label: "Copilot",
+        command: "copilot",
+        args: &["--acp", "--stdio"],
+    },
+    Candidate {
+        label: "Qoder",
+        command: "qodercli",
+        args: &["--acp"],
+    },
+    Candidate {
+        label: "Pi",
+        command: "pi-acp",
+        args: &[],
+    },
+];
+
+/// 在给定目录列表里查找已安装的助手。目录通常来自 `PATH`。
+pub fn detect_agents(path_dirs: &[PathBuf]) -> Vec<FoundAgent> {
+    CANDIDATES
+        .iter()
+        .filter(|item| {
+            command_exists(item.command, path_dirs)
+                || (item.label == "Pi" && command_exists("pi", path_dirs))
+        })
+        .map(|item| FoundAgent {
+            label: item.label,
+            command: item.command.to_string(),
+            args: item.args.iter().map(|arg| (*arg).to_string()).collect(),
+        })
+        .collect()
+}
+
+/// 读取当前进程的 `PATH` 并查找助手。
+pub fn detect_agents_on_path() -> Vec<FoundAgent> {
+    let path = env::var_os("PATH").unwrap_or_default();
+    let dirs = env::split_paths(&path).collect::<Vec<_>>();
+    detect_agents(&dirs)
+}
+
+/// 当前 `PATH` 里是否有这个命令。
+pub fn command_on_path(name: &str) -> bool {
+    let path = env::var_os("PATH").unwrap_or_default();
+    let dirs = env::split_paths(&path).collect::<Vec<_>>();
+    command_exists(name, &dirs)
+}
+
+fn command_exists(name: &str, path_dirs: &[PathBuf]) -> bool {
+    path_dirs.iter().any(|dir| candidate_paths(dir, name).any(|path| path.is_file()))
+}
+
+fn candidate_paths(dir: &Path, name: &str) -> impl Iterator<Item = PathBuf> {
+    let base = dir.join(name);
+    let mut paths = vec![base.clone()];
+    if cfg!(windows) {
+        paths.push(dir.join(format!("{name}.exe")));
+        paths.push(dir.join(format!("{name}.cmd")));
+    }
+    paths.into_iter()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn detects_only_installed_launchers() {
+        let dir = env::temp_dir().join(format!("atlink-detect-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("codex-acp"), b"").unwrap();
+        fs::write(dir.join("agy"), b"").unwrap();
+
+        let found = detect_agents(&[dir.clone()]);
+        let labels: Vec<_> = found.iter().map(|item| item.label).collect();
+        assert_eq!(labels, vec!["Codex", "agy"]);
+        assert_eq!(found[1].args, vec!["acp".to_string()]);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

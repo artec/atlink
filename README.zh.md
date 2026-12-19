@@ -4,6 +4,8 @@
 
 面向本机 AI Agent 的开放反向拨号 ACP 协议、Sans-I/O Rust 协议核心、阻塞本机客户端与通用桥接 CLI。
 
+普通用户请先看：[把电脑上的助手接到 my.at.cn](docs/connect-my.md)。
+
 ## 项目概览
 
 ATLink 是一个 MIT 许可的协议与工具链，用于在不开放入站端口的情况下将本机 AI Agent 接入远端协作平台。Agent 主动发起出站 WebSocket 连接，同时保持 ACP v1（JSON-RPC 2.0）语义不变；可选的 HTTP MCP 与带版本的 `_meta["cn.at/*"]` 扩展按能力协商，未声明能力自动降级。
@@ -29,7 +31,7 @@ ATLink 是一个 MIT 许可的协议与工具链，用于在不开放入站端�
 
 ## 文档
 
-- [把本机 Agent 接到 my.at.cn](docs/connect-my.md)
+- [把电脑上的助手接到 my.at.cn](docs/connect-my.md)
 - [ATLink v0 协议规范](spec/atlink-v0.md)
 - [可选动态与控制扩展](spec/activity-v0.md)
 - [`short_sas` 跨语言测试向量](spec/vectors/short_sas_v0.json)

@@ -212,6 +212,11 @@ impl ReverseDialRunner {
         let host_kp = identity.host_keypair()?;
         let fence = build_domain_fence(&identity.hub_url, self.config.allow_loopback)?;
         let mut ledger = LocalLedger::open(&self.config.state_dir, &identity.ledger_id)?;
+        if ledger.ledger_id()? != identity.ledger_id {
+            return Err(ClientError::BindFailed(
+                "本机记录和当前连接对不上，请重新接入这台电脑。".into(),
+            ));
+        }
         let http = build_blocking_http_agent();
 
         let cancel_handle = backend.cancel_handle();

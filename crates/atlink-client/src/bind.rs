@@ -72,13 +72,9 @@ pub struct TerminalBindInteraction;
 impl BindInteraction for TerminalBindInteraction {
     fn show_device_code(&mut self, info: &BindDisplayInfo) {
         let mut err = io::stderr().lock();
-        let _ = writeln!(err, "\n=== ATLink 设备绑定 ===");
-        let _ = writeln!(
-            err,
-            "请使用手机扫码或手动打开确认页：{}",
-            info.verification_uri
-        );
-        let _ = writeln!(err, "终端核对码（userCode）：{}", info.user_code);
+        let _ = writeln!(err, "\n请用已登录的浏览器打开这个页面：");
+        let _ = writeln!(err, "{}", info.verification_uri);
+        let _ = writeln!(err, "连接码：{}", info.user_code);
         let _ = writeln!(
             err,
             "二维码便利链接（仅含不透明 qrHandle）：{}",
@@ -90,21 +86,11 @@ impl BindInteraction for TerminalBindInteraction {
 
     fn confirm_sas(&mut self, prompt: &BindConfirmPrompt) -> Result<bool, ClientError> {
         let mut err = io::stderr().lock();
-        let _ = writeln!(err, "\n=== 请核对手机端与本终端显示的 SAS 校验码 ===");
-        let _ = writeln!(err, "short_sas       : {}", prompt.short_sas);
-        let _ = writeln!(
-            err,
-            "本机锁定信任等级: {}",
-            prompt.locked_assurance_level.as_str()
-        );
-        let _ = writeln!(err, "主人审批钥匙 ID : {}", prompt.owner_key_id);
+        let _ = writeln!(err, "\n请看网页上的安全核对码，是不是也是：{}", prompt.short_sas);
         if prompt.wire_claimed_level_mismatch {
-            let _ = writeln!(
-                err,
-                "[安全警告] Hub 报文自称信任等级与本机绑定渠道不符，已被本机忽略并强制锁定！"
-            );
+            let _ = writeln!(err, "网页返回的安全等级和这台电脑不一致，已拒绝。");
         }
-        let _ = write!(err, "请确认手机端 SAS 完全一致后再落盘 [y/N]: ");
+        let _ = write!(err, "两边一致请输入 y，否则输入 n：");
         let _ = err.flush();
 
         let mut line = String::new();

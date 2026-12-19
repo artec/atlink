@@ -1,6 +1,6 @@
 {
   "name": "@artec/atlink-linux-x64",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Prebuilt ATLink CLI binary for Linux x64",
   "license": "MIT",
   "os": ["linux"],

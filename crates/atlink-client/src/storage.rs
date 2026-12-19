@@ -218,7 +218,7 @@ impl LocalLedger {
         enforce_sqlite_files_0600(&db_path)?;
 
         let mut ledger = Self { conn, db_path };
-        ledger.init_meta_if_absent(ledger_id)?;
+        ledger.bind_ledger_id(ledger_id)?;
         Ok(ledger)
     }
 
@@ -483,6 +483,44 @@ impl LocalLedger {
         Ok(())
     }
 
+    fn bind_ledger_id(&mut self, ledger_id: &str) -> Result<(), ClientError> {
+        let existing = self.get_meta("ledger_id")?;
+        if existing.as_deref().is_some_and(|old| old != ledger_id) {
+            self.reset_for_new_ledger(ledger_id)?;
+        }
+        self.init_meta_if_absent(ledger_id)
+    }
+
+    /// 重新绑定会换新账本。旧投递和旧代际不能带到新连接上。
+    fn reset_for_new_ledger(&mut self, ledger_id: &str) -> Result<(), ClientError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute_batch(
+            "DELETE FROM pending_finalized;
+             DELETE FROM followup_deliveries;
+             DELETE FROM deliveries;
+             DELETE FROM activity_queue;
+             DELETE FROM activity_sources;
+             DELETE FROM activity_fences;
+             DELETE FROM activity_targets;",
+        )?;
+        tx.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES ('ledger_id', ?1)",
+            params![ledger_id],
+        )?;
+        tx.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES ('last_committed_lease_epoch', '0')",
+            [],
+        )?;
+        tx.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES ('last_acked_seq', '0')",
+            [],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     fn init_meta_if_absent(&mut self, ledger_id: &str) -> Result<(), ClientError> {
         let tx = self
             .conn
@@ -635,7 +673,7 @@ mod tests {
             .unwrap();
         drop(ledger);
 
-        let mut reopened = LocalLedger::open(&dir, "ignored-existing").unwrap();
+        let mut reopened = LocalLedger::open(&dir, "ledger-abc").unwrap();
         assert_eq!(reopened.ledger_id().unwrap(), "ledger-abc");
         assert_eq!(reopened.last_committed_lease_epoch().unwrap(), 7);
         assert_eq!(reopened.list_pending_finalized().unwrap(), vec![fin]);
@@ -674,6 +712,27 @@ mod tests {
                 .unwrap(),
             LocalAckDecision::Accepted
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sqlite_ledger_resets_when_a_new_bind_brings_a_new_ledger_id() {
+        let dir = make_temp_state_dir("ledger-rebind");
+        let mut ledger = LocalLedger::open(&dir, "ledger-old").unwrap();
+        ledger.commit_lease_epoch(7).unwrap();
+        assert_eq!(
+            ledger
+                .record_delivery_and_reserve_slot("d-old", "s-1", "t-1", 2, false, 100)
+                .unwrap(),
+            LocalAckDecision::Accepted
+        );
+        drop(ledger);
+
+        let reopened = LocalLedger::open(&dir, "ledger-new").unwrap();
+        assert_eq!(reopened.ledger_id().unwrap(), "ledger-new");
+        assert_eq!(reopened.last_committed_lease_epoch().unwrap(), 0);
+        assert!(reopened.known_in_flight_deliveries().unwrap().is_empty());
+        assert!(reopened.list_pending_finalized().unwrap().is_empty());
         let _ = fs::remove_dir_all(&dir);
     }
 }
