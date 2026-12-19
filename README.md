@@ -29,6 +29,7 @@ Core boundaries:
 
 ## Documentation
 
+- [Connect a local agent to my.at.cn](docs/connect-my.md)
 - [ATLink v0 protocol specification](spec/atlink-v0.md)
 - [Optional activity and control extensions](spec/activity-v0.md)
 - [short_sas cross-language vectors](spec/vectors/short_sas_v0.json)

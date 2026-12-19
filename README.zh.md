@@ -29,6 +29,7 @@ ATLink 是一个 MIT 许可的协议与工具链，用于在不开放入站端�
 
 ## 文档
 
+- [把本机 Agent 接到 my.at.cn](docs/connect-my.md)
 - [ATLink v0 协议规范](spec/atlink-v0.md)
 - [可选动态与控制扩展](spec/activity-v0.md)
 - [`short_sas` 跨语言测试向量](spec/vectors/short_sas_v0.json)
