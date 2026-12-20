@@ -86,7 +86,11 @@ impl BindInteraction for TerminalBindInteraction {
 
     fn confirm_sas(&mut self, prompt: &BindConfirmPrompt) -> Result<bool, ClientError> {
         let mut err = io::stderr().lock();
-        let _ = writeln!(err, "\n请看网页上的安全核对码，是不是也是：{}", prompt.short_sas);
+        let _ = writeln!(
+            err,
+            "\n请看网页上的安全核对码，是不是也是：{}",
+            prompt.short_sas
+        );
         if prompt.wire_claimed_level_mismatch {
             let _ = writeln!(err, "网页返回的安全等级和这台电脑不一致，已拒绝。");
         }

@@ -68,8 +68,10 @@ impl BindInteraction for PanelBindInteraction {
 
     fn confirm_sas(&mut self, prompt: &BindConfirmPrompt) -> Result<bool, ClientError> {
         if prompt.wire_claimed_level_mismatch {
-            self.panel
-                .set_phase("error", "确认页返回的安全等级不对，这台电脑没有保存这次连接。");
+            self.panel.set_phase(
+                "error",
+                "确认页返回的安全等级不对，这台电脑没有保存这次连接。",
+            );
             return Ok(false);
         }
         let mut state = self.panel.state.lock().expect("panel state");
@@ -111,23 +113,43 @@ fn handle(mut stream: TcpStream, panel: Arc<Panel>) -> std::io::Result<()> {
         return write_response(&mut stream, "application/json; charset=utf-8", &body);
     }
     if method == "POST" && path == "/folder" {
-        return write_response(&mut stream, "application/json; charset=utf-8", &pick_folder(&panel));
+        return write_response(
+            &mut stream,
+            "application/json; charset=utf-8",
+            &pick_folder(&panel),
+        );
     }
     if method == "POST" && path.starts_with("/agent/") {
         choose_agent(&panel, path.trim_start_matches("/agent/"));
-        return write_response(&mut stream, "application/json; charset=utf-8", "{\"ok\":true}");
+        return write_response(
+            &mut stream,
+            "application/json; charset=utf-8",
+            "{\"ok\":true}",
+        );
     }
     if method == "POST" && path == "/start" {
         start_connect(Arc::clone(&panel));
-        return write_response(&mut stream, "application/json; charset=utf-8", "{\"ok\":true}");
+        return write_response(
+            &mut stream,
+            "application/json; charset=utf-8",
+            "{\"ok\":true}",
+        );
     }
     if method == "POST" && path == "/yes" {
         answer(&panel, true);
-        return write_response(&mut stream, "application/json; charset=utf-8", "{\"ok\":true}");
+        return write_response(
+            &mut stream,
+            "application/json; charset=utf-8",
+            "{\"ok\":true}",
+        );
     }
     if method == "POST" && path == "/no" {
         answer(&panel, false);
-        return write_response(&mut stream, "application/json; charset=utf-8", "{\"ok\":true}");
+        return write_response(
+            &mut stream,
+            "application/json; charset=utf-8",
+            "{\"ok\":true}",
+        );
     }
     write_response(&mut stream, "text/plain; charset=utf-8", "not found")
 }
@@ -162,7 +184,10 @@ fn status_json(panel: &Panel) -> String {
 
 fn pick_folder(panel: &Panel) -> String {
     let output = Command::new("osascript")
-        .args(["-e", "POSIX path of (choose folder with prompt \"选择助手要工作的文件夹\")"])
+        .args([
+            "-e",
+            "POSIX path of (choose folder with prompt \"选择助手要工作的文件夹\")",
+        ])
         .output();
     match output {
         Ok(out) if out.status.success() => {
@@ -175,8 +200,12 @@ fn pick_folder(panel: &Panel) -> String {
 }
 
 fn choose_agent(panel: &Panel, index: &str) {
-    let Ok(index) = index.parse::<usize>() else { return };
-    let Some(agent) = detect_agents_on_path().into_iter().nth(index) else { return };
+    let Ok(index) = index.parse::<usize>() else {
+        return;
+    };
+    let Some(agent) = detect_agents_on_path().into_iter().nth(index) else {
+        return;
+    };
     let mut state = panel.state.lock().expect("panel state");
     state.agent_label = agent.label.to_string();
     state.message = format!("已选择 {}。点连接即可。", agent.label);

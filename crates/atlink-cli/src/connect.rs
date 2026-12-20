@@ -106,7 +106,9 @@ pub fn command_on_path(name: &str) -> bool {
 }
 
 fn command_exists(name: &str, path_dirs: &[PathBuf]) -> bool {
-    path_dirs.iter().any(|dir| candidate_paths(dir, name).any(|path| path.is_file()))
+    path_dirs
+        .iter()
+        .any(|dir| candidate_paths(dir, name).any(|path| path.is_file()))
 }
 
 fn candidate_paths(dir: &Path, name: &str) -> impl Iterator<Item = PathBuf> {
