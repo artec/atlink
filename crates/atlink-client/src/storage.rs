@@ -13,7 +13,7 @@ use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use ring::rand::{SecureRandom, SystemRandom};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -112,7 +112,7 @@ fn write_and_fsync_temp_0600(tmp_path: &Path, bytes: &[u8]) -> Result<(), Client
 fn sync_parent_dir(parent: &Path) -> Result<(), ClientError> {
     #[cfg(unix)]
     {
-        let dir = File::open(parent)?;
+        let dir = fs::File::open(parent)?;
         dir.sync_all()?;
     }
     #[cfg(not(unix))]

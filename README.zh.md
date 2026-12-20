@@ -135,6 +135,19 @@ atlink run --state-dir ~/.atlink --project demo=/path/to/project -- <agent-cmd> 
 
 `cargo test --workspace` 会运行离线测试套件（包含 P0 故障注入门禁）。真机外部 ACP 探针标记为 `#[ignore]`，需要本机已安装对应 Agent；命令见 [P0 冻结实测报告](spec/p0-freeze-report.md) 与 [`crates/atlink-test-hub/README.md`](crates/atlink-test-hub/README.md)。
 
+## 发布 npm CLI
+
+在 macOS 仓库根目录运行。需要 Bun、Node.js、npm、Rust、Xcode 命令行工具、Docker Desktop、cargo-xwin、LLVM 和 LLD。Apple Silicon 机器还需执行一次 `rustup target add x86_64-apple-darwin x86_64-pc-windows-msvc`。Intel Mac 将前一个目标换为 `aarch64-apple-darwin`。发布前用有 @artec 发布权限的账号登录 npmjs，按 npm 提示完成双重验证。
+
+- `bun run release patch` 将补丁号加一，构建并公开发布五个包。也可把 `patch` 换成 `minor`、`major` 或明确的稳定版本号。
+- `bun run bump patch` 只改版本，同步根 Cargo.toml、Cargo.lock、五个 package.json 和主包四项可选依赖。随后用 `bun run release` 发布当前版本，避免再次升版。
+- `bun run pack:npm` 只构建并校验当前版本，产物在 `dist/npm/<版本>/`。Linux 默认使用 Docker 的 amd64 Rust 镜像，可用 `ATLINK_LINUX_IMAGE` 指定相同工具链的本地 amd64 镜像。
+- `bun run release --status` 只读核对当前版本的五个本地包与 npm 公开版本。上传命令报错时会自动核验，只有同版本 SHA-512 一致才继续。若版本仍在暂存审批中，先在 npmjs 核对并处理审批，再续发。
+- 若编译失败，修复后用 `bun run release` 重试。若上传中断，保留产物并用 `bun run release --resume` 续发。续发不重新构建。npm 受理后会在产物旁写入 `.accepted` 文件，续发时只核验该包，不重复上传。平台包依次提交后再逐一核验，每个已受理的包最多等待 60 次，每次间隔 10 秒。全部公开且校验一致后才发布主包。
+- `bun run test:release` 运行发布脚本测试。
+
+发布顺序为 macOS ARM64、macOS x64、Linux x64、Windows x64，逐个核验 npmjs 上的包后再发布 `@artec/atlink`。脚本使用当前工作区源码，不提交、不推送，也不发布独立的 atlink-web 包。
+
 ## 许可证
 
 MIT License — 详见 [`LICENSE`](LICENSE)。

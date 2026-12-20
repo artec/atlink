@@ -45,7 +45,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tungstenite::client::IntoClientRequest;
 use tungstenite::http::header::{AUTHORIZATION, HeaderValue};
 use tungstenite::protocol::WebSocketConfig;
@@ -163,7 +163,10 @@ pub fn connect_websocket(
         .and_then(|s| s.parse::<u64>().ok())
         .unwrap_or(candidate_lease_epoch);
 
-    set_ws_read_timeout(&mut ws, Duration::from_millis(50))?;
+    set_ws_timeouts(
+        &mut ws,
+        Duration::from_millis(clamped_config.pong_timeout_ms),
+    )?;
     Ok((ws, committed_epoch))
 }
 
@@ -255,6 +258,7 @@ impl ReverseDialRunner {
         cancel_handle: Arc<dyn CancelHandle>,
     ) -> Result<(), ClientError> {
         let mut attempts: u32 = 0;
+        let mut failures: u32 = 0;
         let mut active_sessions: HashSet<String> = HashSet::new();
         let mut last_cfg = ClientConfig::default();
 
@@ -276,6 +280,7 @@ impl ReverseDialRunner {
                 &cancel_handle,
                 &mut active_sessions,
                 &mut last_cfg,
+                &mut failures,
             );
             match step {
                 Ok(()) => return Ok(()),
@@ -295,7 +300,8 @@ impl ReverseDialRunner {
                         {
                             return Err(err);
                         }
-                        let delay = compute_backoff_ms(last_cfg, attempts);
+                        failures = failures.saturating_add(1);
+                        let delay = compute_backoff_ms(last_cfg, failures);
                         sleep_shutdown_interruptible(delay, &self.shutdown);
                     }
                 },
@@ -316,6 +322,7 @@ impl ReverseDialRunner {
         cancel_handle: &Arc<dyn CancelHandle>,
         active_sessions: &mut HashSet<String>,
         last_cfg: &mut ClientConfig,
+        failures: &mut u32,
     ) -> Result<(), ClientError> {
         let (disc, clamped) = discover_endpoint(
             http,
@@ -350,12 +357,14 @@ impl ReverseDialRunner {
             self.online.as_deref(),
             self.local_perm_rx.as_ref(),
         );
-        session.run_strict_lifecycle()
+        session.run_strict_lifecycle(failures)
     }
 }
 
 struct ActiveWsSession<'a> {
     ws: ClientWs,
+    last_received: Instant,
+    last_probe: Instant,
     clamped: ClientConfig,
     identity: &'a BoundIdentity,
     host_kp: &'a Ed25519KeyPair,
@@ -396,6 +405,8 @@ impl<'a> ActiveWsSession<'a> {
     ) -> Self {
         Self {
             ws,
+            last_received: Instant::now(),
+            last_probe: Instant::now(),
             clamped,
             identity,
             host_kp,
@@ -429,11 +440,13 @@ impl<'a> ActiveWsSession<'a> {
     /// 3. 补交本地未确认 `_cn.at/turn/finalized` 并等待确认；
     /// 4. 汇报活跃会话（禁向 Hub 重灌历史）；
     /// 5. 发送 `_cn.at/lifecycle/ready` 后开放新投递。
-    fn run_strict_lifecycle(&mut self) -> Result<(), ClientError> {
+    fn run_strict_lifecycle(&mut self, failures: &mut u32) -> Result<(), ClientError> {
         let _online_guard = OnlineGuard(self.online);
         self.await_and_handle_initialize()?;
         self.resubmit_pending_finalized_before_ready()?;
         self.send_lifecycle_ready()?;
+        // 只对连续失败退避，历史上成功的连接不能让下一次断线多等一分钟。
+        *failures = 0;
         if let Some(flag) = self.online {
             flag.store(true, Ordering::Release);
         }
@@ -997,13 +1010,37 @@ impl<'a> ActiveWsSession<'a> {
         }
     }
 
+    // 兼容不主动发 Ping 的旧 Hub。正常收到任意帧即证明入站链路可用。
+    fn probe_silent_peer(&mut self) -> Result<(), ClientError> {
+        let quiet = self.last_received.elapsed();
+        if quiet >= Duration::from_millis(self.clamped.pong_timeout_ms) {
+            return Err(ClientError::WebSocketClosed {
+                code: None,
+                reason: "peer_silent".into(),
+                disposition: ErrorDisposition::RetryWithBackoff,
+            });
+        }
+        let interval = Duration::from_millis(self.clamped.ping_interval_ms);
+        if quiet >= interval && self.last_probe.elapsed() >= interval {
+            self.ws
+                .send(Message::Ping(Default::default()))
+                .map_err(classify_ws_err)?;
+            self.last_probe = Instant::now();
+        }
+        Ok(())
+    }
+
     fn read_next_frame_poll(&mut self) -> Result<Option<JsonRpcFrame>, ClientError> {
         let stale_limit = self
             .config
             .worker_heartbeat_stale_ms_override
             .unwrap_or_else(|| (self.clamped.pong_timeout_ms / 2).max(2_000));
 
-        match self.ws.read() {
+        let received = self.ws.read();
+        if received.is_ok() {
+            self.last_received = Instant::now();
+        }
+        match received {
             Ok(Message::Text(text)) => self.decode_text_or_chunk(text.as_str()),
             Ok(Message::Ping(payload)) => {
                 // 回 Pong 前强制核对 Worker 心跳，卡死自断（规范 §4.2）
@@ -1037,6 +1074,7 @@ impl<'a> ActiveWsSession<'a> {
             Err(tungstenite::Error::Io(ref e))
                 if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
             {
+                self.probe_silent_peer()?;
                 Ok(None)
             }
             Err(err) => Err(classify_ws_err(err)),
@@ -1160,12 +1198,14 @@ fn extract_delivery_id(params: &Value, rpc_id: &JsonRpcId) -> String {
         .unwrap_or_else(|| rpc_id.as_key_string())
 }
 
-fn set_ws_read_timeout(ws: &mut ClientWs, timeout: Duration) -> Result<(), ClientError> {
-    match ws.get_mut() {
-        MaybeTlsStream::Plain(tcp) => tcp.set_read_timeout(Some(timeout))?,
-        MaybeTlsStream::Rustls(tls) => tls.get_mut().set_read_timeout(Some(timeout))?,
-        _ => {}
-    }
+fn set_ws_timeouts(ws: &mut ClientWs, timeout: Duration) -> Result<(), ClientError> {
+    let tcp = match ws.get_mut() {
+        MaybeTlsStream::Plain(tcp) => tcp,
+        MaybeTlsStream::Rustls(tls) => tls.get_mut(),
+        _ => return Ok(()),
+    };
+    tcp.set_read_timeout(Some(Duration::from_millis(50)))?;
+    tcp.set_write_timeout(Some(timeout))?;
     Ok(())
 }
 

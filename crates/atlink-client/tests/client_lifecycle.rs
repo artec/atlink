@@ -527,3 +527,124 @@ fn pong_refuses_zombie_worker_and_4001_clears_agent_token_fail_closed() {
     ws_srv.join().unwrap();
     let _ = fs::remove_dir_all(&dir);
 }
+
+fn silent_peer_fixture() -> (PathBuf, TcpListener, thread::JoinHandle<()>) {
+    let dir = temp_dir("silent-peer");
+    let http_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let http_addr = http_listener.local_addr().unwrap();
+    let ws_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let ws_addr = ws_listener.local_addr().unwrap();
+
+    let (pkcs8, _) = Ed25519KeyPair::generate().unwrap();
+    BoundIdentity {
+        hub_url: format!("http://{http_addr}"),
+        discovery_url: format!("http://{http_addr}/link/v0/endpoint"),
+        agent_id: "ag-z".into(),
+        agent_token: Some(atlink_core::RedactedSecret::new("tok-revoke-me")),
+        ledger_id: "ledger-z".into(),
+        instance_id: "inst-z".into(),
+        host_signing_pkcs8_base64: atlink_core::RedactedSecret::new(base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            pkcs8.expose_bytes(),
+        )),
+        keyring: Default::default(),
+    }
+    .save_to_dir(&dir)
+    .unwrap();
+
+    let http_srv = thread::spawn(move || {
+        for i in 1..=2 {
+            let (mut stream, _) = http_listener.accept().unwrap();
+            let _ = read_http_request(&mut stream);
+            let resp = EndpointDiscoveryResponse {
+                ws_url: format!("ws://{ws_addr}/link/v0/ws"),
+                connect_ticket: atlink_core::RedactedSecret::new(format!("t-{i}")),
+                candidate_lease_epoch: i,
+                client_config: ClientConfig {
+                    ping_interval_ms: 5000,
+                    pong_timeout_ms: 15000,
+                    backoff_min_ms: 500,
+                    backoff_max_ms: 500,
+                    ..ClientConfig::default()
+                },
+            };
+            write_http_json(&mut stream, "200 OK", &serde_json::to_value(resp).unwrap());
+        }
+    });
+
+    (dir, ws_listener, http_srv)
+}
+
+#[test]
+fn silent_socket_is_probed_then_reconnects_without_revoking_identity() {
+    let (dir, ws_listener, http_srv) = silent_peer_fixture();
+    let stop = Arc::new(AtomicBool::new(false));
+    let online = Arc::new(AtomicBool::new(false));
+    let shutdown = stop.clone();
+    let connected = online.clone();
+    let ws_srv = thread::spawn(move || {
+        let (stream, _) = ws_listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(8)))
+            .unwrap();
+        let mut ws = tungstenite::accept(stream).unwrap();
+        ws.send(Message::Text(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientCapabilities":{}}}).to_string().into())).unwrap();
+        assert!(ws.read().unwrap().is_text());
+        assert!(
+            ws.read()
+                .unwrap()
+                .to_text()
+                .unwrap()
+                .contains(METHOD_LIFECYCLE_READY)
+        );
+        assert!(matches!(ws.read().unwrap(), Message::Ping(_)));
+        assert!(connected.load(Ordering::Acquire));
+        // 不再读写第一个 socket，模拟网络黑洞，等待新连接。
+        ws_listener.set_nonblocking(true).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(17);
+        let next = loop {
+            match ws_listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::WouldBlock
+                        && std::time::Instant::now() < deadline =>
+                {
+                    thread::sleep(Duration::from_millis(20))
+                }
+                Err(e) => {
+                    shutdown.store(true, Ordering::Release);
+                    panic!("等待重连失败 {e}");
+                }
+            }
+        };
+        next.set_nonblocking(false).unwrap();
+        assert!(!connected.load(Ordering::Acquire));
+        let _second = tungstenite::accept(next).unwrap();
+        shutdown.store(true, Ordering::Release);
+        drop(ws);
+    });
+    let mut mapper = VirtualPathMapper::new(HostOs::Posix, None).unwrap();
+    mapper.register_project("demo", "/tmp").unwrap();
+    let mut cfg = ReverseDialConfig::new(
+        dir.clone(),
+        ClientSoftwareInfo {
+            name: "test".into(),
+            version: "0.1".into(),
+        },
+        OutboundScrubber::new(DetailLevel::Summary, mapper),
+    );
+    cfg.allow_loopback = true;
+
+    cfg.max_reconnect_attempts = Some(2);
+    let mut runner = ReverseDialRunner::new(cfg, stop).with_online_flag(online);
+    let _ = runner.run(Box::new(EchoBackend));
+    ws_srv.join().unwrap();
+    http_srv.join().unwrap();
+    assert!(
+        BoundIdentity::load_from_dir(&dir)
+            .unwrap()
+            .require_agent_token()
+            .is_ok()
+    );
+    let _ = fs::remove_dir_all(dir);
+}
