@@ -46,6 +46,8 @@ fn main() -> ExitCode {
         "trust-key" => cmd_trust_key(&args[1..]),
         "run" => cmd_run(&args[1..]),
         "codex-tasks" => atlink_cli::codex::tasks_cli(default_state_dir(), &args[1..]),
+        "claude-tasks" => atlink_cli::claude::tasks_cli(default_state_dir(), &args[1..]),
+        "grok-tasks" => atlink_cli::grok::tasks_cli(default_state_dir(), &args[1..]),
         "status" => cmd_status(&args[1..]),
         other => Err(format!(
             "未知子命令 `{other}`，请运行 `atlink --help` 查看用法"
@@ -72,6 +74,8 @@ fn print_help() {
            atlink run [--state-dir <dir>] [--project <id>=<dir>]... [--detail summary|detailed] \\\n\
                       [--strict-zero-hub-tcb] [--conflict reject|takeover] -- <agent-cmd> [args...]\n\
            atlink codex-tasks list | enable <id> | pause <id> [--state-dir <dir>]\n\
+           atlink claude-tasks list | enable <id> | pause <id> [--state-dir <dir>]\n\
+           atlink grok-tasks list | enable <id> | pause <id> [--state-dir <dir>]\n\
            atlink status [--state-dir <dir>]\n\
            atlink --version | --help",
         env!("CARGO_PKG_VERSION")
@@ -189,7 +193,12 @@ fn panel_connect(panel: Arc<panel::Panel>) -> Result<(), String> {
         return Err("Pi 还需要安装连接程序 pi-acp，装好后再点连接。".into());
     }
     let state_dir = default_state_dir();
-    panel.state.lock().expect("panel state").codex_tasks = agent.command == "codex";
+    panel.state.lock().expect("panel state").task_agent = match agent.command.as_str() {
+        "codex" => Some(panel::TaskAgent::Codex),
+        "claude" => Some(panel::TaskAgent::Claude),
+        "grok" => Some(panel::TaskAgent::Grok),
+        _ => None,
+    };
     let still_bound = BoundIdentity::load_from_dir(&state_dir)
         .ok()
         .and_then(|identity| identity.require_agent_token().ok().map(|_| ()))
@@ -371,6 +380,26 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     {
         Box::new(
             atlink_cli::codex::CodexBackend::new(
+                &parsed.agent_cmd,
+                &parsed.agent_args,
+                &parsed.projects,
+                !parsed.strict_zero_hub_tcb,
+            )
+            .and_then(|b| b.with_state(cfg.state_dir.clone(), cfg.scrubber.clone()))
+            .map_err(|e| e.to_string())?,
+        )
+    } else if parsed.agent_cmd == "claude" && parsed.agent_args.is_empty() {
+        Box::new(
+            atlink_cli::claude::ClaudeBackend::new(&parsed.projects, !parsed.strict_zero_hub_tcb)
+                .and_then(|b| b.with_state(cfg.state_dir.clone(), cfg.scrubber.clone()))
+                .map_err(|e| e.to_string())?,
+        )
+    } else if parsed.agent_cmd == "grok"
+        && (parsed.agent_args == ["--no-auto-update", "agent", "stdio"]
+            || parsed.agent_args == ["agent", "stdio"])
+    {
+        Box::new(
+            atlink_cli::grok::GrokBackend::new(
                 &parsed.agent_cmd,
                 &parsed.agent_args,
                 &parsed.projects,

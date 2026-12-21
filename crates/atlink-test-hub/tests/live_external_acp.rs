@@ -1,4 +1,4 @@
-//! P0 门禁 6 真机联调套件：实跑 `agy acp` 与 `codex-acp`（备选 `opencode acp`）
+//! P0 门禁 6 真机联调套件：实跑 `agy acp`、`codex-acp` 与 `grok agent stdio`（备选 `opencode acp`）
 //! 经 `atlink-cli::StdioAcpBackend` + `atlink-client::ReverseDialRunner` + `atlink-test-hub`
 //! 全链路互通并输出脱敏实测记录。
 //!
@@ -6,7 +6,8 @@
 
 use atlink_cli::StdioAcpBackend;
 use atlink_client::{
-    BoundIdentity, LocalLedger, ReverseDialConfig, ReverseDialRunner, generate_random_hex_id,
+    AgentBackend, BoundIdentity, LocalLedger, ReverseDialConfig, ReverseDialRunner,
+    generate_random_hex_id,
 };
 use atlink_core::{
     DeliveryState, DetailLevel, Ed25519KeyPair, HostOs, JsonRpcFrame, JsonRpcId, OutboundScrubber,
@@ -34,6 +35,9 @@ fn wait_until<F: Fn() -> bool>(timeout: Duration, cond: F) -> bool {
 }
 
 fn run_live_acp_smoke(label: &str, program: &str, args: &[&str]) {
+    run_live_smoke(label, program, args, false)
+}
+fn run_live_smoke(label: &str, program: &str, args: &[&str], native_grok: bool) {
     let suffix = generate_random_hex_id(6).unwrap();
     let dir = std::env::temp_dir().join(format!("atlink-live-{label}-{suffix}"));
     let proj_dir = dir.join("sandbox-project");
@@ -82,8 +86,26 @@ fn run_live_acp_smoke(label: &str, program: &str, args: &[&str]) {
     let scrubber = OutboundScrubber::new(DetailLevel::Summary, mapper);
 
     let arg_vec: Vec<String> = args.iter().map(|s| s.to_string()).collect();
-    let backend = StdioAcpBackend::spawn(program, &arg_vec, false)
-        .unwrap_or_else(|e| panic!("启动真机外部 ACP `{label}` ({program}) 失败：{e}"));
+    let backend: Box<dyn AgentBackend> = if program == "claude" && args.is_empty() {
+        let projects = [("probe".into(), proj_dir.to_string_lossy().into_owned())];
+        Box::new(
+            atlink_cli::claude::ClaudeBackend::new(&projects, true)
+                .and_then(|backend| backend.with_state(state_dir.clone(), scrubber.clone()))
+                .expect("启动 Claude Code 后端失败"),
+        )
+    } else if native_grok {
+        let projects = [("probe".into(), proj_dir.to_string_lossy().into_owned())];
+        Box::new(
+            atlink_cli::grok::GrokBackend::new(program, &arg_vec, &projects, true)
+                .and_then(|backend| backend.with_state(state_dir.clone(), scrubber.clone()))
+                .unwrap_or_else(|e| panic!("启动 Grok 专属后端失败：{e}")),
+        )
+    } else {
+        Box::new(
+            StdioAcpBackend::spawn(program, &arg_vec, false)
+                .unwrap_or_else(|e| panic!("启动真机外部 ACP `{label}` ({program}) 失败：{e}")),
+        )
+    };
 
     let shutdown = Arc::new(AtomicBool::new(false));
     let sd = Arc::clone(&shutdown);
@@ -100,7 +122,7 @@ fn run_live_acp_smoke(label: &str, program: &str, args: &[&str]) {
 
     let handle = thread::spawn(move || {
         let mut runner = ReverseDialRunner::new(cfg, sd);
-        runner.run(Box::new(backend))
+        runner.run(backend)
     });
 
     // 1. 等待 initialize 与 _cn.at/lifecycle/ready 完成
@@ -269,4 +291,18 @@ fn live_gate6_codex_acp_roundtrip() {
 #[ignore = "备选真机外部 ACP 联调：opencode acp"]
 fn live_gate6_opencode_acp_roundtrip() {
     run_live_acp_smoke("opencode-acp", "opencode", &["acp"]);
+}
+
+#[test]
+#[ignore = "真机外部 ACP 联调：grok agent stdio"]
+fn live_gate6_grok_acp_roundtrip() {
+    run_live_smoke("grok-native", "grok", &["--no-auto-update", "agent", "stdio"], true);
+}
+
+#[test]
+#[ignore = "由 claude_local.py 启动本地模拟 Messages 服务"]
+fn local_claude_roundtrip() {
+    assert!(std::env::var("ANTHROPIC_BASE_URL").unwrap().starts_with("http://127.0.0.1:"));
+    assert_eq!(std::env::var("ANTHROPIC_API_KEY").unwrap(), "test-only");
+    run_live_smoke("claude-native", "claude", &[], false);
 }

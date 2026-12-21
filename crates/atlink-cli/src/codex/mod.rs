@@ -1,13 +1,27 @@
 //! Codex 官方 app-server stdio 适配。只接受本机显式映射的项目。
 mod files;
-mod jobs;
+use crate::agent_jobs::{self, FollowupCancel, JobKind};
 use atlink_core::wire::ext::{
     CAP_ACTIVITY_PUBLISH, CAP_ATTACHMENTS, CAP_BRIEFINGS_FOLLOWUP, CAP_SCHEDULES_DRAFT,
 };
-pub use jobs::{panel_tasks, tasks_cli};
 mod history;
 mod rpc;
+mod runner;
 mod turn;
+
+pub fn tasks_cli(
+    dir: std::path::PathBuf,
+    args: &[String],
+) -> std::result::Result<(), String> {
+    agent_jobs::tasks_cli(JobKind::Codex, dir, args)
+}
+pub fn panel_tasks(
+    dir: &Path,
+    root: &str,
+    path: &str,
+) -> agent_jobs::Result<Value> {
+    agent_jobs::panel_tasks(JobKind::Codex, dir, root, path)
+}
 use atlink_client::{
     AgentBackend, CancelHandle, ClientError, PermissionRequester, TurnStreamEvent,
     backend::{ControlHandle, ScheduleAuthority},
@@ -67,7 +81,7 @@ fn canonical(dir: &str) -> Result<String> {
     Ok(real.to_str().ok_or_else(error)?.into())
 }
 struct Config {
-    jobs: Option<Arc<jobs::Jobs>>,
+    jobs: Option<Arc<agent_jobs::Jobs>>,
     program: String,
     args: Vec<String>,
     projects: HashMap<String, String>,
@@ -106,6 +120,17 @@ impl CancelHandle for Cancel {
         {
             *flag = true
         }
+    }
+}
+impl FollowupCancel for Cancel {
+    fn begin(&self, session_id: &str) {
+        *self.0.lock().unwrap() = Some((session_id.into(), false));
+    }
+    fn end(&self) {
+        *self.0.lock().unwrap() = None;
+    }
+    fn stopped(&self) -> bool {
+        Cancel::stopped(self)
     }
 }
 pub struct CodexBackend {
@@ -154,7 +179,9 @@ impl CodexBackend {
     ) -> Result<Self> {
         if self.cfg.history {
             let cfg = Arc::get_mut(&mut self.cfg).ok_or_else(error)?;
-            cfg.jobs = Some(Arc::new(jobs::Jobs::new(
+            cfg.jobs = Some(Arc::new(agent_jobs::Jobs::new(
+                JobKind::Codex,
+                Arc::new(runner::Runner),
                 dir,
                 scrubber,
                 cfg.projects.clone(),
@@ -296,7 +323,7 @@ impl AgentBackend for CodexBackend {
         let id = field(&p, "sessionId")?;
         if let Some(target) = p["_meta"].get(CAP_BRIEFINGS_FOLLOWUP) {
             let jobs = self.cfg.jobs.as_ref().ok_or_else(error)?;
-            return jobs.follow(target, &p, &self.cancel, emit);
+            return jobs.follow(target, &p, self.cancel.as_ref(), emit);
         }
         let cwd = self.routes.get(id).cloned().ok_or_else(error)?;
         let cancel = self.cancel.clone();

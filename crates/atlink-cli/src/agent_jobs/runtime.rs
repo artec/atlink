@@ -1,9 +1,9 @@
 use super::*;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 mod follow;
 
 impl Jobs {
-    pub(in crate::codex) fn connect(self: &Arc<Self>, c: ScheduleConnection, g: ConnectionGuard) {
+    pub(crate) fn connect(self: &Arc<Self>, c: ScheduleConnection, g: ConnectionGuard) {
         let mut live = self.live.lock().unwrap();
         let first = live.is_none();
         *live = Some((c, g));
@@ -18,7 +18,7 @@ impl Jobs {
                     && g.connected()
                     && j.tick(&c).is_err()
                 {
-                    eprintln!("Codex 定时任务暂不可用，稍后重试")
+                    eprintln!("{} 定时任务暂不可用，稍后重试", j.kind.label())
                 }
                 drop(j);
                 std::thread::sleep(Duration::from_secs(2))
@@ -27,7 +27,7 @@ impl Jobs {
     }
     fn tick(&self, c: &ScheduleConnection) -> Result<()> {
         let mut s = self.scope(c)?;
-        let mut db = open(&self.dir)?;
+        let mut db = self.open()?;
         flush(&db, &mut s)?;
         let mut ready = load(&db, &s.key)?;
         ready.sort_by_key(|t| t.next);
@@ -72,7 +72,7 @@ impl Jobs {
                 Ok(s.key == k
                     && self.mapped(t)
                     && fence(&s, t)?
-                    && unchanged(&open(&self.dir)?, k, t)?)
+                    && unchanged(&self.open()?, k, t)?)
             })
             .unwrap_or(false)
     }
@@ -93,7 +93,8 @@ impl Jobs {
                 .unwrap_or_default()
         );
         let mut body = String::new();
-        let result = readonly(&t.root, &prompt, || !self.allowed(c, &s.key, t), &mut |e| {
+        let stop = || !self.allowed(c, &s.key, t);
+        let result = self.runner.run(&t.root, &prompt, &stop, &mut |e| {
             if let TurnStreamEvent::TextDelta(a) = e {
                 body = a
             }
@@ -217,71 +218,31 @@ fn payload(t: &Task, body: String, label: Option<String>) -> Result<ActivityPubl
     }
     Ok(p)
 }
-pub(in crate::codex) fn readonly(
-    cwd: &str,
-    text: &str,
-    stop: impl Fn() -> bool,
-    emit: &mut dyn FnMut(TurnStreamEvent),
-) -> Result<String> {
-    if stop() {
-        return Err(error());
-    }
-    let started = Instant::now();
-    let mut rpc = Rpc::spawn("codex", &["app-server".into()])?;
-    let start = rpc.call(
-        "thread/start",
-        json!({
-            "cwd":cwd, "ephemeral":true, "approvalPolicy":"never", "sandbox":"read-only",
-            "config":{"web_search":"disabled","features.apps":false,"mcp_servers":{}}
-        }),
-    )?;
-    let thread = &start["thread"];
-    let id = field(thread, "id")?;
-    check(thread, id, cwd)?;
-    if thread["ephemeral"] != true
-        || start["sandbox"]["type"] != "readOnly"
-        || start["sandbox"]["networkAccess"] == true
-        || start["approvalPolicy"] != "never"
-    {
-        return Err(error());
-    }
-    let params = json!({"threadId":id,"input":[{"type":"text","text":text,"text_elements":[]}]});
-    let last = std::cell::Cell::new(None::<Instant>);
-    let cancelled = std::cell::Cell::new(false);
-    turn::run(
-        &mut rpc,
-        params,
-        || {
-            if last
-                .get()
-                .is_none_or(|t| t.elapsed() >= Duration::from_millis(250))
-            {
-                last.set(Some(Instant::now()));
-                if stop() {
-                    cancelled.set(true)
-                }
-            }
-            started.elapsed() >= Duration::from_secs(300) || cancelled.get()
-        },
-        emit,
-        &mut |_| Ok("decline".into()),
-    )
-}
 
 #[cfg(test)]
 mod tests {
     use super::*;
     fn fixture() -> (PathBuf, Connection, HashMap<String, String>, Value) {
+        fixture_for(JobKind::Codex)
+    }
+    fn fixture_for(kind: JobKind) -> (PathBuf, Connection, HashMap<String, String>, Value) {
         let dir = std::env::temp_dir().join(atlink_client::generate_random_hex_id(12).unwrap());
         atlink_client::ensure_secure_dir_0700(&dir).unwrap();
-        let db = open(&dir).unwrap();
+        let db = open(&dir, kind).unwrap();
         let p = json!({"projectId":"p","title":"每小时","instruction":"private","requestedAtMs":1000,"clientRequestId":"x","time":{"kind":"fixed_interval","anchorMs":2000,"everyMs":3600000}});
         (dir, db, [("p".into(), "/private/project".into())].into(), p)
     }
     #[test]
     fn panel_approval_checks_revision_project_and_owner() {
+        check_panel(JobKind::Codex);
+    }
+    #[test]
+    fn claude_panel_checks_revision_project_and_owner() {
+        check_panel(JobKind::Claude);
+    }
+    fn check_panel(kind: JobKind) {
         use atlink_core::RedactedSecret;
-        let (dir, db, _, mut draft) = fixture();
+        let (dir, db, _, mut draft) = fixture_for(kind);
         let root = canonical(dir.to_str().unwrap()).unwrap();
         let b = BoundIdentity {
             hub_url: "https://link.example.test".into(),
@@ -316,27 +277,27 @@ mod tests {
         .unwrap();
         let id = reply["task"]["id"].as_str().unwrap();
         let enable = format!("enable/{id}/1");
-        assert!(panel_tasks(&dir, &root, &format!("enable/{id}/2")).is_err());
-        assert!(panel_tasks(&dir, dir.parent().unwrap().to_str().unwrap(), &enable).is_err());
+        assert!(panel_tasks(kind, &dir, &root, &format!("enable/{id}/2")).is_err());
+        assert!(panel_tasks(kind, &dir, dir.parent().unwrap().to_str().unwrap(), &enable).is_err());
         assert_eq!(
-            panel_tasks(&dir, &root, "list").unwrap()["tasks"][0]["phase"],
+            panel_tasks(kind, &dir, &root, "list").unwrap()["tasks"][0]["phase"],
             "draft"
         );
-        panel_tasks(&dir, &root, &enable).unwrap();
-        assert!(panel_tasks(&dir, &root, &enable).is_err());
+        panel_tasks(kind, &dir, &root, &enable).unwrap();
+        assert!(panel_tasks(kind, &dir, &root, &enable).is_err());
         assert_eq!(
-            panel_tasks(&dir, &root, "list").unwrap()["tasks"][0]["phase"],
+            panel_tasks(kind, &dir, &root, "list").unwrap()["tasks"][0]["phase"],
             "enabled"
         );
-        panel_tasks(&dir, &root, &format!("pause/{id}/2")).unwrap();
+        panel_tasks(kind, &dir, &root, &format!("pause/{id}/2")).unwrap();
         assert_eq!(
-            panel_tasks(&dir, &root, "list").unwrap()["tasks"][0]["phase"],
+            panel_tasks(kind, &dir, &root, "list").unwrap()["tasks"][0]["phase"],
             "paused"
         );
         conn.execute("UPDATE activity_targets SET user='different'", [])
             .unwrap();
         assert_eq!(
-            panel_tasks(&dir, &root, "list").unwrap()["tasks"],
+            panel_tasks(kind, &dir, &root, "list").unwrap()["tasks"],
             json!([])
         );
         drop((db, conn, ledger));
@@ -398,7 +359,7 @@ mod tests {
         assert!(reserve(&mut db, "a", &t, 1999, true).unwrap().is_none());
         let r = reserve(&mut db, "a", &t, 2000, true).unwrap().unwrap();
         drop(db);
-        let mut db = open(&dir).unwrap();
+        let mut db = open(&dir, JobKind::Codex).unwrap();
         assert!(reserve(&mut db, "a", &t, 2000, true).unwrap().is_none());
         assert_eq!(load(&db, "a").unwrap()[0].used, 1);
         let op = json!({"projectId":"p","id":r.id,"revision":r.revision});

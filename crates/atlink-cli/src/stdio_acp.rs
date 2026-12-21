@@ -278,7 +278,10 @@ fn extract_rpc_result(method: &str, frame: JsonRpcFrame) -> Result<Value, Client
     Ok(frame.result.unwrap_or_else(|| json!({})))
 }
 
-fn emit_acp_update_events(update_params: &Value, emit_event: &mut dyn FnMut(TurnStreamEvent)) {
+pub(crate) fn emit_acp_update_events(
+    update_params: &Value,
+    emit_event: &mut dyn FnMut(TurnStreamEvent),
+) {
     let update = update_params.get("update").unwrap_or(update_params);
     let kind = update
         .get("sessionUpdate")
@@ -307,7 +310,7 @@ fn extract_chunk_text(update: &Value) -> Option<&str> {
     content.as_str()
 }
 
-fn parse_child_permission_request(params: &Value) -> BackendPermissionRequest {
+pub(crate) fn parse_child_permission_request(params: &Value) -> BackendPermissionRequest {
     let session_id = params
         .get("sessionId")
         .and_then(Value::as_str)

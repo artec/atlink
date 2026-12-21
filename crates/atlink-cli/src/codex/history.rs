@@ -155,13 +155,13 @@ impl ControlHandle for Config {
             j.connect(c, guard)
         }
     }
-    fn schedule(&self, a: &ScheduleAuthority, m: &str, p: Value) -> jobs::Reply {
+    fn schedule(&self, a: &ScheduleAuthority, m: &str, p: Value) -> agent_jobs::Reply {
         self.jobs
             .as_ref()
             .ok_or((403, "draft_denied"))?
             .schedule(a, m, p)
     }
-    fn request(&self, m: &str, p: Value) -> jobs::Reply {
+    fn request(&self, m: &str, p: Value) -> agent_jobs::Reply {
         if m != atlink_core::wire::ext::PREPARE_FOLLOWUP {
             return Err((-32601, "unsupported_capability"));
         }

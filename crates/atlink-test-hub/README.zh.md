@@ -69,9 +69,10 @@ cargo test -p atlink-test-hub --test live_external_acp -- --ignored --nocapture
 # 运行单个真机探针
 cargo test -p atlink-test-hub --test live_external_acp live_gate6_agy_acp_roundtrip -- --ignored --nocapture
 cargo test -p atlink-test-hub --test live_external_acp live_gate6_codex_acp_roundtrip -- --ignored --nocapture
+cargo test -p atlink-test-hub --test live_external_acp live_gate6_grok_acp_roundtrip -- --ignored --nocapture
 ```
 
-真机测试套件包含 `agy acp`、`codex-acp`，以及可选的 `opencode acp` 备选探针。门禁与测试用例矩阵及实测观测见 [P0 冻结实测报告](../../spec/p0-freeze-report.md)。
+真机测试套件包含 `agy acp`、`codex-acp`、`grok agent stdio`，以及可选的 `opencode acp` 备选探针。门禁与测试用例矩阵及实测观测见 [P0 冻结实测报告](../../spec/p0-freeze-report.md)。
 
 ## 相关文档
 

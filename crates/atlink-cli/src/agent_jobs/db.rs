@@ -46,8 +46,8 @@ impl Task {
  "budget":{"max_runs":self.limit(),"max_seconds":self.limit()*300,"run_seconds":300,"max_tokens":0,"run_tokens":0,"max_paid_web_calls":0,"run_paid_web_calls":0}})
     }
 }
-pub(super) fn open(dir: &Path) -> Result<Connection> {
-    let path = dir.join("codex-jobs.sqlite");
+pub(super) fn open(dir: &Path, kind: JobKind) -> Result<Connection> {
+    let path = dir.join(kind.database());
     let db = Connection::open(&path)?;
     atlink_client::storage::enforce_file_mode_0600(&path)?;
     db.execute_batch("CREATE TABLE IF NOT EXISTS jobs(owner TEXT,id TEXT,data TEXT,PRIMARY KEY(owner,id));

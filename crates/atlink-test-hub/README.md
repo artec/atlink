@@ -69,9 +69,10 @@ cargo test -p atlink-test-hub --test live_external_acp -- --ignored --nocapture
 # Run a single live probe
 cargo test -p atlink-test-hub --test live_external_acp live_gate6_agy_acp_roundtrip -- --ignored --nocapture
 cargo test -p atlink-test-hub --test live_external_acp live_gate6_codex_acp_roundtrip -- --ignored --nocapture
+cargo test -p atlink-test-hub --test live_external_acp live_gate6_grok_acp_roundtrip -- --ignored --nocapture
 ```
 
-The live suite includes probes for `agy acp`, `codex-acp`, and an optional `opencode acp` fallback. See the [P0 freeze report](../../spec/p0-freeze-report.md) for the gate-to-test matrix and observed results.
+The live suite includes probes for `agy acp`, `codex-acp`, `grok agent stdio`, and an optional `opencode acp` fallback. See the [P0 freeze report](../../spec/p0-freeze-report.md) for the gate-to-test matrix and observed results.
 
 ## Related documentation
 

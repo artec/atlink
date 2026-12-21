@@ -1,0 +1,337 @@
+//! Grok 官方 ACP stdio 适配。只接受本机显式映射的项目。
+pub(crate) mod files;
+mod history;
+mod rpc;
+mod runner;
+mod turn;
+#[cfg(test)]
+mod tests;
+
+use crate::agent_jobs::{self, FollowupCancel, JobKind};
+use atlink_client::{
+    AgentBackend, CancelHandle, ClientError, PermissionRequester, TurnStreamEvent,
+    backend::{ControlHandle, ScheduleAuthority},
+};
+use atlink_core::{
+    SessionMetadata,
+    wire::{
+        CAP_PROJECTS_LIST, CAP_SESSION_RESUME, CAP_SESSIONS_LIST,
+        ext::{
+            CAP_ACTIVITY_PUBLISH, CAP_ATTACHMENTS, CAP_BRIEFINGS_FOLLOWUP,
+            CAP_SCHEDULES_DRAFT, CAP_SESSION_HISTORY, HistoryPage, HistoryRequest, HistoryTurn,
+        },
+    },
+};
+use rpc::Rpc;
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    path::Path,
+    sync::{Arc, Mutex},
+};
+
+type Result<T> = std::result::Result<T, ClientError>;
+fn error() -> ClientError {
+    ClientError::Backend("Grok 会话不可用、忙碌或项目不匹配，请刷新后重试".into())
+}
+fn field<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
+    v[key].as_str().filter(|s| !s.is_empty()).ok_or_else(error)
+}
+fn canonical(dir: &str) -> Result<String> {
+    let path = Path::new(dir);
+    if !path.is_absolute() || !path.is_dir() {
+        return Err(error());
+    }
+    let real = path.canonicalize().map_err(|_| error())?;
+    #[cfg(windows)]
+    if let Some(drive) = real
+        .to_str()
+        .and_then(|s| s.strip_prefix(r"\\?\"))
+        .filter(|s| s.as_bytes().get(1) == Some(&b':'))
+    {
+        return Ok(drive.into());
+    }
+    Ok(real.to_str().ok_or_else(error)?.into())
+}
+fn check_session(result: &Value, id: &str, cwd: &str) -> Result<()> {
+    let detail = &result["_meta"]["x.ai/sessionDetail"];
+    if field(detail, "sessionId")? != id || canonical(field(detail, "cwd")?)? != cwd {
+        return Err(error());
+    }
+    Ok(())
+}
+fn turn_count(result: &Value) -> Option<u64> {
+    result["_meta"]["x.ai/session/turnCount"].as_u64()
+}
+
+pub fn tasks_cli(
+    dir: std::path::PathBuf,
+    args: &[String],
+) -> std::result::Result<(), String> {
+    agent_jobs::tasks_cli(JobKind::Grok, dir, args)
+}
+pub fn panel_tasks(dir: &Path, root: &str, path: &str) -> Result<Value> {
+    agent_jobs::panel_tasks(JobKind::Grok, dir, root, path)
+}
+
+struct Config {
+    jobs: Option<Arc<agent_jobs::Jobs>>,
+    deliveries: Option<history::Deliveries>,
+    program: String,
+    args: Vec<String>,
+    projects: HashMap<String, String>,
+    history: bool,
+    empty: Mutex<HashMap<String, String>>,
+}
+impl Config {
+    fn open(&self) -> Result<Rpc> {
+        Rpc::spawn(&self.program, &self.args)
+    }
+    fn allowed(&self, cwd: &str) -> Result<String> {
+        let path = canonical(cwd)?;
+        self.projects.values().find(|v| ***v == path).cloned().ok_or_else(error)
+    }
+}
+#[derive(Default)]
+struct Cancel(Mutex<Option<(String, bool)>>);
+impl Cancel {
+    fn stopped(&self) -> bool {
+        self.0.lock().unwrap().as_ref().is_some_and(|(_, flag)| *flag)
+    }
+}
+impl CancelHandle for Cancel {
+    fn cancel_session(&self, id: &str) {
+        if let Some((session, flag)) = &mut *self.0.lock().unwrap()
+            && session == id
+        {
+            *flag = true;
+        }
+    }
+}
+impl FollowupCancel for Cancel {
+    fn begin(&self, session_id: &str) {
+        *self.0.lock().unwrap() = Some((session_id.into(), false));
+    }
+    fn end(&self) {
+        *self.0.lock().unwrap() = None;
+    }
+    fn stopped(&self) -> bool {
+        Cancel::stopped(self)
+    }
+}
+
+pub struct GrokBackend {
+    cfg: Arc<Config>,
+    rpc: Option<Rpc>,
+    routes: HashMap<String, String>,
+    selected: HashMap<String, String>,
+    turn_counts: HashMap<String, u64>,
+    cancel: Arc<Cancel>,
+}
+impl GrokBackend {
+    pub fn new(
+        program: &str,
+        args: &[String],
+        projects: &[(String, String)],
+        history: bool,
+    ) -> Result<Self> {
+        let mut paths = HashMap::new();
+        for (id, path) in projects {
+            if paths.insert(id.clone(), canonical(path)?).is_some() {
+                return Err(error());
+            }
+        }
+        if paths.is_empty() {
+            return Err(error());
+        }
+        Ok(Self {
+            cfg: Arc::new(Config {
+                jobs: None,
+                deliveries: None,
+                program: program.into(),
+                args: args.to_vec(),
+                projects: paths,
+                history,
+                empty: Mutex::default(),
+            }),
+            rpc: None,
+            routes: HashMap::new(),
+            selected: HashMap::new(),
+            turn_counts: HashMap::new(),
+            cancel: Arc::default(),
+        })
+    }
+    pub fn with_state(
+        mut self,
+        dir: std::path::PathBuf,
+        scrubber: atlink_core::OutboundScrubber,
+    ) -> Result<Self> {
+        if self.cfg.history {
+            let job_runner = runner::Runner::new(&self.cfg.program, &self.cfg.args);
+            let deliveries = history::Deliveries::open(&dir)?;
+            let cfg = Arc::get_mut(&mut self.cfg).ok_or_else(error)?;
+            cfg.jobs = Some(Arc::new(agent_jobs::Jobs::new(
+                JobKind::Grok,
+                Arc::new(job_runner),
+                dir,
+                scrubber,
+                cfg.projects.clone(),
+            )?));
+            cfg.deliveries = Some(deliveries);
+        }
+        Ok(self)
+    }
+    fn rpc(&mut self) -> Result<&mut Rpc> {
+        if self.rpc.as_mut().is_some_and(Rpc::exited) {
+            self.rpc = None;
+            self.cfg.empty.lock().unwrap().clear();
+        }
+        if self.rpc.is_none() {
+            self.rpc = Some(self.cfg.open()?);
+        }
+        self.rpc.as_mut().ok_or_else(error)
+    }
+    fn bind(&mut self, cwd: String, id: String) -> Result<Value> {
+        if self.routes.get(&id).is_some_and(|old| old != &cwd) {
+            return Err(error());
+        }
+        self.routes.insert(id.clone(), cwd.clone());
+        self.selected.insert(cwd, id.clone());
+        Ok(json!({"sessionId":id}))
+    }
+    fn resume_for_prompt(&mut self, id: &str, cwd: &str) -> Result<u64> {
+        let result = self.rpc()?.call(
+            "session/resume",
+            json!({"sessionId":id,"cwd":cwd,"mcpServers":[]}),
+        )?;
+        check_session(&result, id, cwd)?;
+        self.rpc()?.loaded.insert(id.into());
+        let count = turn_count(&result)
+            .or_else(|| self.turn_counts.get(id).copied())
+            .unwrap_or(0);
+        self.turn_counts.insert(id.into(), count);
+        Ok(count)
+    }
+    fn run_normal(&mut self, p: &Value, id: &str, cwd: &str, emit: &mut dyn FnMut(TurnStreamEvent), permission: PermissionRequester<'_>) -> Result<String> {
+        let turn_index = self.resume_for_prompt(id, cwd)?;
+        let mut params = turn::input(p)?;
+        let delivery = p["_meta"]["cn.at/deliveryId"].as_str().or_else(|| p["deliveryId"].as_str());
+        let jobs = self.cfg.jobs.clone();
+        let _file = if let Some(offer) = p["_meta"].get(CAP_ATTACHMENTS) {
+            let jobs = jobs.as_ref().ok_or_else(error)?;
+            Some(files::receive(jobs, offer, delivery.ok_or_else(error)?, &mut params)?)
+        } else {
+            None
+        };
+        let cancel = self.cancel.clone();
+        let result = turn::run(self.rpc()?, params, || cancel.stopped(), emit, permission)?;
+        if result == "end_turn" {
+            if let (Some(delivery), Some(store)) = (delivery, self.cfg.deliveries.as_ref()) {
+                store.record(id, turn_index, delivery)?;
+            }
+            self.turn_counts.insert(id.into(), turn_index + 1);
+            self.cfg.empty.lock().unwrap().remove(id);
+        }
+        Ok(result)
+    }
+}
+
+impl AgentBackend for GrokBackend {
+    fn initialize(&mut self, _: Value) -> Result<Value> {
+        let mut result = self.rpc()?.init.clone();
+        result["agentInfo"] = json!({"name":"grok","version":env!("CARGO_PKG_VERSION")});
+        let enabled = self.cfg.jobs.is_some();
+        let history = self.cfg.history;
+        let meta = result["agentCapabilities"]["_meta"].as_object_mut().ok_or_else(error)?;
+        meta.insert(CAP_SESSION_RESUME.into(), Value::Bool(true));
+        meta.insert(CAP_SESSIONS_LIST.into(), Value::Bool(true));
+        meta.insert(CAP_PROJECTS_LIST.into(), Value::Bool(true));
+        meta.insert(CAP_SESSION_HISTORY.into(), Value::Bool(history));
+        meta.insert(CAP_ATTACHMENTS.into(), Value::Bool(enabled));
+        meta.insert(CAP_ACTIVITY_PUBLISH.into(), Value::Bool(enabled));
+        meta.insert(CAP_SCHEDULES_DRAFT.into(), Value::Bool(enabled));
+        meta.insert(CAP_BRIEFINGS_FOLLOWUP.into(), Value::Bool(enabled));
+        Ok(result)
+    }
+    fn control_handle(&self) -> Option<Arc<dyn ControlHandle>> {
+        self.cfg.history.then(|| self.cfg.clone() as Arc<dyn ControlHandle>)
+    }
+    fn cancel_handle(&self) -> Arc<dyn CancelHandle> {
+        self.cancel.clone()
+    }
+    fn create_session(&mut self, mut p: Value) -> Result<Value> {
+        let cwd = self.cfg.allowed(field(&p, "cwd")?)?;
+        if p["_meta"]["cn.at/forceNewSession"] != true
+            && let Some(id) = self.selected.get(&cwd).cloned()
+        {
+            return self.load_or_resume_session("session/load", json!({"cwd":cwd,"sessionId":id,"mcpServers":[]}));
+        }
+        p["cwd"] = json!(cwd);
+        if p["mcpServers"].is_null() {
+            p["mcpServers"] = json!([]);
+        }
+        let result = self.rpc()?.call("session/new", p)?;
+        let id = field(&result, "sessionId")?.to_owned();
+        check_session(&result, &id, &cwd)?;
+        self.rpc()?.loaded.insert(id.clone());
+        self.cfg.empty.lock().unwrap().insert(id.clone(), cwd.clone());
+        self.turn_counts.insert(id.clone(), 0);
+        self.bind(cwd, id)
+    }
+    fn load_or_resume_session(&mut self, method: &str, mut p: Value) -> Result<Value> {
+        let cwd = self.cfg.allowed(field(&p, "cwd")?)?;
+        let id = field(&p, "sessionId")?.to_owned();
+        p["cwd"] = json!(cwd.clone());
+        p["sessionId"] = json!(id.clone());
+        if p["mcpServers"].is_null() {
+            p["mcpServers"] = json!([]);
+        }
+        let (result, _) = self.rpc()?.call_collect(method, p)?;
+        check_session(&result, &id, &cwd)?;
+        let count = turn_count(&result).unwrap_or(0);
+        self.turn_counts.insert(id.clone(), count);
+        if count == 0 {
+            self.cfg.empty.lock().unwrap().insert(id.clone(), cwd.clone());
+        }
+        self.rpc()?.loaded.insert(id.clone());
+        self.bind(cwd, id)
+    }
+    fn list_sessions(&mut self, cwd: &str) -> Result<Option<Vec<SessionMetadata>>> {
+        let cwd = self.cfg.allowed(cwd)?;
+        let mut sessions = history::list(self.rpc()?, &cwd)?;
+        for (id, path) in self.cfg.empty.lock().unwrap().iter() {
+            if path == &cwd && !sessions.iter().any(|s| s.session_id == *id) {
+                sessions.push(SessionMetadata { session_id: id.clone(), title: None, last_activity_ms: 0, turns: 0, is_active: false });
+            }
+        }
+        for session in &mut sessions {
+            session.is_active = self.selected.get(&cwd) == Some(&session.session_id);
+            if self.routes.get(&session.session_id).is_some_and(|path| path != &cwd) {
+                return Err(error());
+            }
+            self.routes.insert(session.session_id.clone(), cwd.clone());
+        }
+        Ok(Some(sessions))
+    }
+    fn run_prompt(
+        &mut self,
+        p: Value,
+        emit: &mut dyn FnMut(TurnStreamEvent),
+        permission: PermissionRequester<'_>,
+    ) -> Result<String> {
+        let id = field(&p, "sessionId")?.to_owned();
+        if let Some(target) = p["_meta"].get(CAP_BRIEFINGS_FOLLOWUP) {
+            let jobs = self.cfg.jobs.as_ref().ok_or_else(error)?;
+            return jobs.follow(target, &p, self.cancel.as_ref(), emit);
+        }
+        let cwd = self.routes.get(&id).cloned().ok_or_else(error)?;
+        self.cancel.begin(&id);
+        let result = self.run_normal(&p, &id, &cwd, emit, permission);
+        self.cancel.end();
+        if result.is_err() {
+            self.cfg.empty.lock().unwrap().clear();
+            self.rpc = None;
+        }
+        result
+    }
+}

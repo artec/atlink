@@ -30,6 +30,11 @@ const CANDIDATES: &[Candidate] = &[
     },
     Candidate {
         label: "Claude Code",
+        command: "claude",
+        args: &[],
+    },
+    Candidate {
+        label: "Claude Code",
         command: "claude-agent-acp",
         args: &[],
     },
@@ -86,6 +91,7 @@ pub fn detect_agents(path_dirs: &[PathBuf]) -> Vec<FoundAgent> {
         .iter()
         .filter(|item| {
             (command_exists(item.command, path_dirs)
+                && !(item.command == "claude-agent-acp" && command_exists("claude", path_dirs))
                 && !(item.command == "codex-acp" && command_exists("codex", path_dirs)))
                 || (item.label == "Pi" && command_exists("pi", path_dirs))
         })
@@ -139,6 +145,23 @@ mod tests {
     use std::fs;
 
     #[test]
+    fn native_claude_or_single_legacy_entry() {
+        let dir = env::temp_dir().join(atlink_client::generate_random_hex_id(12).unwrap());
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("claude-agent-acp"), b"").unwrap();
+        assert_eq!(
+            detect_agents(std::slice::from_ref(&dir))[0].command,
+            "claude-agent-acp"
+        );
+        fs::write(dir.join("claude"), b"").unwrap();
+        let rows = detect_agents(std::slice::from_ref(&dir));
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].command, "claude");
+        assert!(rows[0].args.is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn detects_only_installed_launchers() {
         let dir = env::temp_dir().join(format!("atlink-detect-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
@@ -157,6 +180,25 @@ mod tests {
         assert_eq!(native[0].args, ["app-server"]);
         assert_eq!(found[1].args, vec!["acp".to_string()]);
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn detects_grok_native_acp_launcher() {
+        let dir = env::temp_dir().join(format!("atlink-detect-grok-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("grok"), b"").unwrap();
+
+        let found = detect_agents(std::slice::from_ref(&dir));
+
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].label, "Grok");
+        assert_eq!(found[0].command, "grok");
+        assert_eq!(
+            found[0].args,
+            ["--no-auto-update", "agent", "stdio"].map(str::to_string)
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -129,7 +129,7 @@ fn attach(data: &[u8], mime: &str, params: &mut Value) -> Result<Option<CopyGuar
     Ok(Some(guard))
 }
 pub(super) fn receive(
-    j: &jobs::Jobs,
+    j: &agent_jobs::Jobs,
     raw: &Value,
     delivery: &str,
     params: &mut Value,

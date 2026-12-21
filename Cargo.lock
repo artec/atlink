@@ -8,6 +8,7 @@ version = "0.1.4"
 dependencies = [
  "atlink-client",
  "atlink-core",
+ "base64 0.22.1",
  "jiff",
  "rusqlite",
  "serde",

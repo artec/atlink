@@ -93,7 +93,7 @@ fn local_codex() {
     }
     assert!(q.before_seq.is_none());
     let mut body = String::new();
-    let result = jobs::runtime::readonly(&cwd, "summarize", || false, &mut |e| {
+    let result = runner::readonly(&cwd, "summarize", || false, &mut |e| {
         if let TurnStreamEvent::TextDelta(a) = e {
             body = a
         }

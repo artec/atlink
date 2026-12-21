@@ -7,6 +7,13 @@ use std::net::{TcpListener, TcpStream};
 use std::process::Command;
 use std::sync::{Arc, Condvar, Mutex};
 
+#[derive(Debug, Clone, Copy)]
+pub enum TaskAgent {
+    Codex,
+    Claude,
+    Grok,
+}
+
 /// 连接页当前状态，供浏览器轮询。
 #[derive(Debug, Clone, Default)]
 pub struct PanelState {
@@ -17,7 +24,7 @@ pub struct PanelState {
     pub short_sas: String,
     pub project_dir: String,
     pub agent_label: String,
-    pub codex_tasks: bool,
+    pub task_agent: Option<TaskAgent>,
 }
 
 /// 绑定线程和网页之间共享的状态。
@@ -152,9 +159,28 @@ fn handle(mut stream: TcpStream, panel: Arc<Panel>) -> std::io::Result<()> {
         && let Some(action) = path.strip_prefix("/jobs/")
     {
         let state = panel.state.lock().expect("panel state").clone();
-        let result = if state.phase == "running" && state.codex_tasks {
-            atlink_cli::codex::panel_tasks(&crate::default_state_dir(), &state.project_dir, action)
-                .ok()
+        let result = if state.phase == "running" {
+            match state.task_agent {
+                Some(TaskAgent::Codex) => atlink_cli::codex::panel_tasks(
+                    &crate::default_state_dir(),
+                    &state.project_dir,
+                    action,
+                )
+                .ok(),
+                Some(TaskAgent::Claude) => atlink_cli::claude::panel_tasks(
+                    &crate::default_state_dir(),
+                    &state.project_dir,
+                    action,
+                )
+                .ok(),
+                Some(TaskAgent::Grok) => atlink_cli::grok::panel_tasks(
+                    &crate::default_state_dir(),
+                    &state.project_dir,
+                    action,
+                )
+                .ok(),
+                None => None,
+            }
         } else {
             None
         };
@@ -230,7 +256,7 @@ fn status_json(panel: &Panel) -> String {
     let state = panel.state.lock().expect("panel state");
     serde_json::json!({
         "phase": state.phase,
-        "codexTasks":state.codex_tasks,
+        "codexTasks":state.task_agent.is_some(),
         "message": state.message,
         "userCode": state.user_code,
         "confirmUrl": state.confirm_url,

@@ -20,7 +20,7 @@ impl Jobs {
             return Err(error());
         }
         let s = self.scope(c)?;
-        let db = open(&self.dir)?;
+        let db = self.open()?;
         let data: String = db.query_row(
             "SELECT data FROM reports WHERE owner=? AND event=? AND pending=0",
             params![s.key, q.source_event_id],
@@ -55,31 +55,33 @@ impl Jobs {
             .map(|x| x.0.clone())
             .ok_or_else(error)
     }
-    pub(in crate::codex) fn prepare(&self, p: Value) -> Reply {
+    pub(crate) fn prepare(&self, p: Value) -> Reply {
         let deny = (403, "followup_not_authorized");
         let q: FollowupTarget = serde_json::from_value(p).map_err(|_| deny)?;
         self.report(&self.current().map_err(|_| deny)?, &q)
             .map_err(|_| deny)?;
         Ok(json!({"followupSessionId":format!("briefing-{}",q.source_event_id)}))
     }
-    pub(in crate::codex) fn follow(
+    pub(crate) fn follow(
         &self,
         target: &Value,
         p: &Value,
-        cancel: &Cancel,
+        cancel: &impl FollowupCancel,
         emit: &mut dyn FnMut(TurnStreamEvent),
     ) -> Result<String> {
         let c = self.current()?;
         let q: FollowupTarget = serde_json::from_value(target.clone())?;
-        let sid = field(p, "sessionId")?;
+        let sid = p["sessionId"].as_str().filter(|s| !s.is_empty()).ok_or_else(error)?;
         if sid != format!("briefing-{}", q.source_event_id)
             || p["_meta"].get(CAP_ATTACHMENTS).is_some()
         {
             return Err(error());
         }
         let (t, body, k) = self.report(&c, &q)?;
-        let input = turn::input(p)?;
-        let question = field(&input["input"][0], "text")?;
+        let question = p["prompt"][0]["text"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(error)?;
         let context = self
             .replies
             .lock()
@@ -93,12 +95,13 @@ impl Jobs {
             json!(body),
             json!({"previous":context,"question":question})
         );
-        *cancel.0.lock().unwrap() = Some((sid.into(), false));
+        cancel.begin(sid);
         let mut answer = String::new();
-        let r = readonly(
+        let stop = || cancel.stopped() || !self.allowed(&c, &k, &t);
+        let r = self.runner.run(
             &t.root,
             &text,
-            || cancel.stopped() || !self.allowed(&c, &k, &t),
+            &stop,
             &mut |e| {
                 if let TurnStreamEvent::TextDelta(v) = &e {
                     answer = v.clone()
@@ -107,7 +110,7 @@ impl Jobs {
                 }
             },
         );
-        *cancel.0.lock().unwrap() = None;
+        cancel.end();
         if matches!(r.as_deref(), Ok("end_turn")) {
             self.report(&c, &q)?;
             let mut cache = self.replies.lock().unwrap();
