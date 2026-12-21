@@ -11,6 +11,7 @@ pub fn scoped_method(method: &str) -> bool {
     schedule_method(method)
         || away_method(method)
         || memory_method(method)
+        || method == HISTORY_READ
         || library_method(method)
 }
 

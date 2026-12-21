@@ -98,6 +98,14 @@ pub trait ControlHandle: Send + Sync {
     ) -> Result<Value, (i64, &'static str)> {
         Err((-32601, "unsupported_capability"))
     }
+    /// 只读问答。宿主须独立检查本机授权、绑定、项目和会话。
+    fn history(
+        &self,
+        _authority: &ScheduleAuthority,
+        _request: atlink_core::wire::ext::HistoryRequest,
+    ) -> Result<atlink_core::wire::ext::HistoryPage, (i64, &'static str)> {
+        Err((-32601, "unsupported_capability"))
+    }
     fn memory(
         &self,
         _authority: &ScheduleAuthority,

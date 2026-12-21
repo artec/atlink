@@ -12,6 +12,7 @@ pub(super) struct Control {
     connection: Option<ScheduleConnection>,
     schedule: bool,
     away: bool,
+    history: bool,
     memory: bool,
     skills: bool,
     connectors: bool,
@@ -58,7 +59,25 @@ impl Control {
     }
 }
 
+fn read_history(
+    handler: &dyn crate::backend::ControlHandle,
+    auth: &ScheduleAuthority,
+    body: Value,
+) -> Result<Value, (i64, &'static str)> {
+    let invalid = (400, "invalid_history");
+    let query: HistoryRequest = serde_json::from_value(body).map_err(|_| invalid)?;
+    if !query.valid() {
+        return Err(invalid);
+    }
+    let page = handler.history(auth, query.clone())?;
+    if !auth.live() || !page.valid_for(&query) {
+        return Err((409, "history_unavailable"));
+    }
+    serde_json::to_value(page).map_err(|_| invalid)
+}
+
 struct Preparation {
+    history: bool,
     params: Value,
     waiting: Vec<JsonRpcId>,
     replies: Receiver<JsonRpcFrame>,
@@ -80,9 +99,10 @@ impl ActiveWsSession<'_> {
         let schedules = both(CAP_SCHEDULES_DRAFT);
         let away = both(CAP_AWAY);
         let memory = both(CAP_MEMORY);
+        let history = both(CAP_SESSION_HISTORY);
         let skills = both(CAP_SKILLS);
         let connectors = both(CAP_CONNECTORS);
-        if schedules || away || memory || skills || connectors {
+        if history || schedules || away || memory || skills || connectors {
             self.control.connection =
                 serde_json::from_value::<ScheduleConnection>(peer[SCHEDULE_CONNECTION].clone())
                     .ok()
@@ -94,6 +114,10 @@ impl ActiveWsSession<'_> {
         }
         self.control.schedule = schedules && self.control.connection.is_some();
         self.control.away = away && self.control.connection.is_some();
+        self.control.history = history && self.control.connection.is_some();
+        if !self.control.history {
+            meta.remove(CAP_SESSION_HISTORY);
+        }
         self.control.memory = memory && self.control.connection.is_some();
         self.control.skills = skills && self.control.connection.is_some();
         self.control.connectors = connectors && self.control.connection.is_some();
@@ -126,6 +150,7 @@ impl ActiveWsSession<'_> {
             self.control.followup && method == PREPARE_FOLLOWUP
                 || self.control.schedule && schedule_method(&method)
                 || self.control.away && away_method(&method)
+                || self.control.history && method == HISTORY_READ
                 || self.control.memory && memory_method(&method)
                 || self.control.skills && skill_method(&method)
                 || self.control.connectors && connector_method(&method)
@@ -170,6 +195,7 @@ impl ActiveWsSession<'_> {
         } else {
             None
         };
+        let history = method == HISTORY_READ;
         let input = params.clone();
         let (tx, rx) = mpsc::sync_channel(1);
         thread::Builder::new()
@@ -178,6 +204,9 @@ impl ActiveWsSession<'_> {
                 let result = match authority {
                     Some((a, body)) if away_method(&method) && a.live() => {
                         handler.away(&a, &method, body)
+                    }
+                    Some((a, body)) if method == HISTORY_READ && a.live() => {
+                        read_history(handler.as_ref(), &a, body)
                     }
                     Some((a, body)) if memory_method(&method) && a.live() => {
                         handler.memory(&a, &method, body)
@@ -199,6 +228,7 @@ impl ActiveWsSession<'_> {
                 let _ = tx.send(reply);
             })?;
         self.control.pending = Some(Preparation {
+            history,
             params,
             waiting: vec![],
             replies: rx,
@@ -211,6 +241,15 @@ impl ActiveWsSession<'_> {
                 Ok(mut frame) => {
                     if let Some(value) = &frame.result {
                         frame.result = Some(self.config.scrubber.scrub_json(value));
+                    }
+                    if pending.history {
+                        let max = self.clamped.max_frame_bytes as usize;
+                        let budget = if self.chunking_negotiated {
+                            atlink_core::wire::max_reassembled_bytes_for_frame_limit(max)
+                        } else {
+                            max
+                        };
+                        limit_history_frame(&mut frame, budget)?;
                     }
                     self.send_json_frame(&frame)?;
                     for id in pending.waiting {
@@ -275,4 +314,50 @@ fn schedule_request_is_bound_single_use_and_dies_with_socket() {
     drop(state);
     assert!(!guard.connected());
     assert!(!auth.live());
+}
+
+/// An oversized answer must not disconnect an otherwise healthy agent.
+fn limit_history_frame(frame: &mut JsonRpcFrame, max: usize) -> Result<(), ClientError> {
+    while let Some(result) = frame.result.as_ref() {
+        if serde_json::to_vec(frame)?.len() <= max
+            && serde_json::to_vec(result)?.len() <= HISTORY_MAX_BYTES
+        {
+            break;
+        }
+        // Keep a contiguous suffix even with a low negotiated frame limit.
+        let mut page: HistoryPage = serde_json::from_value(frame.result.take().unwrap())?;
+        if page.turns.len() <= 1 {
+            *frame = JsonRpcFrame::error(frame.id.take(), 413, "history_too_large");
+            break;
+        }
+        page.turns.remove(0);
+        page.next_before_seq = Some(page.turns[0].seq);
+        frame.result = Some(serde_json::to_value(page)?);
+    }
+    Ok(())
+}
+
+#[test]
+fn oversized_history_without_chunking_is_an_rpc_error() {
+    let id = JsonRpcId::String("req1".into());
+    let turn = |seq| {
+        json!({
+            "seq":seq, "question":"Q", "answer":"x".repeat(512), "askedAtMs":10, "answeredAtMs":20
+        })
+    };
+    let mut reply = JsonRpcFrame::success(
+        id.clone(),
+        json!({
+            "projectId":"default","sessionId":"s", "turns":[turn(3),turn(7)], "nextBeforeSeq":null
+        }),
+    );
+    limit_history_frame(&mut reply, 950).unwrap();
+    let page = reply.result.as_ref().unwrap();
+    assert_eq!(page["turns"].as_array().unwrap().len(), 1);
+    assert_eq!(page["turns"][0]["seq"], 7);
+    assert_eq!(page["nextBeforeSeq"], 7);
+    limit_history_frame(&mut reply, 256).unwrap();
+    assert_eq!(reply.id, Some(id));
+    assert!(reply.result.is_none());
+    assert_eq!(reply.error.unwrap().code, 413);
 }

@@ -1,0 +1,105 @@
+{
+  "clientMeta": {
+    "cn.at/sessions.history": true,
+    "cn.at/schedules.connection": {
+      "agentId": "agent-7",
+      "connectionId": "ws-8",
+      "leaseEpoch": 9
+    }
+  },
+  "agentMeta": {
+    "cn.at/sessions.history": true
+  },
+  "pages": [
+    {
+      "request": {
+        "jsonrpc": "2.0",
+        "id": "read-1",
+        "method": "_cn.at/sessions/history",
+        "params": {
+          "connection": {
+            "agentId": "agent-7",
+            "connectionId": "ws-8",
+            "leaseEpoch": 9
+          },
+          "rpcId": "read-1",
+          "expiresAtMs": 1800000012000,
+          "request": {
+            "projectId": "default",
+            "sessionId": "s-2",
+            "beforeSeq": null,
+            "limit": 2
+          }
+        }
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": "read-1",
+        "result": {
+          "projectId": "default",
+          "sessionId": "s-2",
+          "turns": [
+            {
+              "seq": 17,
+              "question": "Where did we stop?",
+              "answer": "We finished the draft.",
+              "askedAtMs": 1799999900000,
+              "answeredAtMs": 1799999905000,
+              "deliveryId": null
+            },
+            {
+              "seq": 31,
+              "question": "Next step?",
+              "answer": "Review **section 2**.",
+              "askedAtMs": 1799999950000,
+              "answeredAtMs": 1799999958000,
+              "deliveryId": "del-42"
+            }
+          ],
+          "nextBeforeSeq": 17
+        }
+      }
+    },
+    {
+      "request": {
+        "jsonrpc": "2.0",
+        "id": "read-2",
+        "method": "_cn.at/sessions/history",
+        "params": {
+          "connection": {
+            "agentId": "agent-7",
+            "connectionId": "ws-8",
+            "leaseEpoch": 9
+          },
+          "rpcId": "read-2",
+          "expiresAtMs": 1800000012000,
+          "request": {
+            "projectId": "default",
+            "sessionId": "s-2",
+            "beforeSeq": 17,
+            "limit": 2
+          }
+        }
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": "read-2",
+        "result": {
+          "projectId": "default",
+          "sessionId": "s-2",
+          "turns": [
+            {
+              "seq": 3,
+              "question": "从哪开始？",
+              "answer": "先列出目录。",
+              "askedAtMs": 1799999800000,
+              "answeredAtMs": 1799999805000,
+              "deliveryId": null
+            }
+          ],
+          "nextBeforeSeq": null
+        }
+      }
+    }
+  ]
+}

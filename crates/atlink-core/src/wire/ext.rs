@@ -243,15 +243,24 @@ mod tests {
                 assert!(!n.skills && !n.connectors && !n.attachments);
             }
         }
-        // 校验附件、技能与连接器独立协商，不与其他扩展互相激活
-        for cap in [CAP_SKILLS, CAP_CONNECTORS, CAP_ATTACHMENTS] {
+        // 校验附件、技能、连接器与问答历史独立协商，不与其他扩展互相激活
+        for cap in [
+            CAP_SKILLS,
+            CAP_CONNECTORS,
+            CAP_ATTACHMENTS,
+            CAP_SESSION_HISTORY,
+        ] {
             let mut c = ClientCapabilities::default();
             let mut a = AgentCapabilities::default();
+            a.meta.insert(cap.to_string(), true.into());
+            assert_eq!(negotiate_capabilities(&c, &a), Default::default());
+            a.meta.remove(cap);
             c.meta.insert(cap.to_string(), true.into());
             assert_eq!(negotiate_capabilities(&c, &a), Default::default());
             a.meta.insert(cap.to_string(), true.into());
             let n = negotiate_capabilities(&c, &a);
             assert_eq!(n.skills, cap == CAP_SKILLS);
+            assert_eq!(n.session_history, cap == CAP_SESSION_HISTORY);
             assert_eq!(n.connectors, cap == CAP_CONNECTORS);
             assert_eq!(n.attachments, cap == CAP_ATTACHMENTS);
             assert!(!n.away && !n.memory && !n.schedules_draft && !n.activity_publish);
@@ -316,6 +325,8 @@ pub use schedules::*;
 mod away;
 pub use away::*;
 
+mod history;
+pub use history::*;
 mod memory;
 pub use memory::*;
 

@@ -150,6 +150,7 @@ Core boundaries:
 - [Connect a local agent to my.at.cn](#connect-a-local-agent-to-myatcn)
 - [ATLink v0 protocol specification](spec/atlink-v0.md)
 - [Optional activity and control extensions](spec/activity-v0.md)
+- [On-demand conversation history for Agents](spec/session-history-v0.md)
 - [short_sas cross-language vectors](spec/vectors/short_sas_v0.json)
 - [Activity extension golden vectors](spec/vectors/activity_v0.json)
 - [P0 freeze test report](spec/p0-freeze-report.md)

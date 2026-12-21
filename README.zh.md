@@ -91,6 +91,7 @@ ATLink 是一个 MIT 许可的协议与工具链，用于在不开放入站端�
 - [把电脑上的助手接到 my.at.cn](#把电脑上的助手接到-myatcn)
 - [ATLink v0 协议规范](spec/atlink-v0.md)
 - [可选动态与控制扩展](spec/activity-v0.md)
+- [Agent 接入指南 · 按需读取历史问答](spec/session-history-v0.md)
 - [`short_sas` 跨语言测试向量](spec/vectors/short_sas_v0.json)
 - [Activity 扩展黄金向量](spec/vectors/activity_v0.json)
 - [P0 冻结实测报告](spec/p0-freeze-report.md)
