@@ -20,6 +20,11 @@ struct Candidate {
 const CANDIDATES: &[Candidate] = &[
     Candidate {
         label: "Codex",
+        command: "codex",
+        args: &["app-server"],
+    },
+    Candidate {
+        label: "Codex",
         command: "codex-acp",
         args: &[],
     },
@@ -80,7 +85,8 @@ pub fn detect_agents(path_dirs: &[PathBuf]) -> Vec<FoundAgent> {
     CANDIDATES
         .iter()
         .filter(|item| {
-            command_exists(item.command, path_dirs)
+            (command_exists(item.command, path_dirs)
+                && !(item.command == "codex-acp" && command_exists("codex", path_dirs)))
                 || (item.label == "Pi" && command_exists("pi", path_dirs))
         })
         .map(|item| FoundAgent {
@@ -95,7 +101,13 @@ pub fn detect_agents(path_dirs: &[PathBuf]) -> Vec<FoundAgent> {
 pub fn detect_agents_on_path() -> Vec<FoundAgent> {
     let path = env::var_os("PATH").unwrap_or_default();
     let dirs = env::split_paths(&path).collect::<Vec<_>>();
-    detect_agents(&dirs)
+    let mut found = detect_agents(&dirs);
+    for agent in &mut found {
+        if agent.command == "codex" && crate::codex::shared_available() {
+            agent.args.push("proxy".into());
+        }
+    }
+    found
 }
 
 /// 当前 `PATH` 里是否有这个命令。
@@ -134,9 +146,15 @@ mod tests {
         fs::write(dir.join("codex-acp"), b"").unwrap();
         fs::write(dir.join("agy"), b"").unwrap();
 
-        let found = detect_agents(&[dir.clone()]);
+        let found = detect_agents(std::slice::from_ref(&dir));
         let labels: Vec<_> = found.iter().map(|item| item.label).collect();
         assert_eq!(labels, vec!["Codex", "agy"]);
+        assert_eq!(found[0].command, "codex-acp");
+        fs::write(dir.join("codex"), b"").unwrap();
+        let native = detect_agents(std::slice::from_ref(&dir));
+        assert_eq!(native.len(), 2);
+        assert_eq!(native[0].command, "codex");
+        assert_eq!(native[0].args, ["app-server"]);
         assert_eq!(found[1].args, vec!["acp".to_string()]);
 
         let _ = fs::remove_dir_all(&dir);

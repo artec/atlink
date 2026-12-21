@@ -222,6 +222,21 @@ impl LocalLedger {
         Ok(ledger)
     }
 
+    /// 后台消费者只能打开握手已初始化的账本，禁止旧进程重新绑定、迁移或清空它。
+    pub fn open_existing(dir: &Path, ledger_id: &str) -> Result<Self, ClientError> {
+        let db_path = dir.join(LEDGER_FILE_NAME);
+        let conn =
+            Connection::open_with_flags(&db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        conn.execute_batch(
+            "PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=1000;",
+        )?;
+        let ledger = Self { conn, db_path };
+        if ledger.ledger_id()? != ledger_id {
+            return Err(ClientError::MissingCredentials("账本不匹配"));
+        }
+        Ok(ledger)
+    }
+
     /// 获取账本路径。
     pub fn db_path(&self) -> &Path {
         &self.db_path
@@ -729,6 +744,8 @@ mod tests {
         drop(ledger);
 
         let reopened = LocalLedger::open(&dir, "ledger-new").unwrap();
+        assert!(LocalLedger::open_existing(&dir, "ledger-old").is_err());
+        assert!(LocalLedger::open_existing(&dir, "ledger-new").is_ok());
         assert_eq!(reopened.ledger_id().unwrap(), "ledger-new");
         assert_eq!(reopened.last_committed_lease_epoch().unwrap(), 0);
         assert!(reopened.known_in_flight_deliveries().unwrap().is_empty());

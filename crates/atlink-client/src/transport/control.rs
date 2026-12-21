@@ -113,6 +113,15 @@ impl ActiveWsSession<'_> {
                     });
         }
         self.control.schedule = schedules && self.control.connection.is_some();
+        if self.control.schedule
+            && meta.get(CAP_ACTIVITY_PUBLISH) == Some(&Value::Bool(true))
+            && let (Some(handler), Some(c)) = (&self.worker.control, &self.control.connection)
+        {
+            handler.schedule_connected(
+                c.clone(),
+                crate::backend::ConnectionGuard(self.control.closed.clone()),
+            );
+        }
         self.control.away = away && self.control.connection.is_some();
         self.control.history = history && self.control.connection.is_some();
         if !self.control.history {

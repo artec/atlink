@@ -90,6 +90,14 @@ pub trait AgentBackend: Send {
 
 /// 非推理控制入口，部署者仅在具备对应权威状态时实现。
 pub trait ControlHandle: Send + Sync {
+    /// 只在任务与动态发布均协商成功后通知调度宿主。连接失效后不得再启动工作。
+    fn schedule_connected(
+        &self,
+        _connection: atlink_core::wire::ext::ScheduleConnection,
+        _guard: ConnectionGuard,
+    ) {
+    }
+
     fn away(
         &self,
         _authority: &ScheduleAuthority,
@@ -153,7 +161,7 @@ pub struct ScheduleAuthority {
 }
 /// 原连接关闭后立即作废。此句柄不能构造新控制请求。
 #[derive(Clone)]
-pub struct ConnectionGuard(Arc<std::sync::atomic::AtomicBool>);
+pub struct ConnectionGuard(pub(crate) Arc<std::sync::atomic::AtomicBool>);
 
 impl ConnectionGuard {
     pub fn connected(&self) -> bool {

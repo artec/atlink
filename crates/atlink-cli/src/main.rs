@@ -45,6 +45,7 @@ fn main() -> ExitCode {
         "connect" => cmd_connect(&args[1..]),
         "trust-key" => cmd_trust_key(&args[1..]),
         "run" => cmd_run(&args[1..]),
+        "codex-tasks" => atlink_cli::codex::tasks_cli(default_state_dir(), &args[1..]),
         "status" => cmd_status(&args[1..]),
         other => Err(format!(
             "未知子命令 `{other}`，请运行 `atlink --help` 查看用法"
@@ -70,6 +71,7 @@ fn print_help() {
            atlink trust-key --aal2 --pub-key <hex> --sig <b64> [--state-dir <dir>]\n\
            atlink run [--state-dir <dir>] [--project <id>=<dir>]... [--detail summary|detailed] \\\n\
                       [--strict-zero-hub-tcb] [--conflict reject|takeover] -- <agent-cmd> [args...]\n\
+           atlink codex-tasks list | enable <id> | pause <id> [--state-dir <dir>]\n\
            atlink status [--state-dir <dir>]\n\
            atlink --version | --help",
         env!("CARGO_PKG_VERSION")
@@ -187,6 +189,7 @@ fn panel_connect(panel: Arc<panel::Panel>) -> Result<(), String> {
         return Err("Pi 还需要安装连接程序 pi-acp，装好后再点连接。".into());
     }
     let state_dir = default_state_dir();
+    panel.state.lock().expect("panel state").codex_tasks = agent.command == "codex";
     let still_bound = BoundIdentity::load_from_dir(&state_dir)
         .ok()
         .and_then(|identity| identity.require_agent_token().ok().map(|_| ()))
@@ -196,7 +199,7 @@ fn panel_connect(panel: Arc<panel::Panel>) -> Result<(), String> {
         let opts = BindOptions {
             hub_url: env::var("ATLINK_HUB_URL").unwrap_or_else(|_| DEFAULT_HUB_URL.to_string()),
             state_dir: state_dir.clone(),
-            machine_label: panel_machine_label(&agent.label),
+            machine_label: panel_machine_label(agent.label),
             software: software_info(),
             allow_loopback: false,
             max_poll_attempts: 120,
@@ -363,10 +366,27 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     };
     cfg.allow_loopback = parsed.allow_loopback;
 
-    let backend = StdioAcpBackend::spawn(&parsed.agent_cmd, &parsed.agent_args, true)
-        .map_err(|e| e.to_string())?;
+    let backend: Box<dyn atlink_client::AgentBackend> = if parsed.agent_cmd == "codex"
+        && (parsed.agent_args == ["app-server"] || parsed.agent_args == ["app-server", "proxy"])
+    {
+        Box::new(
+            atlink_cli::codex::CodexBackend::new(
+                &parsed.agent_cmd,
+                &parsed.agent_args,
+                &parsed.projects,
+                !parsed.strict_zero_hub_tcb,
+            )
+            .and_then(|b| b.with_state(cfg.state_dir.clone(), cfg.scrubber.clone()))
+            .map_err(|e| e.to_string())?,
+        )
+    } else {
+        Box::new(
+            StdioAcpBackend::spawn(&parsed.agent_cmd, &parsed.agent_args, true)
+                .map_err(|e| e.to_string())?,
+        )
+    };
     let mut runner = ReverseDialRunner::new(cfg, Arc::new(AtomicBool::new(false)));
-    runner.run(Box::new(backend)).map_err(|e| e.to_string())
+    runner.run(backend).map_err(|e| e.to_string())
 }
 
 struct RunArgs {

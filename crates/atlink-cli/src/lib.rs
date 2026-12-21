@@ -5,3 +5,4 @@ pub mod stdio_acp;
 
 pub use connect::{FoundAgent, command_on_path, detect_agents, detect_agents_on_path};
 pub use stdio_acp::StdioAcpBackend;
+pub mod codex;

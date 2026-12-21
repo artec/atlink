@@ -17,6 +17,7 @@ pub struct PanelState {
     pub short_sas: String,
     pub project_dir: String,
     pub agent_label: String,
+    pub codex_tasks: bool,
 }
 
 /// 绑定线程和网页之间共享的状态。
@@ -98,13 +99,71 @@ pub fn serve_panel(panel: Arc<Panel>) -> Result<(), String> {
     Ok(())
 }
 
+fn local_request(req: &str, method: &str, addr: &str) -> bool {
+    let header = |key: &str| {
+        req.lines()
+            .skip(1)
+            .take_while(|s| !s.is_empty())
+            .filter_map(|v| v.split_once(':'))
+            .find(|(k, _)| k.eq_ignore_ascii_case(key))
+            .map(|(_, v)| v.trim())
+    };
+    header("Host") == Some(addr)
+        && (method == "GET"
+            || method == "POST" && header("Origin") == Some(format!("http://{addr}").as_str()))
+}
+#[test]
+fn local_only() {
+    let addr = "127.0.0.1:7823";
+    let r =
+        "POST /jobs/list HTTP/1.1\r\nHost: 127.0.0.1:7823\r\nOrigin: http://127.0.0.1:7823\r\n\r\n";
+    assert!(local_request(r, "POST", addr));
+    assert!(!local_request(
+        &r.replace("http://127.0.0.1", "https://other.example"),
+        "POST",
+        addr
+    ));
+    assert!(!local_request(
+        &r.replace("127.0.0.1", "other.example"),
+        "GET",
+        addr
+    ));
+}
+
 fn handle(mut stream: TcpStream, panel: Arc<Panel>) -> std::io::Result<()> {
     let mut buf = [0_u8; 4096];
-    let n = stream.read(&mut buf)?;
+    stream.set_read_timeout(Some(std::time::Duration::from_secs(3)))?;
+    let mut n = 0;
+    while n < buf.len() && !buf[..n].windows(4).any(|w| w == b"\r\n\r\n") {
+        let got = stream.read(&mut buf[n..])?;
+        if got == 0 {
+            return Ok(());
+        }
+        n += got;
+    }
     let req = String::from_utf8_lossy(&buf[..n]);
     let mut lines = req.lines();
     let first = lines.next().unwrap_or("");
     let (method, path) = split_request(first);
+    if !local_request(&req, method, &stream.local_addr()?.to_string()) {
+        return Ok(());
+    }
+    if method == "POST"
+        && let Some(action) = path.strip_prefix("/jobs/")
+    {
+        let state = panel.state.lock().expect("panel state").clone();
+        let result = if state.phase == "running" && state.codex_tasks {
+            atlink_cli::codex::panel_tasks(&crate::default_state_dir(), &state.project_dir, action)
+                .ok()
+        } else {
+            None
+        };
+        return write_response(
+            &mut stream,
+            "application/json; charset=utf-8",
+            &result.unwrap_or_default().to_string(),
+        );
+    }
     if method == "GET" && path == "/" {
         return write_response(&mut stream, "text/html; charset=utf-8", PAGE);
     }
@@ -161,7 +220,7 @@ fn split_request(line: &str) -> (&str, &str) {
 
 fn write_response(stream: &mut TcpStream, content_type: &str, body: &str) -> std::io::Result<()> {
     let response = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Frame-Options: DENY\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
     stream.write_all(response.as_bytes())
@@ -171,6 +230,7 @@ fn status_json(panel: &Panel) -> String {
     let state = panel.state.lock().expect("panel state");
     serde_json::json!({
         "phase": state.phase,
+        "codexTasks":state.codex_tasks,
         "message": state.message,
         "userCode": state.user_code,
         "confirmUrl": state.confirm_url,
@@ -287,6 +347,11 @@ const PAGE: &str = r##"<!doctype html>
       text-align: center;
     }
     .actions { display: flex; flex-wrap: wrap; gap: 0.6rem; }
+    #jobs { margin-top: 1rem; }
+    #rules:not(:empty) { margin-top: 1.2rem; color: var(--muted); line-height: 1.65; font: 0.94rem/1.65 system-ui, sans-serif; }
+    #rules details { border-top: 1px solid var(--line); padding: 0.9rem 0; margin-top: 0.65rem; }
+    #rules summary { color: var(--green); cursor: pointer; font-weight: 600; }
+    #rules p { padding: .75rem; border-radius: .6rem; background: var(--paper); color: var(--ink); }
     #agents { margin-bottom: 1.1rem; }
     button, a.button {
       appearance: none;
@@ -345,6 +410,8 @@ const PAGE: &str = r##"<!doctype html>
       <div class="actions">
         <a class="button primary" href="https://my.at.cn" target="_blank" rel="noreferrer">打开 my.at.cn</a>
       </div>
+      <button id="jobs" class="ghost" hidden>查看定时任务</button>
+      <div id="rules" aria-live="polite" style="overflow-wrap:anywhere;text-align:left"></div>
     </section>
   </main>
   <script>
@@ -356,8 +423,44 @@ const PAGE: &str = r##"<!doctype html>
     const mark = (n) => {
       for (let i = 1; i <= 4; i++) $("s" + i).classList.toggle("on", i <= n);
     };
+    function when(t) {
+      if(t.kind==="once_at") return new Date(t.atMs).toLocaleString();
+      if(t.kind==="fixed_interval") return "每 "+(t.everyMs/1000)+" 秒，从 "+new Date(t.anchorMs).toLocaleString()+" 起";
+      return (t.kind==="weekly"?"每周"+"一二三四五六日"[t.weekday-1]:"每天")+" "+t.hour+":"+String(t.minute).padStart(2,"0")+" · "+t.timezone;
+    }
+    async function review(action="list"){
+      const root=$("rules");
+      root.replaceChildren();
+      try {
+        const data=await fetch("/jobs/"+action,{method:"POST"}).then(r=>r.json());
+        if(!data) throw Error();
+        if(action!=="list") return review();
+        if(!data.tasks.length){root.textContent="当前文件夹暂无任务。可以在手机任务页创建草稿。";return}
+        root.textContent="当前文件夹 · "+$("folder").textContent+"。启用后将简报正文发送到 "+data.recipient+"，并允许追问。只读，每轮限时 300 秒，模型用量按实际计费。";
+        for(const t of data.tasks){
+          const el=document.createElement("details");
+          const head=document.createElement("summary");
+          head.textContent=({draft:"草稿",paused:"已暂停",enabled:"已启用",exhausted:"已结束"})[t.phase]+" · "+t.title;
+          const info=document.createElement("p");
+          info.style.whiteSpace="pre-wrap";
+          info.textContent=when(t.time)+(t.previous?" · 统计前一天":"")+" · 剩余 "+t.remaining+" 次\n"+t.instruction;
+          el.append(head,info);
+          if(t.phase!=="exhausted"){
+            const b=document.createElement("button");
+            const pause=t.phase==="enabled";
+            b.textContent=pause?"暂停任务":"确认启用并发送简报";
+            b.className=pause?"ghost":"primary";
+            b.onclick=()=>review((pause?"pause/":"enable/")+t.id+"/"+t.revision);
+            el.append(b);
+          }
+          root.append(el);
+        }
+      }catch{root.textContent="请确认电脑已连接，重新查看任务并核对状态。"}
+    }
+    $("jobs").onclick=()=>review();
     async function refresh() {
       const state = await fetch("/status").then((r) => r.json());
+      $("jobs").hidden=!state.codexTasks;
       $("message").textContent = state.message;
       $("folder").textContent = state.projectDir || "还没有选择文件夹";
       const agents = state.agents || [];

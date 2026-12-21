@@ -15,7 +15,15 @@ name = "atlink"
 path = "src/main.rs"
 
 [dependencies]
+jiff = "0.2.38"
+rusqlite.workspace = true
+sha2.workspace = true
+ureq.workspace = true
+
 atlink-client = { path = "../atlink-client" }
 atlink-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+tungstenite.workspace = true
