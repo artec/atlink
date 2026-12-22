@@ -128,6 +128,20 @@ fn run_live_smoke(label: &str, program: &str, args: &[&str], native_grok: bool) 
                 .and_then(|backend| backend.with_state(state_dir.clone(), scrubber.clone()))
                 .unwrap_or_else(|e| panic!("启动 Pi 专属后端失败：{e}")),
         )
+    } else if program == "dsh" && (args == ["acp"] || args == ["--profile", "acp"]) {
+        let projects = [("probe".into(), proj_dir.to_string_lossy().into_owned())];
+        Box::new(
+            atlink_cli::deepseek::DeepSeekBackend::new(program, &arg_vec, &projects, true)
+                .and_then(|backend| backend.with_state(state_dir.clone(), scrubber.clone()))
+                .unwrap_or_else(|e| panic!("启动 DeepSeek 专属后端失败：{e}")),
+        )
+    } else if program == "qodercli" && (args == ["--acp"] || args == ["acp"]) {
+        let projects = [("probe".into(), proj_dir.to_string_lossy().into_owned())];
+        Box::new(
+            atlink_cli::qoder::QoderBackend::new(program, &arg_vec, &projects, true)
+                .and_then(|backend| backend.with_state(state_dir.clone(), scrubber.clone()))
+                .unwrap_or_else(|e| panic!("启动 Qoder 专属后端失败：{e}")),
+        )
     } else {
         Box::new(
             StdioAcpBackend::spawn(program, &arg_vec, false)
@@ -338,6 +352,18 @@ fn live_gate6_opencode_acp_roundtrip() {
 #[ignore = "真机原生 RPC 联调：pi --mode rpc"]
 fn live_gate6_pi_rpc_roundtrip() {
     run_live_acp_smoke("pi-rpc", "pi", &["--mode", "rpc"]);
+}
+
+#[test]
+#[ignore = "真机外部 ACP 联调：dsh acp"]
+fn live_gate6_deepseek_acp_roundtrip() {
+    run_live_acp_smoke("deepseek-acp", "dsh", &["acp"]);
+}
+
+#[test]
+#[ignore = "真机外部 ACP 联调：qodercli --acp"]
+fn live_gate6_qoder_acp_roundtrip() {
+    run_live_acp_smoke("qoder-acp", "qodercli", &["--acp"]);
 }
 
 #[test]

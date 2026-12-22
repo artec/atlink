@@ -52,6 +52,8 @@ fn main() -> ExitCode {
         "gemini-tasks" => atlink_cli::gemini::tasks_cli(default_state_dir(), &args[1..]),
         "opencode-tasks" => atlink_cli::opencode::tasks_cli(default_state_dir(), &args[1..]),
         "pi-tasks" => atlink_cli::pi::tasks_cli(default_state_dir(), &args[1..]),
+        "deepseek-tasks" => atlink_cli::deepseek::tasks_cli(default_state_dir(), &args[1..]),
+        "qoder-tasks" => atlink_cli::qoder::tasks_cli(default_state_dir(), &args[1..]),
         "status" => cmd_status(&args[1..]),
         other => Err(format!(
             "未知子命令 `{other}`，请运行 `atlink --help` 查看用法"
@@ -84,6 +86,8 @@ fn print_help() {
            atlink gemini-tasks list | enable <id> | pause <id> [--state-dir <dir>]\n\
            atlink opencode-tasks list | enable <id> | pause <id> [--state-dir <dir>]\n\
            atlink pi-tasks list | enable <id> | pause <id> [--state-dir <dir>]\n\
+           atlink deepseek-tasks list | enable <id> | pause <id> [--state-dir <dir>]\n\
+           atlink qoder-tasks list | enable <id> | pause <id> [--state-dir <dir>]\n\
            atlink status [--state-dir <dir>]\n\
            atlink --version | --help",
         env!("CARGO_PKG_VERSION")
@@ -206,6 +210,8 @@ fn panel_connect(panel: Arc<panel::Panel>) -> Result<(), String> {
         "gemini" => Some(panel::TaskAgent::Gemini),
         "opencode" => Some(panel::TaskAgent::OpenCode),
         "pi" => Some(panel::TaskAgent::Pi),
+        "dsh" => Some(panel::TaskAgent::DeepSeek),
+        "qodercli" => Some(panel::TaskAgent::Qoder),
         _ => None,
     };
     let still_bound = BoundIdentity::load_from_dir(&state_dir)
@@ -465,6 +471,32 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     {
         Box::new(
             atlink_cli::pi::PiBackend::new(
+                &parsed.agent_cmd,
+                &parsed.agent_args,
+                &parsed.projects,
+                !parsed.strict_zero_hub_tcb,
+            )
+            .and_then(|b| b.with_state(cfg.state_dir.clone(), cfg.scrubber.clone()))
+            .map_err(|e| e.to_string())?,
+        )
+    } else if parsed.agent_cmd == "dsh"
+        && (parsed.agent_args == ["acp"] || parsed.agent_args == ["--profile", "acp"])
+    {
+        Box::new(
+            atlink_cli::deepseek::DeepSeekBackend::new(
+                &parsed.agent_cmd,
+                &parsed.agent_args,
+                &parsed.projects,
+                !parsed.strict_zero_hub_tcb,
+            )
+            .and_then(|b| b.with_state(cfg.state_dir.clone(), cfg.scrubber.clone()))
+            .map_err(|e| e.to_string())?,
+        )
+    } else if parsed.agent_cmd == "qodercli"
+        && (parsed.agent_args == ["--acp"] || parsed.agent_args == ["acp"])
+    {
+        Box::new(
+            atlink_cli::qoder::QoderBackend::new(
                 &parsed.agent_cmd,
                 &parsed.agent_args,
                 &parsed.projects,

@@ -16,6 +16,8 @@ pub enum TaskAgent {
     Gemini,
     OpenCode,
     Pi,
+    DeepSeek,
+    Qoder,
 }
 
 /// 连接页当前状态，供浏览器轮询。
@@ -92,9 +94,17 @@ impl BindInteraction for PanelBindInteraction {
     }
 }
 
+/// 本机连接页默认监听端口。
+const DEFAULT_PANEL_PORT: u16 = 9527;
+
+fn bind_panel_listener(port: u16) -> Result<TcpListener, String> {
+    TcpListener::bind(("127.0.0.1", port))
+        .map_err(|e| format!("无法打开连接页（127.0.0.1:{port}）：{e}"))
+}
+
 /// 启动只监听本机的连接页，并打开浏览器。
 pub fn serve_panel(panel: Arc<Panel>) -> Result<(), String> {
-    let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| format!("无法打开连接页：{e}"))?;
+    let listener = bind_panel_listener(DEFAULT_PANEL_PORT)?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     let url = format!("http://127.0.0.1:{port}/");
     open_browser(&url);
@@ -125,9 +135,9 @@ fn local_request(req: &str, method: &str, addr: &str) -> bool {
 }
 #[test]
 fn local_only() {
-    let addr = "127.0.0.1:7823";
+    let addr = "127.0.0.1:9527";
     let r =
-        "POST /jobs/list HTTP/1.1\r\nHost: 127.0.0.1:7823\r\nOrigin: http://127.0.0.1:7823\r\n\r\n";
+        "POST /jobs/list HTTP/1.1\r\nHost: 127.0.0.1:9527\r\nOrigin: http://127.0.0.1:9527\r\n\r\n";
     assert!(local_request(r, "POST", addr));
     assert!(!local_request(
         &r.replace("http://127.0.0.1", "https://other.example"),
@@ -139,6 +149,18 @@ fn local_only() {
         "GET",
         addr
     ));
+}
+
+#[test]
+fn default_panel_port_is_9527_and_reports_conflict() {
+    assert_eq!(DEFAULT_PANEL_PORT, 9527);
+    let occupied = bind_panel_listener(0).expect("bind ephemeral port");
+    let port = occupied.local_addr().expect("local addr").port();
+    let err = bind_panel_listener(port).expect_err("occupied port should fail");
+    assert!(
+        err.contains(&format!("127.0.0.1:{port}")),
+        "unexpected err: {err}"
+    );
 }
 
 fn handle(mut stream: TcpStream, panel: Arc<Panel>) -> std::io::Result<()> {
@@ -202,6 +224,18 @@ fn handle(mut stream: TcpStream, panel: Arc<Panel>) -> std::io::Result<()> {
                 )
                 .ok(),
                 Some(TaskAgent::Pi) => atlink_cli::pi::panel_tasks(
+                    &crate::default_state_dir(),
+                    &state.project_dir,
+                    action,
+                )
+                .ok(),
+                Some(TaskAgent::DeepSeek) => atlink_cli::deepseek::panel_tasks(
+                    &crate::default_state_dir(),
+                    &state.project_dir,
+                    action,
+                )
+                .ok(),
+                Some(TaskAgent::Qoder) => atlink_cli::qoder::panel_tasks(
                     &crate::default_state_dir(),
                     &state.project_dir,
                     action,
