@@ -31,6 +31,11 @@ fn approval(v: &Value, request: PermissionRequester<'_>) -> Result<bool> {
     })?;
     Ok(choice == "accept")
 }
+// 旧版 app-server 没有 phase。已标明阶段时只认可最终回答。
+pub(super) fn is_answer(item: &Value) -> bool {
+    item["type"] == "agentMessage" && (item["phase"].is_null() || item["phase"] == "final_answer")
+}
+
 pub(super) fn input(p: &Value) -> Result<Value> {
     let mut blocks = vec![];
     for b in p["prompt"].as_array().ok_or_else(error)? {
@@ -51,6 +56,38 @@ pub(super) fn input(p: &Value) -> Result<Value> {
     }
     Ok(params)
 }
+fn respond(
+    rpc: &mut Rpc,
+    v: &Value,
+    stopped: &impl Fn() -> bool,
+    permission: PermissionRequester<'_>,
+) -> Result<()> {
+    if !matches!(
+        v["method"].as_str(),
+        Some("item/commandExecution/requestApproval" | "item/fileChange/requestApproval")
+    ) {
+        return rpc.reject(v);
+    }
+    // 限定决策时只使用本次给出的选项，不扩大授权范围。
+    let choices = &v["params"]["availableDecisions"];
+    let offered = |choice: &str| {
+        choices.is_null()
+            || choices
+                .as_array()
+                .is_some_and(|items| items.iter().any(|d| d == choice))
+    };
+    let no = if offered("decline") {
+        "decline"
+    } else if offered("cancel") {
+        "cancel"
+    } else {
+        return rpc.reject(v);
+    };
+    let yes =
+        offered("accept") && !stopped() && approval(v, permission).unwrap_or(false) && !stopped();
+    rpc.send(json!({"id":v["id"],"result":{"decision":if yes{"accept"}else{no}}}))
+}
+
 pub(super) fn run(
     rpc: &mut Rpc,
     params: Value,
@@ -98,18 +135,10 @@ pub(super) fn run(
         }
         last_activity = Instant::now();
         if v.get("id").is_some() {
-            if matches!(
-                v["method"].as_str(),
-                Some("item/commandExecution/requestApproval" | "item/fileChange/requestApproval")
-            ) {
-                let yes =
-                    !stopped() && approval(&v, &mut permission).unwrap_or(false) && !stopped();
-                rpc.send(
-                    json!({"id":v["id"],"result":{"decision":if yes{"accept"}else{"decline"}}}),
-                )?;
-            } else {
-                rpc.reject(&v)?
-            }
+            respond(rpc, &v, &stopped, &mut permission)?;
+            continue;
+        }
+        if stopped() && v["method"] != "turn/completed" {
             continue;
         }
         stream.update(id, &v, emit);
@@ -117,9 +146,7 @@ pub(super) fn run(
             Some("item/started") if p["item"]["type"] == "commandExecution" => {
                 emit(TurnStreamEvent::ProgressStep("正在执行命令".into()))
             }
-            Some("item/completed")
-                if p["item"]["type"] == "agentMessage" && p["item"]["phase"] != "commentary" =>
-            {
+            Some("item/completed") if is_answer(&p["item"]) => {
                 answer = p["item"]["text"].as_str().map(String::from);
             }
             Some("turn/completed") if p["turn"]["id"] == turn => {

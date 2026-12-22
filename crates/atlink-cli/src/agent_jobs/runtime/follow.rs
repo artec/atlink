@@ -71,7 +71,10 @@ impl Jobs {
     ) -> Result<String> {
         let c = self.current()?;
         let q: FollowupTarget = serde_json::from_value(target.clone())?;
-        let sid = p["sessionId"].as_str().filter(|s| !s.is_empty()).ok_or_else(error)?;
+        let sid = p["sessionId"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(error)?;
         if sid != format!("briefing-{}", q.source_event_id)
             || p["_meta"].get(CAP_ATTACHMENTS).is_some()
         {
@@ -98,18 +101,13 @@ impl Jobs {
         cancel.begin(sid);
         let mut answer = String::new();
         let stop = || cancel.stopped() || !self.allowed(&c, &k, &t);
-        let r = self.runner.run(
-            &t.root,
-            &text,
-            &stop,
-            &mut |e| {
-                if let TurnStreamEvent::TextDelta(v) = &e {
-                    answer = v.clone()
-                } else if !matches!(e, TurnStreamEvent::SessionUpdate(_)) {
-                    emit(e)
-                }
-            },
-        );
+        let r = self.runner.run(&t.root, &text, &stop, &mut |e| {
+            if let TurnStreamEvent::TextDelta(v) = &e {
+                answer = v.clone()
+            } else if !matches!(e, TurnStreamEvent::SessionUpdate(_)) {
+                emit(e)
+            }
+        });
         cancel.end();
         if matches!(r.as_deref(), Ok("end_turn")) {
             self.report(&c, &q)?;

@@ -296,13 +296,22 @@ fn live_gate6_opencode_acp_roundtrip() {
 #[test]
 #[ignore = "真机外部 ACP 联调：grok agent stdio"]
 fn live_gate6_grok_acp_roundtrip() {
-    run_live_smoke("grok-native", "grok", &["--no-auto-update", "agent", "stdio"], true);
+    run_live_smoke(
+        "grok-native",
+        "grok",
+        &["--no-auto-update", "agent", "stdio"],
+        true,
+    );
 }
 
 #[test]
 #[ignore = "由 claude_local.py 启动本地模拟 Messages 服务"]
 fn local_claude_roundtrip() {
-    assert!(std::env::var("ANTHROPIC_BASE_URL").unwrap().starts_with("http://127.0.0.1:"));
+    assert!(
+        std::env::var("ANTHROPIC_BASE_URL")
+            .unwrap()
+            .starts_with("http://127.0.0.1:")
+    );
     assert_eq!(std::env::var("ANTHROPIC_API_KEY").unwrap(), "test-only");
     run_live_smoke("claude-native", "claude", &[], false);
 }

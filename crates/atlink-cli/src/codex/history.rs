@@ -71,7 +71,7 @@ fn pair(t: &Value, seq: u64) -> Option<HistoryTurn> {
                     .and_then(|id| id.strip_prefix("atlink:"))
                     .map(String::from);
             }
-            "agentMessage" if item["phase"] != "commentary" => answer = item["text"].as_str(),
+            "agentMessage" if turn::is_answer(item) => answer = item["text"].as_str(),
             _ => {}
         }
     }
@@ -95,7 +95,11 @@ pub(super) fn page(
     cwd: &str,
     live: impl Fn() -> bool,
 ) -> Result<HistoryPage> {
+    if !live() {
+        return Err(error());
+    }
     read(rpc, &q.session_id, cwd)?;
+    let mut seen = std::collections::HashSet::new();
     let mut turns = std::collections::VecDeque::new();
     let mut cursor = Value::Null;
     let mut seq = 0;
@@ -105,6 +109,9 @@ pub(super) fn page(
             return Err(error());
         }
         let data=rpc.call("thread/turns/list",json!({"threadId":q.session_id,"cursor":cursor,"limit":20,"itemsView":"full","sortDirection":"asc"}))?;
+        if !live() {
+            return Err(error());
+        }
         for t in data["data"].as_array().ok_or_else(error)? {
             seq += 1;
             if q.before_seq.is_some_and(|s| seq >= s) {
@@ -122,7 +129,7 @@ pub(super) fn page(
         if next.is_null() {
             break;
         }
-        if next == &cursor {
+        if !seen.insert(next.as_str().ok_or_else(error)?.to_owned()) {
             return Err(error());
         }
         cursor = next.clone();
@@ -203,4 +210,13 @@ fn hide_only_injected_attachment_blocks() {
     assert_eq!(pair(&t, 1).unwrap().question, "summarize");
     t["items"][0]["clientId"] = Value::Null;
     assert!(pair(&t, 1).unwrap().question.contains("secrets"));
+}
+
+#[test]
+fn unfinished_and_unrecognized_phases_are_not_history() {
+    let mut t = json!({"status":"completed","items":[{"type":"userMessage","content":[{"type":"text","text":"question"}]},{"type":"agentMessage","phase":"draft","text":"partial"}]});
+    assert!(pair(&t, 1).is_none());
+    t["items"][1]["phase"] = json!("final_answer");
+    t["status"] = json!("interrupted");
+    assert!(pair(&t, 1).is_none());
 }

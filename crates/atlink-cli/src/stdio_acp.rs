@@ -140,7 +140,7 @@ impl StdioAcpBackend {
         self.write_frame(&JsonRpcFrame::request(id.clone(), method, params))?;
         loop {
             let frame = self.read_next_jsonrpc(None)?;
-            if frame.id.as_ref() == Some(&id) {
+            if frame.method.is_none() && frame.id.as_ref() == Some(&id) {
                 return extract_rpc_result(method, frame);
             }
         }
@@ -241,26 +241,40 @@ impl AgentBackend for StdioAcpBackend {
         request_permission: PermissionRequester<'_>,
     ) -> Result<String, ClientError> {
         let id = self.alloc_id();
+        let sid = params["sessionId"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| ClientError::Backend("缺少目标会话".into()))?
+            .to_owned();
         self.write_frame(&JsonRpcFrame::request(id.clone(), "session/prompt", params))?;
         loop {
             let mut beat = || emit_event(TurnStreamEvent::Heartbeat);
             let frame = self.read_next_jsonrpc(Some(&mut beat))?;
-            if frame.id.as_ref() == Some(&id) {
+            if frame.method.is_none() && frame.id.as_ref() == Some(&id) {
                 let res = extract_rpc_result("session/prompt", frame)?;
                 let stop_reason = res
                     .get("stopReason")
                     .and_then(Value::as_str)
-                    .unwrap_or("end_turn")
+                    .filter(|s| !s.trim().is_empty())
+                    .ok_or_else(|| ClientError::Backend("外部 ACP 缺少 stopReason".into()))?
                     .to_string();
                 return Ok(stop_reason);
             }
+            let matches = frame.params.as_ref().is_some_and(|p| p["sessionId"] == sid);
             match frame.method.as_deref() {
-                Some("session/update") => {
+                Some("session/update") if matches => {
                     let update_params = frame.params.unwrap_or(Value::Null);
                     emit_acp_update_events(&update_params, emit_event);
                 }
                 Some("session/request_permission") => {
-                    self.handle_child_permission_request(frame, request_permission)?;
+                    if matches {
+                        self.handle_child_permission_request(frame, request_permission)?;
+                    } else if let Some(id) = frame.id {
+                        self.write_frame(&JsonRpcFrame::success(
+                            id,
+                            json!({"outcome":{"outcome":"cancelled"}}),
+                        ))?;
+                    }
                 }
                 _ => {}
             }

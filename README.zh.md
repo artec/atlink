@@ -4,13 +4,21 @@
 
 面向本机 AI Agent 的开放反向拨号 ACP 协议、Sans-I/O Rust 协议核心、阻塞本机客户端与通用桥接 CLI。
 
+## ATLink 0.2.0
+
+Codex、Claude Code 和 Grok 的专属适配器支持选择项目与会话、按需读取历史问答、传送附件、运行定时任务和生成简报。客户端加强了会话与轮次校验，自动撤销过期审批，并在重连补交回复时核对回执。
+
+- **协议**仍为 ATLink v0。通用 ACP 桥接器要求会话更新携带正确的 `sessionId`，提问结束时须返回非空的 `stopReason`。
+- **Rust 接入**直接构造 `WorkerOutbound::PermissionRequest` 时，须传入 `expires_at_ms`，即审批截止时刻的 Unix 毫秒时间戳。解构时可读取该字段或用 `..` 忽略。
+- **npm 安装**主包与四个平台包精确匹配同一版本。`@artec/atlink-web` 独立维护版本。
+
 ## 把电脑上的助手接到 my.at.cn
 
 Claude Code 可直接连接本机 CLI，选择项目和会话、续聊、读取问答、审批工具、接收附件和运行定时简报。详见 [Claude Code 接入说明](docs/claude.md)。
 
 使用 Codex 可直接连接官方 CLI，选择项目和会话、续聊、读取历史、发送附件，并在电脑上批准定时任务和简报追问。详见 [Codex 接入说明](docs/codex.md)。
 
-Grok 可直接复用原生 ACP 连接，本版已用 Grok 1.0.116 完成真实全链路验证。详见 [Grok 接入说明](docs/grok.md)。
+Grok 可直接连接官方 CLI，选择项目和会话、续聊、读取历史、审批工具、发送附件，并在电脑上批准定时任务和简报追问。详见 [Grok 接入说明](docs/grok.md)。
 
 Codex 只是下面的例子。连接页会列出这台电脑上已经装好的助手，你点哪一个，就连接哪一个。
 

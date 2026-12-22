@@ -9,17 +9,10 @@ mod rpc;
 mod runner;
 mod turn;
 
-pub fn tasks_cli(
-    dir: std::path::PathBuf,
-    args: &[String],
-) -> std::result::Result<(), String> {
+pub fn tasks_cli(dir: std::path::PathBuf, args: &[String]) -> std::result::Result<(), String> {
     agent_jobs::tasks_cli(JobKind::Codex, dir, args)
 }
-pub fn panel_tasks(
-    dir: &Path,
-    root: &str,
-    path: &str,
-) -> agent_jobs::Result<Value> {
+pub fn panel_tasks(dir: &Path, root: &str, path: &str) -> agent_jobs::Result<Value> {
     agent_jobs::panel_tasks(JobKind::Codex, dir, root, path)
 }
 use atlink_client::{
@@ -220,6 +213,9 @@ fn read(rpc: &mut Rpc, id: &str, cwd: &str) -> Result<Value> {
     let thread =
         rpc.call("thread/read", json!({"threadId":id,"includeTurns":false}))?["thread"].take();
     check(&thread, id, cwd)?;
+    if thread["ephemeral"] == true {
+        return Err(error());
+    }
     Ok(thread)
 }
 fn resume(rpc: &mut Rpc, id: &str, cwd: &str) -> Result<()> {
@@ -236,7 +232,7 @@ fn resume(rpc: &mut Rpc, id: &str, cwd: &str) -> Result<()> {
     }
     let r = rpc.call("thread/resume", json!({"threadId":id,"excludeTurns":true}))?;
     check(&r["thread"], id, cwd)?;
-    if r["thread"]["status"]["type"] != "idle" {
+    if r["thread"]["ephemeral"] == true || r["thread"]["status"]["type"] != "idle" {
         return Err(error());
     }
     rpc.subscribed.insert(id.to_owned());
@@ -273,7 +269,14 @@ impl AgentBackend for CodexBackend {
         let thread = &r["thread"];
         let id = field(thread, "id")?;
         check(thread, id, &cwd)?;
-        self.rpc()?.subscribed.insert(id.into());
+        if thread["ephemeral"] == true {
+            return Err(error());
+        }
+        self.rpc
+            .as_mut()
+            .ok_or_else(error)?
+            .subscribed
+            .insert(id.into());
         self.cfg
             .empty
             .lock()
@@ -345,7 +348,8 @@ impl AgentBackend for CodexBackend {
             turn::run(rpc, params, || cancel.stopped(), emit, permission)
         });
         *cancel.0.lock().unwrap() = None;
-        if matches!(result.as_deref(), Ok("end_turn")) {
+        // 首轮即使被中断，也可能已经落盘，后续历史应由 app-server 判断。
+        if result.is_ok() {
             self.cfg.empty.lock().unwrap().remove(id);
         }
         if result.is_err() {

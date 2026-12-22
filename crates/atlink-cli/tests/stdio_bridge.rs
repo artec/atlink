@@ -124,3 +124,50 @@ for raw in sys.stdin:
         "长思考期间必须持续刷新心跳防误触 Pong 自断，实际心跳次数：{heartbeats}"
     );
 }
+
+#[test]
+fn foreign_updates_and_reverse_rpc_id_collision_do_not_complete_this_turn() {
+    let script = r#"
+import sys,json
+rid=json.loads(sys.stdin.readline())["id"]
+def send(**kwargs):
+    print(json.dumps(dict(jsonrpc="2.0",**kwargs)),flush=True)
+for sid in ["other",None]:
+    send(method="session/update",params=dict(sessionId=sid,update=dict(sessionUpdate="agent_message_chunk",content="foreign")))
+    send(method="session/request_permission",id=rid,params=dict(sessionId=sid))
+    assert json.loads(sys.stdin.readline())["result"]["outcome"]["outcome"]=="cancelled"
+send(method="session/update",params=dict(sessionId="mine",update=dict(sessionUpdate="agent_message_chunk",content="correct")))
+send(id=rid,result=dict(stopReason="end_turn"))
+"#;
+    let mut b = StdioAcpBackend::spawn("python3", &["-uc".into(), script.into()], false).unwrap();
+    let mut texts = vec![];
+    b.run_prompt(
+        json!({"sessionId":"mine"}),
+        &mut |event| {
+            if let TurnStreamEvent::TextDelta(t) = event {
+                texts.push(t)
+            }
+        },
+        &mut |_| panic!("foreign permission"),
+    )
+    .unwrap();
+    assert_eq!(texts, ["correct"]);
+}
+
+#[test]
+fn missing_stop_reason_never_means_success() {
+    let script = r#"
+import sys,json
+rid=json.loads(sys.stdin.readline())["id"]
+print(json.dumps(dict(jsonrpc="2.0",id=rid,result={})),flush=True)
+"#;
+    let mut b = StdioAcpBackend::spawn("python3", &["-uc".into(), script.into()], false).unwrap();
+    assert!(
+        b.run_prompt(
+            json!({"sessionId":"s"}),
+            &mut |_| {},
+            &mut |_| unreachable!()
+        )
+        .is_err()
+    );
+}

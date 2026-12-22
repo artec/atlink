@@ -34,7 +34,7 @@ impl ControlHandle for Config {
             return Err(unavailable);
         }
         let cwd = self.projects.get(&q.project_id).ok_or(unavailable)?;
-        if self.empty.lock().unwrap().get(&q.session_id) == Some(cwd) {
+        if self.fresh(&q.session_id, cwd) {
             return Ok(HistoryPage {
                 project_id: q.project_id,
                 session_id: q.session_id,
@@ -176,12 +176,9 @@ impl Transcript {
             }
             self.seq += 1;
             self.pending = Some((field(v, "uuid")?.into(), question, at));
-        } else if v["isApiErrorMessage"] != true
-            && matches!(
-                v["message"]["stop_reason"].as_str(),
-                Some("end_turn" | "stop_sequence")
-            )
-        {
+        } else if v["isApiErrorMessage"] == true {
+            self.pending = None;
+        } else if completed(&v["message"]) {
             let answer = text(v);
             if !answer.trim().is_empty()
                 && let Some((uid, question, asked_at_ms)) = self.pending.take()
@@ -196,6 +193,10 @@ impl Transcript {
                     delivery_id: Some(uid),
                 });
             }
+        } else if !v["message"]["stop_reason"].is_null()
+            && v["message"]["stop_reason"] != "tool_use"
+        {
+            self.pending = None;
         }
         Ok(())
     }
@@ -345,5 +346,20 @@ impl Config {
         rows.sort_by_key(|m| std::cmp::Reverse(m.last_activity_ms));
         rows.truncate(500);
         Ok(rows)
+    }
+}
+
+#[test]
+fn failed_turn_does_not_claim_a_later_answer() {
+    let mut t = Transcript::default();
+    let user = json!({"type":"user","cwd":"p","sessionId":"s","uuid":"u","message":{"content":"question"}});
+    let answer = json!({"type":"assistant","cwd":"p","sessionId":"s","message":{"content":"late","stop_reason":"end_turn"}});
+    for reason in ["max_tokens", "refusal"] {
+        t.add(&user, "p", "s").unwrap();
+        let mut partial = answer.clone();
+        partial["message"]["stop_reason"] = json!(reason);
+        t.add(&partial, "p", "s").unwrap();
+        t.add(&answer, "p", "s").unwrap();
+        assert!(t.turns.is_empty());
     }
 }

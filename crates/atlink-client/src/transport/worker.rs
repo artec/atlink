@@ -110,6 +110,7 @@ pub enum WorkerOutbound {
     /// 需由 WS 线程签名并注册单飞槽位的权限请求。
     PermissionRequest {
         request: BackendPermissionRequest,
+        expires_at_ms: u64,
         reply_tx: SyncSender<Result<String, ClientError>>,
     },
     /// 单轮 `session/prompt` 执行完成，携带独立累积的 `TurnFinalizedParams`。
@@ -275,6 +276,9 @@ fn execute_prompt_job(
                 progress_ring.push_step(scrubber.scrub_text(&step));
             }
             TurnStreamEvent::SessionUpdate(raw_update) => {
+                if raw_update["sessionId"] != job.session_id {
+                    return;
+                }
                 let clean = scrubber.scrub_json(&raw_update);
                 let _ = out_tx.send(WorkerOutbound::SessionUpdate(clean));
             }
@@ -283,14 +287,18 @@ fn execute_prompt_job(
 
     let mut request_perm = |req: BackendPermissionRequest| -> Result<String, ClientError> {
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
-        let timeout_ms = req.ttl_ms.max(1_000);
+        if req.session_id != job.session_id {
+            return Err(ClientError::Backend("审批会话不匹配".into()));
+        }
+        let expires_at_ms = now_epoch_ms().saturating_add(req.ttl_ms.max(1_000));
         out_tx
             .send(WorkerOutbound::PermissionRequest {
                 request: req,
+                expires_at_ms,
                 reply_tx,
             })
             .map_err(|_| ClientError::Backend("WS 通道已关闭，无法发送权限请求".into()))?;
-        wait_permission_reply_with_heartbeat(&reply_rx, heartbeat, timeout_ms)
+        wait_permission_reply_with_heartbeat(&reply_rx, heartbeat, expires_at_ms)
     };
 
     match backend.run_prompt(job.params, &mut emit_event, &mut request_perm) {
@@ -323,15 +331,14 @@ fn execute_prompt_job(
 fn wait_permission_reply_with_heartbeat(
     reply_rx: &Receiver<Result<String, ClientError>>,
     heartbeat: &WorkerHeartbeat,
-    timeout_ms: u64,
+    deadline: u64,
 ) -> Result<String, ClientError> {
-    let deadline = now_epoch_ms().saturating_add(timeout_ms);
     loop {
         heartbeat.beat();
         match reply_rx.recv_timeout(Duration::from_millis(50)) {
             Ok(res) => return res,
             Err(RecvTimeoutError::Timeout) => {
-                if now_epoch_ms() > deadline {
+                if now_epoch_ms() >= deadline {
                     return Err(ClientError::Backend("等待权限审批超时".into()));
                 }
             }

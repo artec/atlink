@@ -114,6 +114,7 @@ for line in sys.stdin:
  p=v.get('params',{})
  sid=p.get('threadId','new')
  thread=dict(id=sid,cwd=cwd,status=dict(type='active' if sid=='busy' else 'idle'))
+ if sid=='temporary':thread['ephemeral']=True
  if m=='initialized':continue
  if m=='initialize':result={}
  elif m in ['thread/start','thread/read','thread/resume']:result=dict(thread=thread)
@@ -122,20 +123,29 @@ for line in sys.stdin:
  elif m=='thread/turns/list':
   items=[dict(type='userMessage',content=[dict(type='text',text='question')]),dict(type='agentMessage',phase='commentary',text='private'),dict(type='commandExecution',text='never'),dict(type='agentMessage',phase='final_answer',text='answer')]
   result=dict(data=[dict(items=items,status='completed'),dict(items=items,status='failed'),dict(items=items,status='completed')])
+  if sid=='cycle':
+   seen=globals().get('seen',0)+1
+   if seen<=3:result['nextCursor']='A' if seen%2 else 'B'
  elif m=='turn/start':
   send(id=v['id'],result=dict(turn=dict(id='t')))
   if p['input'][0]['text']=='stop':continue
   meta=dict(threadId=sid,turnId='t',itemId='i')
+  text=p['input'][0]['text']
+  if text=='restricted':meta['availableDecisions']=['decline','cancel']
   send(id=81,method='item/commandExecution/requestApproval',params=dict(meta,command='pwd'))
   assert json.loads(sys.stdin.readline())['result']['decision']=='decline'
+  if text=='late':
+   assert json.loads(sys.stdin.readline())['method']=='turn/interrupt'
   send(method='item/started',params=dict(meta,item=dict(type='agentMessage',id='i',phase='final_answer')))
   send(method='item/agentMessage/delta',params=dict(meta,delta='hello '))
   for target,turn in [(sid,'t'),('foreign','t'),(sid,'stale')]:
    send(method='item/completed',params=dict(threadId=target,turnId=turn,item=dict(type='agentMessage',text=target+turn)))
+  if text=='phase':
+   send(method='item/completed',params=dict(meta,item=dict(type='agentMessage',phase='draft',text='unfinished')))
   send(method='turn/completed',params=dict(threadId=sid,turn=dict(id='t',status='completed')))
   continue
  elif m=='turn/interrupt':
-  assert p==dict(threadId='a',turnId='t')
+  assert p in [dict(threadId='a',turnId='t'),dict(threadId='new',turnId='t')]
   send(method='turn/completed',params=dict(threadId=sid,turn=dict(id='t',status='interrupted')))
   continue
  else:raise Exception(m)
@@ -251,4 +261,93 @@ fn history_scope_and_cursor() {
     let p = history::page(rpc, q, &cwd, || true).unwrap();
     assert_eq!(p.turns[0].seq, 1);
     assert_eq!(p.next_before_seq, None);
+}
+
+#[test]
+fn cancellation_during_approval_suppresses_late_drafts() {
+    let (mut b, cwd) = fixture();
+    b.list_sessions(&cwd).unwrap();
+    let cancel = b.cancel_handle();
+    let result = b
+        .run_prompt(
+            json!({"sessionId":"a","prompt":[{"type":"text","text":"late"}]}),
+            &mut |e| assert!(matches!(e, TurnStreamEvent::Heartbeat)),
+            &mut |_| {
+                cancel.cancel_session("a");
+                Ok("accept".into())
+            },
+        )
+        .unwrap();
+    assert_eq!(result, "cancelled");
+}
+#[test]
+fn approval_respects_available_decisions() {
+    let (mut b, cwd) = fixture();
+    b.list_sessions(&cwd).unwrap();
+    b.run_prompt(
+        json!({"sessionId":"a","prompt":[{"type":"text","text":"restricted"}]}),
+        &mut |_| {},
+        &mut |_| panic!("没有提供单次允许"),
+    )
+    .unwrap();
+}
+#[test]
+fn unknown_phase_cannot_replace_answer() {
+    let (mut b, cwd) = fixture();
+    b.list_sessions(&cwd).unwrap();
+    let mut answer = String::new();
+    b.run_prompt(
+        json!({"sessionId":"a","prompt":[{"type":"text","text":"phase"}]}),
+        &mut |e| {
+            if let TurnStreamEvent::TextDelta(s) = e {
+                answer += &s
+            }
+        },
+        &mut |_| Ok("decline".into()),
+    )
+    .unwrap();
+    assert_eq!(answer, "at");
+}
+#[test]
+fn cyclic_history_cursor_and_expired_authority_are_rejected() {
+    let (mut b, cwd) = fixture();
+    let rpc = b.rpc().unwrap();
+    assert!(history::page(rpc, query("cycle"), &cwd, || true).is_err());
+    let checks = std::cell::Cell::new(0);
+    assert!(
+        history::page(rpc, query("a"), &cwd, || {
+            checks.set(checks.get() + 1);
+            checks.get() <= 2
+        })
+        .is_err()
+    );
+}
+#[test]
+fn ephemeral_thread_is_not_a_user_session() {
+    let (mut b, cwd) = fixture();
+    assert!(
+        b.load_or_resume_session("session/load", json!({"cwd":cwd,"sessionId":"temporary"}))
+            .is_err()
+    );
+}
+
+#[test]
+fn first_interruption_does_not_permanently_mask_history() {
+    let (mut b, cwd) = fixture();
+    b.create_session(json!({"cwd":cwd})).unwrap();
+    assert!(b.cfg.empty.lock().unwrap().contains_key("new"));
+    let cancel = b.cancel_handle();
+    let r = b
+        .run_prompt(
+            json!({"sessionId":"new","prompt":[{"type":"text","text":"stop"}]}),
+            &mut |e| {
+                if matches!(e, TurnStreamEvent::Heartbeat) {
+                    cancel.cancel_session("new")
+                }
+            },
+            &mut |_| panic!(),
+        )
+        .unwrap();
+    assert_eq!(r, "cancelled");
+    assert!(!b.cfg.empty.lock().unwrap().contains_key("new"));
 }

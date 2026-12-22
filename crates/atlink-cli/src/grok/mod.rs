@@ -3,9 +3,9 @@ pub(crate) mod files;
 mod history;
 mod rpc;
 mod runner;
-mod turn;
 #[cfg(test)]
 mod tests;
+mod turn;
 
 use crate::agent_jobs::{self, FollowupCancel, JobKind};
 use atlink_client::{
@@ -17,8 +17,8 @@ use atlink_core::{
     wire::{
         CAP_PROJECTS_LIST, CAP_SESSION_RESUME, CAP_SESSIONS_LIST,
         ext::{
-            CAP_ACTIVITY_PUBLISH, CAP_ATTACHMENTS, CAP_BRIEFINGS_FOLLOWUP,
-            CAP_SCHEDULES_DRAFT, CAP_SESSION_HISTORY, HistoryPage, HistoryRequest, HistoryTurn,
+            CAP_ACTIVITY_PUBLISH, CAP_ATTACHMENTS, CAP_BRIEFINGS_FOLLOWUP, CAP_SCHEDULES_DRAFT,
+            CAP_SESSION_HISTORY, HistoryPage, HistoryRequest, HistoryTurn,
         },
     },
 };
@@ -64,10 +64,7 @@ fn turn_count(result: &Value) -> Option<u64> {
     result["_meta"]["x.ai/session/turnCount"].as_u64()
 }
 
-pub fn tasks_cli(
-    dir: std::path::PathBuf,
-    args: &[String],
-) -> std::result::Result<(), String> {
+pub fn tasks_cli(dir: std::path::PathBuf, args: &[String]) -> std::result::Result<(), String> {
     agent_jobs::tasks_cli(JobKind::Grok, dir, args)
 }
 pub fn panel_tasks(dir: &Path, root: &str, path: &str) -> Result<Value> {
@@ -89,14 +86,22 @@ impl Config {
     }
     fn allowed(&self, cwd: &str) -> Result<String> {
         let path = canonical(cwd)?;
-        self.projects.values().find(|v| ***v == path).cloned().ok_or_else(error)
+        self.projects
+            .values()
+            .find(|v| ***v == path)
+            .cloned()
+            .ok_or_else(error)
     }
 }
 #[derive(Default)]
 struct Cancel(Mutex<Option<(String, bool)>>);
 impl Cancel {
     fn stopped(&self) -> bool {
-        self.0.lock().unwrap().as_ref().is_some_and(|(_, flag)| *flag)
+        self.0
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|(_, flag)| *flag)
     }
 }
 impl CancelHandle for Cancel {
@@ -125,7 +130,6 @@ pub struct GrokBackend {
     rpc: Option<Rpc>,
     routes: HashMap<String, String>,
     selected: HashMap<String, String>,
-    turn_counts: HashMap<String, u64>,
     cancel: Arc<Cancel>,
 }
 impl GrokBackend {
@@ -157,7 +161,6 @@ impl GrokBackend {
             rpc: None,
             routes: HashMap::new(),
             selected: HashMap::new(),
-            turn_counts: HashMap::new(),
             cancel: Arc::default(),
         })
     }
@@ -205,32 +208,48 @@ impl GrokBackend {
             json!({"sessionId":id,"cwd":cwd,"mcpServers":[]}),
         )?;
         check_session(&result, id, cwd)?;
-        self.rpc()?.loaded.insert(id.into());
-        let count = turn_count(&result)
-            .or_else(|| self.turn_counts.get(id).copied())
-            .unwrap_or(0);
-        self.turn_counts.insert(id.into(), count);
-        Ok(count)
+        turn_count(&result).ok_or_else(error)
     }
-    fn run_normal(&mut self, p: &Value, id: &str, cwd: &str, emit: &mut dyn FnMut(TurnStreamEvent), permission: PermissionRequester<'_>) -> Result<String> {
+    fn run_normal(
+        &mut self,
+        p: &Value,
+        id: &str,
+        cwd: &str,
+        emit: &mut dyn FnMut(TurnStreamEvent),
+        permission: PermissionRequester<'_>,
+    ) -> Result<String> {
         let turn_index = self.resume_for_prompt(id, cwd)?;
         let mut params = turn::input(p)?;
-        let delivery = p["_meta"]["cn.at/deliveryId"].as_str().or_else(|| p["deliveryId"].as_str());
+        let delivery = p["_meta"]["cn.at/deliveryId"]
+            .as_str()
+            .or_else(|| p["deliveryId"].as_str());
         let jobs = self.cfg.jobs.clone();
         let _file = if let Some(offer) = p["_meta"].get(CAP_ATTACHMENTS) {
             let jobs = jobs.as_ref().ok_or_else(error)?;
-            Some(files::receive(jobs, offer, delivery.ok_or_else(error)?, &mut params)?)
+            Some(files::receive(
+                jobs,
+                offer,
+                delivery.ok_or_else(error)?,
+                &mut params,
+            )?)
         } else {
             None
         };
         let cancel = self.cancel.clone();
-        let result = turn::run(self.rpc()?, params, || cancel.stopped(), emit, permission)?;
+        // 恢复会话的进程若在接收附件时退出，不得在新进程中直接发起提问。
+        let rpc = self.rpc.as_mut().ok_or_else(error)?;
+        let outcome = turn::run(rpc, params, || cancel.stopped(), emit, permission)?;
+        let result = outcome.reason;
         if result == "end_turn" {
             if let (Some(delivery), Some(store)) = (delivery, self.cfg.deliveries.as_ref()) {
                 store.record(id, turn_index, delivery)?;
             }
-            self.turn_counts.insert(id.into(), turn_index + 1);
             self.cfg.empty.lock().unwrap().remove(id);
+        } else if result == "cancelled"
+            && outcome.started
+            && let Some(store) = self.cfg.deliveries.as_ref()
+        {
+            store.hide(id, turn_index)?;
         }
         Ok(result)
     }
@@ -242,7 +261,9 @@ impl AgentBackend for GrokBackend {
         result["agentInfo"] = json!({"name":"grok","version":env!("CARGO_PKG_VERSION")});
         let enabled = self.cfg.jobs.is_some();
         let history = self.cfg.history;
-        let meta = result["agentCapabilities"]["_meta"].as_object_mut().ok_or_else(error)?;
+        let meta = result["agentCapabilities"]["_meta"]
+            .as_object_mut()
+            .ok_or_else(error)?;
         meta.insert(CAP_SESSION_RESUME.into(), Value::Bool(true));
         meta.insert(CAP_SESSIONS_LIST.into(), Value::Bool(true));
         meta.insert(CAP_PROJECTS_LIST.into(), Value::Bool(true));
@@ -254,46 +275,53 @@ impl AgentBackend for GrokBackend {
         Ok(result)
     }
     fn control_handle(&self) -> Option<Arc<dyn ControlHandle>> {
-        self.cfg.history.then(|| self.cfg.clone() as Arc<dyn ControlHandle>)
+        self.cfg
+            .history
+            .then(|| self.cfg.clone() as Arc<dyn ControlHandle>)
     }
     fn cancel_handle(&self) -> Arc<dyn CancelHandle> {
         self.cancel.clone()
     }
-    fn create_session(&mut self, mut p: Value) -> Result<Value> {
+    fn create_session(&mut self, p: Value) -> Result<Value> {
         let cwd = self.cfg.allowed(field(&p, "cwd")?)?;
         if p["_meta"]["cn.at/forceNewSession"] != true
             && let Some(id) = self.selected.get(&cwd).cloned()
         {
-            return self.load_or_resume_session("session/load", json!({"cwd":cwd,"sessionId":id,"mcpServers":[]}));
+            return self.load_or_resume_session(
+                "session/load",
+                json!({"cwd":cwd,"sessionId":id,"mcpServers":[]}),
+            );
         }
-        p["cwd"] = json!(cwd);
-        if p["mcpServers"].is_null() {
-            p["mcpServers"] = json!([]);
-        }
-        let result = self.rpc()?.call("session/new", p)?;
+        let result = self
+            .rpc()?
+            .call("session/new", json!({"cwd":cwd,"mcpServers":[]}))?;
         let id = field(&result, "sessionId")?.to_owned();
         check_session(&result, &id, &cwd)?;
-        self.rpc()?.loaded.insert(id.clone());
-        self.cfg.empty.lock().unwrap().insert(id.clone(), cwd.clone());
-        self.turn_counts.insert(id.clone(), 0);
+        self.cfg
+            .empty
+            .lock()
+            .unwrap()
+            .insert(id.clone(), cwd.clone());
         self.bind(cwd, id)
     }
-    fn load_or_resume_session(&mut self, method: &str, mut p: Value) -> Result<Value> {
+    fn load_or_resume_session(&mut self, method: &str, p: Value) -> Result<Value> {
         let cwd = self.cfg.allowed(field(&p, "cwd")?)?;
         let id = field(&p, "sessionId")?.to_owned();
-        p["cwd"] = json!(cwd.clone());
-        p["sessionId"] = json!(id.clone());
-        if p["mcpServers"].is_null() {
-            p["mcpServers"] = json!([]);
+        if !matches!(method, "session/load" | "session/resume") {
+            return Err(error());
         }
-        let (result, _) = self.rpc()?.call_collect(method, p)?;
+        let result = self
+            .rpc()?
+            .call(method, json!({"cwd":cwd,"sessionId":id,"mcpServers":[]}))?;
         check_session(&result, &id, &cwd)?;
-        let count = turn_count(&result).unwrap_or(0);
-        self.turn_counts.insert(id.clone(), count);
+        let count = turn_count(&result).ok_or_else(error)?;
+        let mut empty = self.cfg.empty.lock().unwrap();
         if count == 0 {
-            self.cfg.empty.lock().unwrap().insert(id.clone(), cwd.clone());
+            empty.insert(id.clone(), cwd.clone());
+        } else {
+            empty.remove(&id);
         }
-        self.rpc()?.loaded.insert(id.clone());
+        drop(empty);
         self.bind(cwd, id)
     }
     fn list_sessions(&mut self, cwd: &str) -> Result<Option<Vec<SessionMetadata>>> {
@@ -301,12 +329,22 @@ impl AgentBackend for GrokBackend {
         let mut sessions = history::list(self.rpc()?, &cwd)?;
         for (id, path) in self.cfg.empty.lock().unwrap().iter() {
             if path == &cwd && !sessions.iter().any(|s| s.session_id == *id) {
-                sessions.push(SessionMetadata { session_id: id.clone(), title: None, last_activity_ms: 0, turns: 0, is_active: false });
+                sessions.push(SessionMetadata {
+                    session_id: id.clone(),
+                    title: None,
+                    last_activity_ms: 0,
+                    turns: 0,
+                    is_active: false,
+                });
             }
         }
         for session in &mut sessions {
             session.is_active = self.selected.get(&cwd) == Some(&session.session_id);
-            if self.routes.get(&session.session_id).is_some_and(|path| path != &cwd) {
+            if self
+                .routes
+                .get(&session.session_id)
+                .is_some_and(|path| path != &cwd)
+            {
                 return Err(error());
             }
             self.routes.insert(session.session_id.clone(), cwd.clone());

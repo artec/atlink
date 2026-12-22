@@ -60,6 +60,9 @@ impl AgentBackend for EchoBackend {
     }
 
     fn load_or_resume_session(&mut self, _m: &str, params: Value) -> Result<Value, ClientError> {
+        if params["sessionId"] == "redirect" {
+            return Ok(json!({"sessionId":"other"}));
+        }
         Ok(json!({ "sessionId": params["sessionId"] }))
     }
 
@@ -69,6 +72,17 @@ impl AgentBackend for EchoBackend {
         emit_event: &mut dyn FnMut(TurnStreamEvent),
         _request_permission: PermissionRequester<'_>,
     ) -> Result<String, ClientError> {
+        if params["foreign"] == true {
+            emit_event(TurnStreamEvent::SessionUpdate(json!({"sessionId":"other"})));
+            let _ = _request_permission(atlink_client::BackendPermissionRequest {
+                perm_request_id: None,
+                session_id: "other".into(),
+                tool_call_id: "tc".into(),
+                summary_text: "summary".into(),
+                options: vec![],
+                ttl_ms: 1000,
+            });
+        }
         let repeat_kb = params["repeatKb"].as_u64().unwrap_or(1) as usize;
         emit_event(TurnStreamEvent::ProgressStep("step-1".into()));
         emit_event(TurnStreamEvent::TextDelta("X".repeat(repeat_kb * 1024)));
@@ -245,6 +259,9 @@ fn strict_reconnect_order_resubmits_finalized_before_ready_and_enforces_256kb_tr
     identity.save_to_dir(&dir).unwrap();
     let mut ledger = LocalLedger::open(&dir, "ledger-seq").unwrap();
     ledger
+        .record_delivery_and_reserve_slot("del-prev", "sess-old", "turn-old", 4, false, 90)
+        .unwrap();
+    ledger
         .mark_completed_and_queue_finalized(
             &TurnFinalizedParams {
                 delivery_id: "del-prev".into(),
@@ -342,6 +359,29 @@ fn strict_reconnect_order_resubmits_finalized_before_ready_and_enforces_256kb_tr
         assert_eq!(bad_resp.id, Some(JsonRpcId::Number(99)));
         assert!(bad_resp.error.is_some());
 
+        for params in [
+            json!({"deliveryId":"bad"}),
+            json!({"sessionId":"s","deliveryId":"d","_meta":{"cn.at/deliveryId":"other"}}),
+            json!({"sessionId":"s","deliveryId":"d","turnToken":" "}),
+        ] {
+            let bad = JsonRpcFrame::request(JsonRpcId::Number(98), "session/prompt", params);
+            ws.send(Message::Text(serde_json::to_string(&bad).unwrap().into()))
+                .unwrap();
+            let response: JsonRpcFrame =
+                serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
+            assert_eq!(response.id, Some(JsonRpcId::Number(98)));
+            assert!(response.error.is_some());
+        }
+
+        for params in [json!({}), json!({"sessionId":"redirect"})] {
+            let bad = JsonRpcFrame::request(JsonRpcId::Number(97), "session/resume", params);
+            ws.send(Message::Text(serde_json::to_string(&bad).unwrap().into()))
+                .unwrap();
+            let response: JsonRpcFrame =
+                serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
+            assert_eq!(response.id, Some(JsonRpcId::Number(97)));
+            assert!(response.error.is_some(), "不能恢复到其他会话");
+        }
         // 下发一条超 256 KB 正文测试（300 KB），确认 WS 仍保持在线健康
         let prompt = JsonRpcFrame::request(
             JsonRpcId::Number(2),
@@ -647,4 +687,32 @@ fn silent_socket_is_probed_then_reconnects_without_revoking_identity() {
             .is_ok()
     );
     let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn worker_refuses_cross_session_approvals_and_updates() {
+    use atlink_client::transport::worker::{WorkerCommand, WorkerOutbound, spawn_backend_worker};
+    let mapper = VirtualPathMapper::new(HostOs::Posix, None).unwrap();
+    let worker = spawn_backend_worker(
+        Box::new(EchoBackend),
+        OutboundScrubber::new(DetailLevel::Summary, mapper),
+        1,
+        4096,
+    );
+    worker
+        .cmd_tx
+        .send(WorkerCommand::RunPrompt {
+            rpc_id: JsonRpcId::Number(1),
+            delivery_id: "d".into(),
+            session_id: "s".into(),
+            turn_token: "t".into(),
+            params: json!({"sessionId":"s","foreign":true}),
+        })
+        .unwrap();
+    let event = worker
+        .outbound_rx
+        .recv_timeout(std::time::Duration::from_secs(3))
+        .unwrap();
+    assert!(matches!(event, WorkerOutbound::PromptCompleted { .. }));
+    worker.shutdown();
 }

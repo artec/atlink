@@ -240,6 +240,18 @@ impl HubStore {
         self.update_delivery_record(delivery_id, |rec| rec.apply_ack(status, reason))
     }
 
+    pub(crate) fn matches_turn(
+        &self,
+        agent_id: &str,
+        turn: &atlink_core::wire::TurnFinalizedParams,
+    ) -> Result<bool, String> {
+        self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM deliveries WHERE delivery_id = ?1 AND agent_id = ?2 AND session_id = ?3 AND turn_token = ?4)",
+            params![turn.delivery_id, agent_id, turn.session_id, turn.turn_token],
+            |r| r.get(0),
+        ).map_err(|e| e.to_string())
+    }
+
     /// 记录 `_cn.at/turn/finalized` 幂等落库并迁入 `Finalized` 终态。
     pub fn commit_turn_finalized(
         &mut self,
@@ -290,14 +302,13 @@ impl HubStore {
                 delivery_id: delivery_id.to_string(),
                 state,
             };
-            if rec.mark_finalized(msg_seq).is_ok() {
-                let next_json = serde_json::to_string(&rec.state).map_err(|e| e.to_string())?;
-                tx.execute(
-                    "UPDATE deliveries SET state_json = ?2 WHERE delivery_id = ?1",
-                    params![delivery_id, next_json],
-                )
-                .map_err(|e| e.to_string())?;
-            }
+            rec.mark_finalized(msg_seq).map_err(|e| e.to_string())?;
+            let next_json = serde_json::to_string(&rec.state).map_err(|e| e.to_string())?;
+            tx.execute(
+                "UPDATE deliveries SET state_json = ?2 WHERE delivery_id = ?1",
+                params![delivery_id, next_json],
+            )
+            .map_err(|e| e.to_string())?;
         }
         tx.commit().map_err(|e| e.to_string())?;
         Ok(msg_seq)

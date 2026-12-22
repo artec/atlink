@@ -301,6 +301,9 @@ pub enum FinalReceipt {
 }
 impl FinalReceipt {
     pub fn parse(v: &serde_json::Value, id: &str, followup: bool) -> Option<Self> {
+        if v.get("deliveryId").is_some_and(|value| value != id) {
+            return None;
+        }
         if !followup {
             if v.get("scope").is_some() || v.get("followupSeq").is_some() {
                 return None;

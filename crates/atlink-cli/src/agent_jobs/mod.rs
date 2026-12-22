@@ -1,10 +1,10 @@
 //! 原生 Agent 适配器共用的任务调度。控制、执行和发布均核对当前绑定、项目与连接。
+use atlink_client::TurnStreamEvent;
 use atlink_client::{
     BoundIdentity, ClientError, LocalLedger,
     backend::{ConnectionGuard, ScheduleAuthority},
     storage::activity::{ActivityOperation, ActivityOutcome, ActivityTarget},
 };
-use atlink_client::TurnStreamEvent;
 use atlink_core::{OutboundScrubber, wire::ext::*};
 use rusqlite::{Connection, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -216,12 +216,7 @@ pub(crate) fn panel_tasks(kind: JobKind, dir: &Path, root: &str, path: &str) -> 
     }
 }
 
-fn local(
-    kind: JobKind,
-    dir: &Path,
-    args: &[String],
-    panel: Option<(&str, u64)>,
-) -> Result<Value> {
+fn local(kind: JobKind, dir: &Path, args: &[String], panel: Option<(&str, u64)>) -> Result<Value> {
     let b = BoundIdentity::load_from_dir(dir)?;
     let mut db = open(dir, kind)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;

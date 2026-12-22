@@ -1632,6 +1632,19 @@ fn v0_4_1_online_flag_and_caller_perm_request_id_race_work_deterministically() {
             request_permission: PermissionRequester<'_>,
         ) -> Result<String, ClientError> {
             self.dispatched.store(true, Ordering::Release);
+            let expired = request_permission(BackendPermissionRequest {
+                perm_request_id: Some("expired-first".into()),
+                session_id: "sess-custom".into(),
+                tool_call_id: "stale".into(),
+                summary_text: "Expired request".into(),
+                options: vec![PermissionOption {
+                    option_id: "allow_once".into(),
+                    name: "Allow".into(),
+                    kind: PermissionOptionKind::AllowOnce,
+                }],
+                ttl_ms: 1000,
+            });
+            assert!(expired.is_err());
             let choice = request_permission(BackendPermissionRequest {
                 perm_request_id: Some(self.perm_id.clone()),
                 session_id: "sess-custom".into(),
@@ -1739,6 +1752,14 @@ fn v0_4_1_online_flag_and_caller_perm_request_id_race_work_deterministically() {
             })
     });
 
+    // 过期请求须主动撤卡，迟到点击不应发出已允许通知。
+    local_tx
+        .send(LocalPermissionCommand {
+            perm_request_id: "expired-first".into(),
+            option_id: "allow_once".into(),
+            source: atlink_core::LocalDecisionSource::LocalWorkbench,
+        })
+        .unwrap();
     // 模拟电脑端先点击允许：用同一 perm_id 投递 LocalPermissionCommand
     local_tx
         .send(LocalPermissionCommand {
@@ -1764,9 +1785,31 @@ fn v0_4_1_online_flag_and_caller_perm_request_id_race_work_deterministically() {
             .received_frames
             .iter()
             .any(|f| f.method.as_deref() == Some(METHOD_PERMISSION_RESOLVED));
-        has_cancel && has_resolved
+        has_cancel
+            && has_resolved
+            && obs.received_frames.iter().any(|f| {
+                f.method.as_deref() == Some(METHOD_PERMISSION_RESOLVED)
+                    && f.params.as_ref().unwrap()["permRequestId"] == perm_id
+            })
     });
 
+    {
+        let st = hub.state.lock().unwrap();
+        let frames = &st.observed["ag-v041"].received_frames;
+        assert!(
+            !frames
+                .iter()
+                .any(|f| f.method.as_deref() == Some(METHOD_PERMISSION_RESOLVED)
+                    && f.params.as_ref().unwrap()["permRequestId"] == "expired-first")
+        );
+        assert_eq!(
+            frames
+                .iter()
+                .filter(|f| f.method.as_deref() == Some("$/cancel_request"))
+                .count(),
+            2
+        );
+    }
     shutdown.store(true, Ordering::Release);
     let _ = handle.join();
     assert!(

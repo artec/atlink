@@ -591,6 +591,17 @@ impl<'a> ActiveWsSession<'a> {
         let Some(id) = frame.id else { return Ok(()) };
         let method = frame.method.unwrap_or_default();
         let mut params = frame.params.unwrap_or_else(|| json!({}));
+        let Some(target) = params["sessionId"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_owned)
+        else {
+            return self.send_json_frame(&JsonRpcFrame::error(
+                Some(id),
+                JSONRPC_INVALID_PARAMS,
+                "missing_session_id",
+            ));
+        };
         if params.get("cwd").is_some()
             && let Err(err) = rewrite_virtual_cwd(&mut params, &self.config.scrubber)
         {
@@ -606,9 +617,15 @@ impl<'a> ActiveWsSession<'a> {
             reply_tx,
         }) {
             Ok(result) => {
-                if let Some(sid) = result.get("sessionId").and_then(Value::as_str) {
-                    self.active_sessions.insert(sid.to_string());
+                // 标准 load 可省略回显；有回显时绝不接受重定向。
+                if result.get("sessionId").is_some_and(|v| v != &target) {
+                    return self.send_json_frame(&JsonRpcFrame::error(
+                        Some(id),
+                        -32000,
+                        "session_mismatch",
+                    ));
                 }
+                self.active_sessions.insert(target);
                 self.send_json_frame(&JsonRpcFrame::success(
                     id,
                     self.config.scrubber.scrub_json(&result),
@@ -690,19 +707,13 @@ impl<'a> ActiveWsSession<'a> {
     fn handle_session_prompt(&mut self, frame: JsonRpcFrame) -> Result<(), ClientError> {
         let Some(id) = frame.id else { return Ok(()) };
         let params = frame.params.unwrap_or_else(|| json!({}));
-        let delivery_id = extract_delivery_id(&params, &id);
-        let session_id = params
-            .get("sessionId")
-            .and_then(Value::as_str)
-            .unwrap_or("default")
-            .to_string();
-        let turn_token = params
-            .pointer("/_meta/cn.at~1turnToken")
-            .or_else(|| params.get("turnToken"))
-            .and_then(Value::as_str)
-            .unwrap_or(&delivery_id)
-            .to_string();
-
+        let Some((delivery_id, session_id, turn_token)) = prompt_identity(&params, &id) else {
+            return self.send_json_frame(&JsonRpcFrame::error(
+                Some(id),
+                JSONRPC_INVALID_PARAMS,
+                "invalid_prompt_identity",
+            ));
+        };
         let active_running = self.worker.active_turn.load(Ordering::Acquire);
         let followup = params["_meta"].get(CAP_BRIEFINGS_FOLLOWUP).is_some();
         if followup && !self.control.followup {
@@ -778,8 +789,12 @@ impl<'a> ActiveWsSession<'a> {
                 WorkerOutbound::SessionUpdate(clean) => {
                     self.send_json_frame(&JsonRpcFrame::notification("session/update", clean))?;
                 }
-                WorkerOutbound::PermissionRequest { request, reply_tx } => {
-                    self.emit_signed_permission_request(request, reply_tx)?;
+                WorkerOutbound::PermissionRequest {
+                    request,
+                    reply_tx,
+                    expires_at_ms,
+                } => {
+                    self.emit_signed_permission_request(request, expires_at_ms, reply_tx)?;
                 }
                 WorkerOutbound::PromptCompleted { rpc_id, finalized } => {
                     self.persist_and_emit_turn_finalized(rpc_id, finalized)?;
@@ -826,6 +841,7 @@ impl<'a> ActiveWsSession<'a> {
     fn emit_signed_permission_request(
         &mut self,
         req: BackendPermissionRequest,
+        expires_at_ms: u64,
         reply_tx: SyncSender<Result<String, ClientError>>,
     ) -> Result<(), ClientError> {
         let filtered = filter_outbound_permission_options(&req.options);
@@ -836,7 +852,10 @@ impl<'a> ActiveWsSession<'a> {
             Some(custom) if !custom.is_empty() => custom.to_string(),
             _ => format!("perm-{}", generate_random_hex_id(8)?),
         };
-        let expires_at_ms = now_epoch_ms().saturating_add(req.ttl_ms.max(1_000));
+        if now_epoch_ms() >= expires_at_ms {
+            let _ = reply_tx.send(Err(ClientError::Backend("等待权限审批超时".into())));
+            return Ok(());
+        }
 
         let host_sig = sign_permission_request(
             self.host_kp,
@@ -888,11 +907,27 @@ impl<'a> ActiveWsSession<'a> {
         ))
     }
 
+    fn expire_permissions(&mut self) -> Result<(), ClientError> {
+        for id in self.perm_sf.expire_pending(now_epoch_ms()) {
+            if let Some((rpc, tx)) = self.pending_perm_replies.remove(&id) {
+                self.pending_perm_by_rpc.remove(&rpc.as_key_string());
+                let _ = tx.send(Err(ClientError::Backend("等待权限审批超时".into())));
+                self.send_json_frame(&JsonRpcFrame::notification(
+                    "$/cancel_request",
+                    json!({"requestId":rpc}),
+                ))?;
+            }
+        }
+        Ok(())
+    }
+
     fn drain_local_permissions(&mut self) -> Result<(), ClientError> {
+        self.expire_permissions()?;
         let Some(rx) = self.local_perm_rx else {
             return Ok(());
         };
         while let Ok(cmd) = rx.try_recv() {
+            self.expire_permissions()?;
             if let Ok(resolved) =
                 self.perm_sf
                     .resolve_local(&cmd.perm_request_id, cmd.source, cmd.option_id.clone())
@@ -1189,13 +1224,26 @@ fn rewrite_virtual_cwd(params: &mut Value, scrubber: &OutboundScrubber) -> Resul
     Ok(())
 }
 
-fn extract_delivery_id(params: &Value, rpc_id: &JsonRpcId) -> String {
-    params
-        .pointer("/_meta/cn.at~1deliveryId")
-        .or_else(|| params.get("deliveryId"))
-        .and_then(Value::as_str)
-        .map(ToString::to_string)
-        .unwrap_or_else(|| rpc_id.as_key_string())
+// 兼容只给出一种字段位置的旧对端；显式空值、非字符串或冲突值禁止降级。
+fn prompt_identity(params: &Value, id: &JsonRpcId) -> Option<(String, String, String)> {
+    let field = |name: &str, fallback: &str| {
+        let direct = params.get(name);
+        let meta = params["_meta"].get(format!("cn.at/{name}"));
+        if matches!((direct,meta),(Some(a),Some(b)) if a!=b) {
+            return None;
+        }
+        let value = match direct.or(meta) {
+            Some(v) => v.as_str()?,
+            None => fallback,
+        };
+        (!value.trim().is_empty()).then(|| value.to_owned())
+    };
+    let session = params["sessionId"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())?;
+    let delivery = field("deliveryId", &id.as_key_string())?;
+    let token = field("turnToken", &delivery)?;
+    Some((delivery, session.to_owned(), token))
 }
 
 fn set_ws_timeouts(ws: &mut ClientWs, timeout: Duration) -> Result<(), ClientError> {

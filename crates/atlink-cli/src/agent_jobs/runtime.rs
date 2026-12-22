@@ -69,10 +69,12 @@ impl Jobs {
     fn allowed(&self, c: &ScheduleConnection, k: &str, t: &Task) -> bool {
         self.scope(c)
             .and_then(|s| {
-                Ok(s.key == k
-                    && self.mapped(t)
-                    && fence(&s, t)?
-                    && unchanged(&self.open()?, k, t)?)
+                Ok(
+                    s.key == k
+                        && self.mapped(t)
+                        && fence(&s, t)?
+                        && unchanged(&self.open()?, k, t)?,
+                )
             })
             .unwrap_or(false)
     }

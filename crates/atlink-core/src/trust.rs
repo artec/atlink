@@ -370,6 +370,17 @@ impl PermissionSingleFlight {
         Ok(())
     }
 
+    /// 按调用方传入的本机时钟封口到期请求，返回需要撤卡的编号。
+    pub fn expire_pending(&mut self, now_ms: u64) -> Vec<String> {
+        let expired: Vec<_> = self
+            .pending
+            .extract_if(|_, slot| now_ms >= slot.expires_at_ms)
+            .map(|(id, _)| id)
+            .collect();
+        self.resolved_ids.extend(expired.iter().cloned());
+        expired
+    }
+
     /// 本地 TUI / Workbench 先裁决并立即封口，指示双发取消与已解决通知。
     pub fn resolve_local(
         &mut self,
@@ -377,13 +388,22 @@ impl PermissionSingleFlight {
         source: LocalDecisionSource,
         option_id: impl Into<String>,
     ) -> Result<LocalResolutionResult, PermissionRejection> {
-        if self.pending.remove(perm_request_id).is_none() {
-            return Err(PermissionRejection::AlreadyResolvedOrUnknown);
+        let slot = self
+            .pending
+            .get(perm_request_id)
+            .ok_or(PermissionRejection::AlreadyResolvedOrUnknown)?;
+        let option_id = option_id.into();
+        if is_forbidden_allow_always(&option_id, None) {
+            return Err(PermissionRejection::AllowAlwaysForbidden);
         }
+        if !slot.allowed_option_ids.contains(&option_id) {
+            return Err(PermissionRejection::OptionNotAllowed);
+        }
+        self.pending.remove(perm_request_id);
         self.resolved_ids.insert(perm_request_id.to_string());
         Ok(LocalResolutionResult {
             perm_request_id: perm_request_id.to_string(),
-            option_id: option_id.into(),
+            option_id,
             source,
             emit_cancel_request: true,
             emit_permission_resolved: true,
@@ -404,7 +424,7 @@ impl PermissionSingleFlight {
             return Err(PermissionRejection::AlreadyResolvedOrUnknown);
         };
 
-        if now_ms > slot.expires_at_ms {
+        if now_ms >= slot.expires_at_ms {
             self.pending.remove(&approval.perm_request_id);
             self.resolved_ids.insert(approval.perm_request_id.clone());
             return Err(PermissionRejection::Expired);
@@ -640,6 +660,22 @@ mod tests {
     }
 
     #[test]
+    fn local_decisions_must_use_offered_options() {
+        let mut sf = PermissionSingleFlight::default();
+        sf.register(make_test_slot("p", "summary")).unwrap();
+        for id in ["allow_always", "unknown"] {
+            assert!(
+                sf.resolve_local("p", LocalDecisionSource::LocalTui, id)
+                    .is_err()
+            );
+        }
+        assert!(
+            sf.resolve_local("p", LocalDecisionSource::LocalTui, "reject_once")
+                .is_ok()
+        );
+    }
+
+    #[test]
     fn permission_six_checks_block_adversarial_approvals() {
         let aal1_kp = Ed25519KeyPair::from_seed(&[0x0A; 32]).unwrap();
         let aal2_kp = Ed25519KeyPair::from_seed(&[0x0B; 32]).unwrap();
@@ -718,7 +754,7 @@ mod tests {
         sf.register(make_test_slot("p-2", &summary)).unwrap();
         let expired = sign_test_approval(&aal2_kp, "p-2", "allow_once", &summary);
         assert_eq!(
-            sf.evaluate_remote_approval(&expired, &ring, PermissionPolicy::default(), 10_001),
+            sf.evaluate_remote_approval(&expired, &ring, PermissionPolicy::default(), 10_000),
             Err(PermissionRejection::Expired)
         );
 

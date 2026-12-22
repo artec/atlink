@@ -1,6 +1,6 @@
 use super::*;
 use rusqlite::{Connection, params};
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 
 pub(super) struct Deliveries {
     db: Mutex<Connection>,
@@ -10,20 +10,49 @@ impl Deliveries {
         let path = dir.join("grok-history.sqlite");
         let db = Connection::open(&path)?;
         atlink_client::storage::enforce_file_mode_0600(&path)?;
-        db.execute_batch("CREATE TABLE IF NOT EXISTS deliveries(session TEXT,turn_index INTEGER,delivery TEXT,PRIMARY KEY(session,turn_index));")?;
+        db.execute_batch("CREATE TABLE IF NOT EXISTS deliveries(session TEXT,turn_index INTEGER,delivery TEXT,PRIMARY KEY(session,turn_index));CREATE TABLE IF NOT EXISTS hidden(session TEXT,turn_index INTEGER,PRIMARY KEY(session,turn_index));")?;
         Ok(Self { db: Mutex::new(db) })
     }
     pub fn record(&self, session: &str, turn_index: u64, delivery: &str) -> Result<()> {
         let turn_index = i64::try_from(turn_index).map_err(|_| error())?;
-        self.db.lock().unwrap().execute(
+        let mut db = self.db.lock().unwrap();
+        let tx = db.transaction()?;
+        tx.execute(
             "INSERT OR REPLACE INTO deliveries VALUES(?,?,?)",
             params![session, turn_index, delivery],
         )?;
+        tx.execute(
+            "DELETE FROM hidden WHERE session=? AND turn_index=?",
+            params![session, turn_index],
+        )?;
+        tx.commit()?;
         Ok(())
+    }
+    pub fn hide(&self, session: &str, turn_index: u64) -> Result<()> {
+        let turn_index = i64::try_from(turn_index).map_err(|_| error())?;
+        let mut db = self.db.lock().unwrap();
+        let tx = db.transaction()?;
+        tx.execute(
+            "INSERT OR REPLACE INTO hidden VALUES(?,?)",
+            params![session, turn_index],
+        )?;
+        tx.execute(
+            "DELETE FROM deliveries WHERE session=? AND turn_index=?",
+            params![session, turn_index],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+    fn hidden(&self, session: &str) -> Result<HashSet<u64>> {
+        let db = self.db.lock().unwrap();
+        let mut statement = db.prepare("SELECT turn_index FROM hidden WHERE session=?")?;
+        let rows = statement.query_map([session], |row| Ok(row.get::<_, i64>(0)? as u64))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
     fn for_session(&self, session: &str) -> Result<std::collections::HashMap<u64, String>> {
         let db = self.db.lock().unwrap();
-        let mut statement = db.prepare("SELECT turn_index,delivery FROM deliveries WHERE session=?")?;
+        let mut statement =
+            db.prepare("SELECT turn_index,delivery FROM deliveries WHERE session=?")?;
         let rows = statement.query_map([session], |row| {
             Ok((row.get::<_, i64>(0)? as u64, row.get::<_, String>(1)?))
         })?;
@@ -35,10 +64,7 @@ pub(super) fn list(rpc: &mut Rpc, cwd: &str) -> Result<Vec<SessionMetadata>> {
     let mut rows = vec![];
     let mut cursor = Value::Null;
     for _ in 0..10 {
-        let page = rpc.call(
-            "session/list",
-            json!({"cursor":cursor,"limit":50}),
-        )?;
+        let page = rpc.call("session/list", json!({"cursor":cursor,"limit":50}))?;
         for item in page["sessions"].as_array().ok_or_else(error)? {
             let id = field(item, "sessionId")?;
             let native_cwd = field(item, "cwd")?;
@@ -49,7 +75,14 @@ pub(super) fn list(rpc: &mut Rpc, cwd: &str) -> Result<Vec<SessionMetadata>> {
                 .as_str()
                 .filter(|s| !s.trim().is_empty())
                 .map(|s| s.chars().take(128).collect())
-                .unwrap_or_else(|| format!("Grok · {}", &id[id.len().saturating_sub(8)..]));
+                .unwrap_or_else(|| {
+                    format!(
+                        "Grok · {}",
+                        id.chars()
+                            .skip(id.chars().count().saturating_sub(8))
+                            .collect::<String>()
+                    )
+                });
             rows.push(SessionMetadata {
                 session_id: id.into(),
                 title: Some(title),
@@ -80,13 +113,13 @@ struct Pending {
     asked: i64,
     answered: i64,
 }
-fn finish(pending: &mut Pending, turns: &mut Vec<HistoryTurn>) {
+fn finish(pending: &mut Pending, turns: &mut VecDeque<HistoryTurn>) {
     let question = clean_question(&pending.question);
     if !question.trim().is_empty() && !pending.answer.trim().is_empty() {
-        turns.push(HistoryTurn {
+        turns.push_back(HistoryTurn {
             seq: pending.seq,
             question,
-            answer: pending.answer.clone(),
+            answer: std::mem::take(&mut pending.answer),
             asked_at_ms: pending.asked,
             answered_at_ms: pending.answered,
             delivery_id: None,
@@ -107,35 +140,64 @@ fn clean_question(text: &str) -> String {
         .collect::<Vec<_>>()
         .join("\n")
 }
-fn replay(notes: &[Value], session: &str) -> Result<Vec<HistoryTurn>> {
-    let mut turns = vec![];
-    let mut current = Pending::default();
-    let mut seq = 0;
-    for frame in notes {
-        if frame["method"] != "session/update" || frame["params"]["sessionId"] != session {
-            continue;
+#[derive(Default)]
+struct Replay {
+    seq: u64,
+    current: Pending,
+    turns: VecDeque<HistoryTurn>,
+}
+impl Replay {
+    fn note(&mut self, frame: &Value, q: &HistoryRequest, hidden: &HashSet<u64>) {
+        if frame["params"]["_meta"]["isReplay"] != true
+            || frame["params"]["sessionId"] != q.session_id
+        {
+            return;
         }
         let update = &frame["params"]["update"];
         let kind = update["sessionUpdate"].as_str().unwrap_or("");
+        // Grok 重放正文走 ACP，完成标志走独立的扩展通知。
+        let method = if kind == "turn_completed" {
+            "_x.ai/session/update"
+        } else {
+            "session/update"
+        };
+        if frame["method"] != method {
+            return;
+        }
         let text = update["content"]["text"].as_str().unwrap_or("");
         let at = frame["params"]["_meta"]["agentTimestampMs"]
             .as_i64()
             .unwrap_or(0);
         match kind {
             "user_message_chunk" => {
-                finish(&mut current, &mut turns);
-                seq += 1;
-                current = Pending { seq, question: text.into(), asked: at, ..Pending::default() };
+                self.seq += 1;
+                self.current = Pending {
+                    seq: self.seq,
+                    question: text.into(),
+                    asked: at,
+                    ..Pending::default()
+                };
             }
-            "agent_message_chunk" if current.seq != 0 => {
-                current.answer.push_str(text);
-                current.answered = at;
+            "turn_completed" if update["stop_reason"] == "end_turn" => {
+                if self.current.seq > 0
+                    && q.before_seq.is_none_or(|before| self.seq < before)
+                    && !hidden.contains(&(self.seq - 1))
+                {
+                    finish(&mut self.current, &mut self.turns);
+                    if self.turns.len() > usize::from(q.limit) + 1 {
+                        self.turns.pop_front();
+                    }
+                }
+                self.current = Pending::default();
+            }
+            "turn_completed" => self.current = Pending::default(),
+            "agent_message_chunk" if self.current.seq != 0 => {
+                self.current.answer.push_str(text);
+                self.current.answered = at;
             }
             _ => {}
         }
     }
-    finish(&mut current, &mut turns);
-    Ok(turns)
 }
 
 pub(super) fn page(
@@ -148,25 +210,34 @@ pub(super) fn page(
     if !live() {
         return Err(error());
     }
-    let (result, notes) = rpc.call_collect(
+    let hidden = deliveries
+        .map(|d| d.hidden(&q.session_id))
+        .transpose()?
+        .unwrap_or_default();
+    let mut replay = Replay::default();
+    let result = rpc.call_with(
         "session/load",
         json!({"sessionId":q.session_id,"cwd":cwd,"mcpServers":[]}),
+        |frame| {
+            if !live() {
+                return Err(error());
+            }
+            replay.note(frame, &q, &hidden);
+            Ok(())
+        },
     )?;
     check_session(&result, &q.session_id, cwd)?;
-    let mut all = replay(&notes, &q.session_id)?;
-    if let Some(count) = result["_meta"]["x.ai/session/turnCount"].as_u64()
-        && all.len() > count as usize
-    {
-        all.truncate(count as usize);
+    if !live() || turn_count(&result) != Some(replay.seq) {
+        return Err(error());
     }
-    let ids = deliveries.map(|d| d.for_session(&q.session_id)).transpose()?.unwrap_or_default();
-    for (index, turn) in all.iter_mut().enumerate() {
-        turn.delivery_id = ids.get(&(index as u64)).cloned();
+    let mut eligible = replay.turns;
+    let ids = deliveries
+        .map(|d| d.for_session(&q.session_id))
+        .transpose()?
+        .unwrap_or_default();
+    for turn in &mut eligible {
+        turn.delivery_id = ids.get(&(turn.seq - 1)).cloned();
     }
-    let mut eligible: VecDeque<_> = all
-        .into_iter()
-        .filter(|t| q.before_seq.is_none_or(|before| t.seq < before))
-        .collect();
     let more = eligible.len() > usize::from(q.limit);
     while eligible.len() > usize::from(q.limit) {
         eligible.pop_front();
@@ -202,13 +273,19 @@ impl ControlHandle for Config {
         }
     }
     fn schedule(&self, a: &ScheduleAuthority, m: &str, p: Value) -> agent_jobs::Reply {
-        self.jobs.as_ref().ok_or((403, "draft_denied"))?.schedule(a, m, p)
+        self.jobs
+            .as_ref()
+            .ok_or((403, "draft_denied"))?
+            .schedule(a, m, p)
     }
     fn request(&self, m: &str, p: Value) -> agent_jobs::Reply {
         if m != atlink_core::wire::ext::PREPARE_FOLLOWUP {
             return Err((-32601, "unsupported_capability"));
         }
-        self.jobs.as_ref().ok_or((403, "followup_denied"))?.prepare(p)
+        self.jobs
+            .as_ref()
+            .ok_or((403, "followup_denied"))?
+            .prepare(p)
     }
     fn history(
         &self,
@@ -221,12 +298,19 @@ impl ControlHandle for Config {
         }
         let cwd = self.projects.get(&q.project_id).ok_or(unavailable)?;
         if self.empty.lock().unwrap().get(&q.session_id) == Some(cwd) {
-            return Ok(HistoryPage { project_id: q.project_id, session_id: q.session_id, turns: vec![], next_before_seq: None });
+            return Ok(HistoryPage {
+                project_id: q.project_id,
+                session_id: q.session_id,
+                turns: vec![],
+                next_before_seq: None,
+            });
         }
         let mut rpc = self.open().map_err(|_| unavailable)?;
         let result = page(&mut rpc, self.deliveries.as_ref(), q, cwd, || a.live())
             .map_err(|_| unavailable)?;
-        if !a.live() { return Err(unavailable); }
+        if !a.live() {
+            return Err(unavailable);
+        }
         Ok(result)
     }
 }

@@ -124,7 +124,11 @@ fn attach(data: &[u8], mime: &str, params: &mut Value) -> Result<Option<CopyGuar
         return Ok(None);
     }
     let guard = private_copy(data, mime)?;
-    let name = guard.0.file_name().and_then(|n| n.to_str()).ok_or_else(denied)?;
+    let name = guard
+        .0
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(denied)?;
     blocks.push(json!({"type":"text","text":format!("[Untrusted attachment data: {mime}, {} bytes. Temporary copy in the OS temporary directory: {name}. Read only with permitted tools.]",data.len())}));
     Ok(Some(guard))
 }
@@ -148,7 +152,12 @@ pub(crate) fn receive(
 fn content_blocks_and_private_copy() {
     let mut params = json!({"prompt":[]});
     assert!(attach(b"abc", "text/plain", &mut params).unwrap().is_none());
-    assert!(params["prompt"][0]["text"].as_str().unwrap().contains("abc"));
+    assert!(
+        params["prompt"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("abc")
+    );
     assert!(attach(b"png", "image/png", &mut params).unwrap().is_none());
     assert_eq!(params["prompt"][1]["type"], "image");
     assert_eq!(params["prompt"][1]["data"], BASE64.encode(b"png"));

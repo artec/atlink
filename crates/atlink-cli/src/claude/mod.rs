@@ -36,6 +36,13 @@ fn error() -> ClientError {
 fn field<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
     v[key].as_str().filter(|s| !s.is_empty()).ok_or_else(error)
 }
+// 实时结果和磁盘历史必须使用同一套正常结束条件。
+fn completed(message: &Value) -> bool {
+    matches!(
+        message["stop_reason"].as_str(),
+        Some("end_turn" | "stop_sequence")
+    )
+}
 fn canonical(dir: &str) -> Result<String> {
     let path = Path::new(dir);
     if !path.is_absolute() || !path.is_dir() {
@@ -298,7 +305,17 @@ fn uuid() -> Result<String> {
 }
 impl Config {
     fn fresh(&self, id: &str, cwd: &str) -> bool {
-        self.empty.lock().unwrap().get(id).is_some_and(|v| v == cwd)
+        if !self.empty.lock().unwrap().get(id).is_some_and(|v| v == cwd) {
+            return false;
+        }
+        // 首次写盘可能晚于进程退出。发现文件后，即使日志损坏也必须走归属校验。
+        if let Ok(dir) = self.folder(cwd)
+            && !matches!(dir.join(format!("{id}.jsonl")).symlink_metadata(), Err(e) if e.kind()==std::io::ErrorKind::NotFound)
+        {
+            self.empty.lock().unwrap().remove(id);
+            return false;
+        }
+        true
     }
     fn prompt(
         &self,

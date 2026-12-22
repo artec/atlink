@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "atlink-cli"
-version = "0.1.4"
+version = "0.2.0"
 dependencies = [
  "atlink-client",
  "atlink-core",
@@ -20,7 +20,7 @@ dependencies = [
 
 [[package]]
 name = "atlink-client"
-version = "0.1.4"
+version = "0.2.0"
 dependencies = [
  "atlink-core",
  "base64 0.22.1",
@@ -37,7 +37,7 @@ dependencies = [
 
 [[package]]
 name = "atlink-core"
-version = "0.1.4"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "ring",
@@ -49,7 +49,7 @@ dependencies = [
 
 [[package]]
 name = "atlink-test-hub"
-version = "0.1.4"
+version = "0.2.0"
 dependencies = [
  "atlink-cli",
  "atlink-client",

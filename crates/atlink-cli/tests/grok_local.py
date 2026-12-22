@@ -13,13 +13,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    def reply(self, body, content_type="application/json"):
+    def reply(self, body, content_type="application/json", pause=False):
         data = body.encode()
         self.send_response(200)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
-        self.wfile.write(data)
+        if pause:
+            first_end = body.find("\n\n") + 2
+            try:
+                self.wfile.write(data[:first_end])
+                self.wfile.flush()
+                time.sleep(2)
+                self.wfile.write(data[first_end:])
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+        else:
+            self.wfile.write(data)
 
     def do_GET(self):
         if self.path.endswith("/models"):
@@ -29,7 +39,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         request = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
-        answer = "GROK_JOB_OK" if "GROK_JOB_OK" in json.dumps(request) else "GROK_ADAPTER_OK"
+        raw = json.dumps(request)
+        answer = "GROK_JOB_OK" if "GROK_JOB_OK" in raw else "GROK_CANCEL_PARTIAL" if "GROK_CANCEL" in raw else "GROK_ADAPTER_OK"
         if self.path.endswith("/chat/completions"):
             self.chat(request, answer)
         elif self.path.endswith("/responses"):
@@ -49,7 +60,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             {"id": "chat_fixture", "object": "chat.completion.chunk", "created": int(time.time()), "model": "fixture", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
         ]
         body = "".join(f"data: {json.dumps(chunk)}\n\n" for chunk in chunks) + "data: [DONE]\n\n"
-        self.reply(body, "text/event-stream")
+        self.reply(body, "text/event-stream", pause=answer == "GROK_CANCEL_PARTIAL")
 
     def responses_api(self, answer):
         item = {"type": "message", "role": "assistant", "id": "msg_fixture", "phase": "final_answer", "content": [{"type": "output_text", "text": answer}]}
@@ -68,10 +79,12 @@ def main():
     ], text=True)
     binary = next(row["executable"] for row in map(json.loads, build.splitlines())
                   if row.get("executable") and row["target"]["name"] == "atlink_cli")
-    with http.server.HTTPServer(("127.0.0.1", 0), Handler) as server:
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         with tempfile.TemporaryDirectory() as home:
-            Path(home, "config.toml").write_text(f"""
+            grok_home = Path(home, "grok-home")
+            grok_home.mkdir()
+            Path(grok_home, "config.toml").write_text(f"""
 [cli]
 auto_update = false
 [models]
@@ -87,7 +100,7 @@ telemetry = false
 feedback = false
 """)
             env = {key: os.environ[key] for key in ["PATH", "TMPDIR", "SystemRoot"] if key in os.environ}
-            env.update(HOME=home, GROK_HOME=home, ATLINK_TEST_CWD=home)
+            env.update(HOME=home, GROK_HOME=str(grok_home), ATLINK_TEST_CWD=home)
             subprocess.run([
                 binary, "grok::tests::local_grok", "--ignored", "--exact", "--nocapture",
             ], env=env, cwd=home, check=True, timeout=90)

@@ -142,6 +142,16 @@ fn routes_reject_foreign_transcripts_and_preserve_queued_id() {
         .create_session(json!({"cwd":a,"_meta":{"cn.at/forceNewSession":true}}))
         .unwrap();
     assert_ne!(new["sessionId"], sid);
+    let fresh_id = field(&new, "sessionId").unwrap();
+    assert!(c.cfg.fresh(fresh_id, &a));
+    std::fs::write(
+        folder.join(format!("{fresh_id}.jsonl")),
+        rows.replace(&sid, fresh_id),
+    )
+    .unwrap();
+    c.load_or_resume_session("session/load", json!({"cwd":a,"sessionId":fresh_id}))
+        .unwrap();
+    assert!(!c.cfg.fresh(fresh_id, &a));
     assert_eq!(c.routes.get(&sid), Some(&a));
     std::fs::write(&file, rows.replace(&a, &b)).unwrap();
     assert!(

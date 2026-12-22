@@ -11,7 +11,7 @@ impl JobRunner for Runner {
         stop: &dyn Fn() -> bool,
         emit: &mut dyn FnMut(TurnStreamEvent),
     ) -> Result<String> {
-        readonly(cwd, text, || stop(), emit)
+        readonly(cwd, text, stop, emit)
     }
 }
 
@@ -36,13 +36,7 @@ pub(super) fn readonly(
     let thread = &start["thread"];
     let id = field(thread, "id")?;
     check(thread, id, cwd)?;
-    if thread["ephemeral"] != true
-        || start["sandbox"]["type"] != "readOnly"
-        || start["sandbox"]["networkAccess"] == true
-        || start["approvalPolicy"] != "never"
-    {
-        return Err(error());
-    }
+    validate_policy(&start)?;
     let params = json!({"threadId":id,"input":[{"type":"text","text":text,"text_elements":[]}]});
     let last = std::cell::Cell::new(None::<Instant>);
     let cancelled = std::cell::Cell::new(false);
@@ -64,4 +58,27 @@ pub(super) fn readonly(
         emit,
         &mut |_| Ok("decline".into()),
     )
+}
+
+fn validate_policy(start: &Value) -> Result<()> {
+    let thread = &start["thread"];
+    if thread["ephemeral"] != true
+        || start["sandbox"]["type"] != "readOnly"
+        || start["sandbox"]["networkAccess"] != false
+        || start["approvalPolicy"] != "never"
+    {
+        return Err(error());
+    }
+    Ok(())
+}
+
+#[test]
+fn readonly_requires_explicit_network_denial() {
+    let mut start =
+        json!({"thread":{"ephemeral":true},"sandbox":{"type":"readOnly"},"approvalPolicy":"never"});
+    assert!(validate_policy(&start).is_err());
+    start["sandbox"]["networkAccess"] = json!(false);
+    assert!(validate_policy(&start).is_ok());
+    start["sandbox"]["networkAccess"] = json!(true);
+    assert!(validate_policy(&start).is_err());
 }

@@ -403,10 +403,10 @@ impl LocalLedger {
         let tx = self
             .conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        tx.execute(
-            "UPDATE deliveries SET status = 'failed' WHERE delivery_id = ?1",
+        if tx.execute(
+            "UPDATE deliveries SET status = 'failed' WHERE delivery_id = ?1 AND status IN ('accepted','busy_queued')",
             params![delivery_id],
-        )?;
+        )? != 1 {return Err(ClientError::Backend("投递不存在或已结束".into()));}
         tx.commit()?;
         enforce_sqlite_files_0600(&self.db_path)?;
         Ok(())
@@ -422,12 +422,21 @@ impl LocalLedger {
         let tx = self
             .conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        // 只有原投递能完成一次，迟到结果不能替换待补交正文或复活已确认记录。
+        if tx.execute(
+            "UPDATE deliveries SET status = 'completed' WHERE delivery_id = ?1
+             AND session_id = ?2 AND turn_token = ?3 AND status IN ('accepted','busy_queued')",
+            params![
+                params_payload.delivery_id,
+                params_payload.session_id,
+                params_payload.turn_token
+            ],
+        )? != 1
+        {
+            return Err(ClientError::Backend("终态与在途投递不匹配".into()));
+        }
         tx.execute(
-            "UPDATE deliveries SET status = 'completed' WHERE delivery_id = ?1",
-            params![params_payload.delivery_id],
-        )?;
-        tx.execute(
-            "INSERT OR REPLACE INTO pending_finalized (delivery_id, payload_json, created_at_ms)
+            "INSERT INTO pending_finalized (delivery_id, payload_json, created_at_ms)
              VALUES (?1, ?2, ?3)",
             params![params_payload.delivery_id, json, now_ms as i64],
         )?;
@@ -464,36 +473,40 @@ impl LocalLedger {
         result: &serde_json::Value,
     ) -> Result<(), ClientError> {
         use atlink_core::wire::ext::FinalReceipt;
-        let followup = self.conn.query_row(
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let followup = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM followup_deliveries WHERE delivery_id=?1)",
             [delivery_id],
             |r| r.get(0),
         )?;
-        let msg_seq = match FinalReceipt::parse(result, delivery_id, followup) {
-            Some(FinalReceipt::Room(n)) => n,
-            Some(FinalReceipt::Followup) => {
-                self.conn.execute(
-                    "DELETE FROM pending_finalized WHERE delivery_id=?1",
-                    [delivery_id],
-                )?;
-                return Ok(());
-            }
-            None => return Err(ClientError::Backend("终态回执不匹配".into())),
-        };
-        let prev_seq = self.last_acked_seq()?;
-        let next_seq = prev_seq.max(msg_seq);
-        let tx = self
-            .conn
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        tx.execute(
-            "DELETE FROM pending_finalized WHERE delivery_id = ?1",
-            params![delivery_id],
-        )?;
-        tx.execute(
-            "INSERT INTO meta (key, value) VALUES ('last_acked_seq', ?1)
+        let receipt = FinalReceipt::parse(result, delivery_id, followup)
+            .ok_or_else(|| ClientError::Backend("终态回执不匹配".into()))?;
+        if tx.execute(
+            "DELETE FROM pending_finalized WHERE delivery_id=?1",
+            [delivery_id],
+        )? != 1
+        {
+            return Err(ClientError::Backend("没有对应的待确认终态".into()));
+        }
+        if let FinalReceipt::Room(msg_seq) = receipt {
+            let next_seq = tx
+                .query_row(
+                    "SELECT value FROM meta WHERE key='last_acked_seq'",
+                    [],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()?
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or(0)
+                .max(msg_seq);
+            tx.execute(
+                "INSERT INTO meta (key, value) VALUES ('last_acked_seq', ?1)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            params![next_seq.to_string()],
-        )?;
+                params![next_seq.to_string()],
+            )?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -796,4 +809,75 @@ fn followup_terminal_reopen_does_not_advance_room_cursor() {
     assert_eq!(l.last_acked_seq().unwrap(), 0);
     drop(l);
     std::fs::remove_dir_all(dir).unwrap()
+}
+
+#[cfg(test)]
+mod turn_fences {
+    use super::*;
+    use serde_json::json;
+    fn fixture() -> (std::path::PathBuf, LocalLedger, TurnFinalizedParams) {
+        let dir = std::env::temp_dir().join(generate_random_hex_id(16).unwrap());
+        let mut l = LocalLedger::open(&dir, "one").unwrap();
+        l.record_delivery_and_reserve_slot("d", "s", "t", 4, false, 10)
+            .unwrap();
+        let payload = TurnFinalizedParams {
+            delivery_id: "d".into(),
+            session_id: "s".into(),
+            turn_token: "t".into(),
+            stop_reason: "end_turn".into(),
+            final_text: "first".into(),
+            truncated: false,
+            steps_summary: vec![],
+        };
+        (dir, l, payload)
+    }
+
+    #[test]
+    fn terminal_must_match_reserved_turn() {
+        let (dir, mut l, p) = fixture();
+        for (d, s, t) in [("other", "s", "t"), ("d", "wrong", "t"), ("d", "s", "old")] {
+            let mut wrong = p.clone();
+            wrong.delivery_id = d.into();
+            wrong.session_id = s.into();
+            wrong.turn_token = t.into();
+            assert!(l.mark_completed_and_queue_finalized(&wrong, 11).is_err());
+        }
+        assert_eq!(l.known_in_flight_deliveries().unwrap(), ["d"]);
+        assert!(l.list_pending_finalized().unwrap().is_empty());
+        drop(l);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn completed_payload_is_immutable_across_restart() {
+        let (dir, mut l, mut p) = fixture();
+        l.mark_completed_and_queue_finalized(&p, 11).unwrap();
+        drop(l);
+        let mut l = LocalLedger::open(&dir, "one").unwrap();
+        p.final_text = "late".into();
+        assert!(l.mark_completed_and_queue_finalized(&p, 12).is_err());
+        assert!(l.mark_failed("d").is_err());
+        assert_eq!(l.list_pending_finalized().unwrap()[0].final_text, "first");
+        l.confirm_finalized_acked("d", 1).unwrap();
+        assert!(l.mark_completed_and_queue_finalized(&p, 13).is_err());
+        drop(l);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn cursor_requires_a_matching_pending_receipt() {
+        let (dir, mut l, p) = fixture();
+        assert!(l.confirm_finalized_acked("unknown", 99).is_err());
+        l.mark_completed_and_queue_finalized(&p, 11).unwrap();
+        assert!(
+            l.confirm_receipt("d", &json!({"msgSeq":98,"deliveryId":"different"}))
+                .is_err()
+        );
+        assert_eq!(l.last_acked_seq().unwrap(), 0);
+        l.confirm_finalized_acked("d", 2).unwrap();
+        assert!(l.confirm_finalized_acked("d", 99).is_err());
+        assert_eq!(l.last_acked_seq().unwrap(), 2);
+        drop(l);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

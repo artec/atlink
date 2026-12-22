@@ -143,6 +143,32 @@ impl Request<'_> {
             .stderr(Stdio::null());
         cmd
     }
+    fn decision(
+        &self,
+        r: &Value,
+        stop: &dyn Fn() -> bool,
+        permission: PermissionRequester<'_>,
+    ) -> Value {
+        if !self.readonly && !stop() && approve(r, self.id, permission).unwrap_or(false) && !stop()
+        {
+            json!({"behavior":"allow","updatedInput":r["input"]})
+        } else {
+            json!({"behavior":"deny","message":"Not approved"})
+        }
+    }
+    fn answer<'a>(&self, v: &'a Value) -> Result<&'a str> {
+        let text = field(v, "result")?;
+        if v["session_id"] != self.id
+            || v["subtype"] != "success"
+            || v["is_error"] != false
+            || !v["parent_tool_use_id"].is_null()
+            || !completed(v)
+            || text.trim().is_empty()
+        {
+            return Err(error());
+        }
+        Ok(text)
+    }
     pub fn run(
         &self,
         program: &str,
@@ -178,6 +204,9 @@ impl Request<'_> {
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 _ => return Err(error()),
             };
+            if stop() {
+                return Ok("cancelled".into());
+            }
             last = Instant::now();
             if v["session_id"]
                 .as_str()
@@ -191,20 +220,12 @@ impl Request<'_> {
                     if !seen.insert(rid.to_owned()) || seen.len() > 256 {
                         return Err(error());
                     }
-                    let r = &v["request"];
-                    let yes = !self.readonly
-                        && !stop()
-                        && approve(r, self.id, &mut permission).unwrap_or(false)
-                        && !stop();
-                    let decision = if yes {
-                        json!({"behavior":"allow","updatedInput":r["input"]})
-                    } else {
-                        json!({"behavior":"deny","message":"Not approved"})
-                    };
+                    let decision = self.decision(&v["request"], stop, &mut permission);
                     child.send(json!({"type":"control_response","response":{"subtype":"success","request_id":rid,"response":decision}}))?;
                 }
                 Some("stream_event")
                     if !self.readonly
+                        && v["parent_tool_use_id"].is_null()
                         && v["session_id"] == self.id
                         && v["event"]["delta"]["type"] == "text_delta" =>
                 {
@@ -215,16 +236,11 @@ impl Request<'_> {
                     }
                 }
                 Some("result") => {
-                    if v["session_id"] != self.id
-                        || v["subtype"] != "success"
-                        || v["is_error"] != false
-                    {
-                        return Err(error());
-                    }
+                    let answer = self.answer(&v)?;
                     if stop() {
                         return Ok("cancelled".into());
                     }
-                    emit(TurnStreamEvent::TextDelta(field(&v, "result")?.to_owned()));
+                    emit(TurnStreamEvent::TextDelta(answer.to_owned()));
                     return Ok("end_turn".into());
                 }
                 _ => {}
@@ -308,12 +324,14 @@ def send(**x): print(json.dumps(x),flush=True)
 send(type="control_request",request_id="a",request={"subtype":"can_use_tool","tool_name":"Write","input":{"file_path":"note.md"},"tool_use_id":"t"})
 r=json.loads(sys.stdin.readline())["response"]
 assert r["request_id"]=="a" and r["response"]=={"behavior":"allow","updatedInput":{"file_path":"note.md"}}
+send(type="stream_event",session_id=sid,parent_tool_use_id="child",event={"delta":{"type":"text_delta","text":"private"}})
 send(type="stream_event",session_id=sid,event={"delta":{"type":"thinking_delta","text":"private"}})
 send(type="stream_event",session_id=sid,event={"delta":{"type":"text_delta","text":"answer"}})
-send(type="result",session_id=p["message"]["content"][0]["text"],subtype="success",is_error=False,result="answer")
+target=p["message"]["content"][0]["text"]
+send(type="result",session_id="other" if target=="other" else sid,subtype="success",is_error=False,stop_reason={"limit":"max_tokens","missing":None}.get(target,"end_turn"),result="answer")
 "#).unwrap();
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
-    for target in ["id", "other"] {
+    for target in ["id", "other", "limit", "missing"] {
         let mut finals = vec![];
         let mut chunks = 0;
         let result = Request {
@@ -342,4 +360,28 @@ send(type="result",session_id=p["message"]["content"][0]["text"],subtype="succes
         assert_eq!(chunks, 1)
     }
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn approval_is_revoked_on_cancel_and_disabled_for_jobs() {
+    let mut req = Request {
+        cwd: "p",
+        id: "s",
+        first: false,
+        readonly: false,
+        uid: "u".into(),
+        content: json!([]),
+    };
+    let tool = json!({"subtype":"can_use_tool","tool_name":"Bash","tool_use_id":"x","input":{"command":"git status"}});
+    let stop = std::cell::Cell::new(false);
+    let result = req.decision(&tool, &|| stop.get(), &mut |_| {
+        stop.set(true);
+        Ok("accept".into())
+    });
+    assert_eq!(result["behavior"], "deny");
+    req.readonly = true;
+    assert_eq!(
+        req.decision(&tool, &|| false, &mut |_| panic!())["behavior"],
+        "deny"
+    );
 }

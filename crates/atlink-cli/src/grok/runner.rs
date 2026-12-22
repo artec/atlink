@@ -8,7 +8,10 @@ pub(super) struct Runner {
 }
 impl Runner {
     pub fn new(program: &str, args: &[String]) -> Self {
-        Self { program: program.into(), args: args.to_vec() }
+        Self {
+            program: program.into(),
+            args: args.to_vec(),
+        }
     }
     fn readonly_args(&self) -> Vec<String> {
         let Some(index) = self.args.iter().position(|arg| arg == "agent") else {
@@ -53,19 +56,19 @@ fn readonly(
     let created = rpc.call("session/new", json!({"cwd":cwd,"mcpServers":[]}))?;
     let id = field(&created, "sessionId")?;
     check_session(&created, id, cwd)?;
-    rpc.call(
-        "session/set_mode",
-        json!({"sessionId":id,"modeId":"plan"}),
-    )?;
+    rpc.call("session/set_mode", json!({"sessionId":id,"modeId":"plan"}))?;
     let params = json!({"sessionId":id,"prompt":[{"type":"text","text":text}]});
     let last = std::cell::Cell::new(None::<Instant>);
     let cancelled = std::cell::Cell::new(false);
     let mut answer = String::new();
-    let result = turn::run(
+    let outcome = turn::run(
         &mut rpc,
         params,
         || {
-            if last.get().is_none_or(|t| t.elapsed() >= Duration::from_millis(250)) {
+            if last
+                .get()
+                .is_none_or(|t| t.elapsed() >= Duration::from_millis(250))
+            {
                 last.set(Some(Instant::now()));
                 if stop() {
                     cancelled.set(true);
@@ -78,8 +81,9 @@ fn readonly(
             TurnStreamEvent::SessionUpdate(_) => {}
             other => emit(other),
         },
-        &mut |_| Ok("reject_once".into()),
+        &mut |_| Err(error()),
     )?;
+    let result = outcome.reason;
     if result == "end_turn" && !answer.trim().is_empty() {
         emit(TurnStreamEvent::TextDelta(answer));
     }

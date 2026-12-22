@@ -926,40 +926,39 @@ fn handle_turn_finalized(
     frame: JsonRpcFrame,
 ) {
     let Some(p) = frame.params else { return };
-    let did = p.get("deliveryId").and_then(Value::as_str).unwrap_or("");
-    let stop_reason = p
-        .get("stopReason")
-        .and_then(Value::as_str)
-        .unwrap_or("end_turn");
-    let final_text = p.get("finalText").and_then(Value::as_str).unwrap_or("");
-    let truncated = p.get("truncated").and_then(Value::as_bool).unwrap_or(false);
-
-    let msg_seq = {
-        let mut guard = state.lock().unwrap();
-        let room_id = guard.room_id.clone();
-        let seq = guard
-            .store
-            .commit_turn_finalized(&room_id, did, stop_reason, final_text, truncated)
-            .unwrap_or(0);
-        guard
-            .observed
-            .entry(agent_id.to_string())
-            .or_default()
-            .drafts
-            .insert(did.to_string(), DraftPhase::Finalized { msg_seq: seq });
-        seq
-    };
-
+    let result = accept_finalized(&mut state.lock().unwrap(), agent_id, p);
     if let Some(id) = frame.id {
-        let _ = send_ws_frame(
-            ws,
-            &JsonRpcFrame::success(id, json!({ "msgSeq": msg_seq })),
-            max_frame_bytes,
-            false,
-            state,
-            agent_id,
-        );
+        let response = match result {
+            Ok(seq) => JsonRpcFrame::success(id, json!({ "msgSeq": seq })),
+            Err(_) => JsonRpcFrame::error(Some(id), -32603, "finalization failed"),
+        };
+        let _ = send_ws_frame(ws, &response, max_frame_bytes, false, state, agent_id);
     }
+}
+
+fn accept_finalized(guard: &mut HubSharedState, agent_id: &str, p: Value) -> Result<u64, String> {
+    let turn: atlink_core::wire::TurnFinalizedParams =
+        serde_json::from_value(p).map_err(|e| e.to_string())?;
+    if turn.stop_reason.trim().is_empty() || !guard.store.matches_turn(agent_id, &turn)? {
+        return Err("终态与已投递的轮次不匹配".into());
+    }
+    let seq = guard.store.commit_turn_finalized(
+        &guard.room_id,
+        &turn.delivery_id,
+        &turn.stop_reason,
+        &turn.final_text,
+        turn.truncated,
+    )?;
+    guard
+        .cancel_guard
+        .finish_turn(agent_id, &turn.session_id, &turn.turn_token);
+    guard
+        .observed
+        .entry(agent_id.to_string())
+        .or_default()
+        .drafts
+        .insert(turn.delivery_id, DraftPhase::Finalized { msg_seq: seq });
+    Ok(seq)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1185,4 +1184,48 @@ fn write_http_json(stream: &mut TcpStream, status: u16, body: &Value) {
         payload.len()
     );
     let _ = stream.write_all(resp.as_bytes());
+}
+
+#[test]
+fn finalization_requires_matching_dispatched_turn_and_releases_only_that_turn() {
+    let hub = TestHub::start(
+        ":memory:".into(),
+        Ed25519KeyPair::from_seed(&[1; 32]).unwrap(),
+    )
+    .unwrap();
+    let mut g = hub.state.lock().unwrap();
+    g.store.enqueue_delivery("d", "a", "s", "t", "{}").unwrap();
+    let p = json!({"deliveryId":"d","sessionId":"s","turnToken":"t","stopReason":"end_turn","finalText":"ok","truncated":false});
+    assert!(accept_finalized(&mut g, "a", p.clone()).is_err());
+    g.store
+        .persist_before_write_dispatch("d", "c", 1, DispatchCrashPoint::None)
+        .unwrap();
+    g.cancel_guard.start_turn("a", "s", "t");
+    assert!(accept_finalized(&mut g, "b", p.clone()).is_err());
+    for field in ["deliveryId", "sessionId", "turnToken", "stopReason"] {
+        let mut invalid = p.clone();
+        invalid[field] = json!(if field == "stopReason" { "" } else { "other" });
+        assert!(accept_finalized(&mut g, "a", invalid).is_err());
+    }
+    assert!(
+        g.store
+            .query_room_history_after(&g.room_id, 0)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        g.cancel_guard.evaluate_cancel("a", "s", "t"),
+        SerialCancelDecision::ForwardSessionCancel
+    );
+    let seq = accept_finalized(&mut g, "a", p.clone()).unwrap();
+    assert_ne!(
+        g.cancel_guard.evaluate_cancel("a", "s", "t"),
+        SerialCancelDecision::ForwardSessionCancel
+    );
+    g.cancel_guard.start_turn("a", "s", "next");
+    assert_eq!(accept_finalized(&mut g, "a", p).unwrap(), seq);
+    assert_eq!(
+        g.cancel_guard.evaluate_cancel("a", "s", "next"),
+        SerialCancelDecision::ForwardSessionCancel
+    );
 }

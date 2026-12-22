@@ -6,13 +6,19 @@ Open reverse-dial ACP protocol, Sans-I/O Rust protocol core, blocking native cli
 
 中文用户请先看下面这份说明，或打开 [README.zh.md](README.zh.md)。
 
+## ATLink 0.2.0
+
+Dedicated adapters for [Codex](docs/codex.md), [Claude Code](docs/claude.md) and [Grok](docs/grok.md) support project and session selection, on-demand Q&A history, attachments, scheduled tasks and briefings. The client checks session and turn identities, expires pending approvals and validates final receipts on reconnect.
+
+The wire protocol stays at **ATLink v0**. Rust integrations constructing `WorkerOutbound::PermissionRequest` must supply `expires_at_ms` (absolute Unix time in milliseconds). When matching this variant, bind the field or use `..`. The CLI and its four platform packages share the same exact version. The web SDK is versioned separately.
+
 ## 把电脑上的助手接到 my.at.cn
 
 Claude Code 可直接连接本机 CLI，选择项目和会话、续聊、读取问答、审批工具、接收附件和运行定时简报。详见 [Claude Code 接入说明](docs/claude.md)。
 
 使用 Codex 可直接连接官方 CLI，选择项目和会话、续聊、读取历史、发送附件，并在电脑上批准定时任务和简报追问。详见 [Codex 接入说明](docs/codex.md)。
 
-Grok 可直接复用原生 ACP 连接，本版已用 Grok 1.0.116 完成真实全链路验证。详见 [Grok 接入说明](docs/grok.md)。
+Grok 可直接连接官方 CLI，选择项目和会话、续聊、读取历史、审批工具、发送附件，并在电脑上批准定时任务和简报追问。详见 [Grok 接入说明](docs/grok.md)。
 
 Codex 只是下面的例子。连接页会列出这台电脑上已经装好的助手，你点哪一个，就连接哪一个。
 
@@ -73,7 +79,7 @@ npx @artec/atlink
 
 For Claude Code sessions, approvals, attachments and scheduled briefings, see the [Claude Code guide](docs/claude.md).
 
-See the [native Codex adapter guide](docs/codex.md) for project mapping, session history, and shared server support. For Grok's native ACP connection, see the [Grok guide](docs/grok.md); the full reverse-dial round trip was verified with Grok 1.0.116.
+See the [native Codex adapter guide](docs/codex.md) for project mapping, session history, and shared server support. See the [Grok adapter guide](docs/grok.md) for native ACP sessions, approvals, history, attachments, and scheduled briefings; the reverse-dial round trip was verified with Grok 1.0.116.
 
 Codex is only an example below. The connect page lists the assistants already installed on this computer. Click the one you want.
 
