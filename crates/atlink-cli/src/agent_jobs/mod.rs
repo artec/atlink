@@ -33,6 +33,8 @@ pub(crate) enum JobKind {
     Grok,
     Antigravity,
     Gemini,
+    OpenCode,
+    Pi,
 }
 impl JobKind {
     pub const fn database(self) -> &'static str {
@@ -42,6 +44,8 @@ impl JobKind {
             Self::Grok => "grok-jobs.sqlite",
             Self::Antigravity => "agy-jobs.sqlite",
             Self::Gemini => "gemini-jobs.sqlite",
+            Self::OpenCode => "opencode-jobs.sqlite",
+            Self::Pi => "pi-jobs.sqlite",
         }
     }
     pub const fn cli(self) -> &'static str {
@@ -51,6 +55,8 @@ impl JobKind {
             Self::Grok => "grok-tasks",
             Self::Antigravity => "agy-tasks",
             Self::Gemini => "gemini-tasks",
+            Self::OpenCode => "opencode-tasks",
+            Self::Pi => "pi-tasks",
         }
     }
     pub const fn label(self) -> &'static str {
@@ -60,6 +66,8 @@ impl JobKind {
             Self::Grok => "Grok",
             Self::Antigravity => "Antigravity",
             Self::Gemini => "Gemini",
+            Self::OpenCode => "OpenCode",
+            Self::Pi => "Pi",
         }
     }
 }

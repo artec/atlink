@@ -80,6 +80,11 @@ const CANDIDATES: &[Candidate] = &[
     },
     Candidate {
         label: "Pi",
+        command: "pi",
+        args: &["--mode", "rpc"],
+    },
+    Candidate {
+        label: "Pi",
         command: "pi-acp",
         args: &[],
     },
@@ -90,10 +95,10 @@ pub fn detect_agents(path_dirs: &[PathBuf]) -> Vec<FoundAgent> {
     CANDIDATES
         .iter()
         .filter(|item| {
-            (command_exists(item.command, path_dirs)
+            command_exists(item.command, path_dirs)
                 && !(item.command == "claude-agent-acp" && command_exists("claude", path_dirs))
-                && !(item.command == "codex-acp" && command_exists("codex", path_dirs)))
-                || (item.label == "Pi" && command_exists("pi", path_dirs))
+                && !(item.command == "codex-acp" && command_exists("codex", path_dirs))
+                && !(item.command == "pi-acp" && command_exists("pi", path_dirs))
         })
         .map(|item| FoundAgent {
             label: item.label,
@@ -199,6 +204,24 @@ mod tests {
             found[0].args,
             ["--no-auto-update", "agent", "stdio"].map(str::to_string)
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prefers_native_pi_over_legacy_pi_acp() {
+        let dir = env::temp_dir().join(format!("atlink-detect-pi-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("pi-acp"), b"").unwrap();
+        let legacy = detect_agents(std::slice::from_ref(&dir));
+        assert_eq!(legacy.len(), 1);
+        assert_eq!(legacy[0].command, "pi-acp");
+        fs::write(dir.join("pi"), b"").unwrap();
+        let native = detect_agents(std::slice::from_ref(&dir));
+        assert_eq!(native.len(), 1);
+        assert_eq!(native[0].label, "Pi");
+        assert_eq!(native[0].command, "pi");
+        assert_eq!(native[0].args, ["--mode", "rpc"].map(str::to_string));
         let _ = fs::remove_dir_all(&dir);
     }
 }

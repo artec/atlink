@@ -6,7 +6,7 @@ Generic stdio ACP bridge CLI and dedicated local agent adapters for ATLink v0 (b
 
 ## Overview
 
-`atlink-cli` connects local AI agents to an ATLink Hub through `atlink-client`. The generic bridge contains no agent-name special cases: any stdio ACP command can be passed after `--`. In addition, the crate ships dedicated adapters (sharing `agent_jobs` scheduling, on-demand Q&A history, attachments, and briefings) for [Codex](../../docs/codex.md), [Claude Code](../../docs/claude.md), [Grok](../../docs/grok.md), [Antigravity (`agy`)](../../docs/antigravity.md), and [Gemini CLI](../../docs/gemini.md). It also provides `StdioAcpBackend` as a library type for tests and embedded hosts.
+`atlink-cli` connects local AI agents to an ATLink Hub through `atlink-client`. The generic bridge contains no agent-name special cases: any stdio ACP command can be passed after `--`. In addition, the crate ships dedicated adapters (sharing `agent_jobs` scheduling, on-demand Q&A history, attachments, and briefings) for [Codex](../../docs/codex.md), [Claude Code](../../docs/claude.md), [Grok](../../docs/grok.md), [Antigravity (`agy`)](../../docs/antigravity.md), [Gemini CLI](../../docs/gemini.md), [OpenCode](../../docs/opencode.md), and [Pi](../../docs/pi.md). It also provides `StdioAcpBackend` as a library type for tests and embedded hosts.
 
 Build:
 
@@ -75,9 +75,11 @@ atlink claude-tasks list | enable <id> | pause <id> [--state-dir <dir>]
 atlink grok-tasks list | enable <id> | pause <id> [--state-dir <dir>]
 atlink agy-tasks list | enable <id> | pause <id> [--state-dir <dir>]
 atlink gemini-tasks list | enable <id> | pause <id> [--state-dir <dir>]
+atlink opencode-tasks list | enable <id> | pause <id> [--state-dir <dir>]
+atlink pi-tasks list | enable <id> | pause <id> [--state-dir <dir>]
 ```
 
-Lists, enables (authorizes locally), or pauses scheduled tasks stored in each adapter's dedicated SQLite database inside the state directory (`codex-jobs.sqlite`, `claude-jobs.sqlite`, `grok-jobs.sqlite`, `agy-jobs.sqlite`, `gemini-jobs.sqlite`).
+Lists, enables (authorizes locally), or pauses scheduled tasks stored in each adapter's dedicated SQLite database inside the state directory (`codex-jobs.sqlite`, `claude-jobs.sqlite`, `grok-jobs.sqlite`, `agy-jobs.sqlite`, `gemini-jobs.sqlite`, `opencode-jobs.sqlite`, `pi-jobs.sqlite`).
 
 ### `atlink status`
 

@@ -114,6 +114,20 @@ fn run_live_smoke(label: &str, program: &str, args: &[&str], native_grok: bool) 
                 .and_then(|backend| backend.with_state(state_dir.clone(), scrubber.clone()))
                 .unwrap_or_else(|e| panic!("启动 Gemini 专属后端失败：{e}")),
         )
+    } else if program == "opencode" && args == ["acp"] {
+        let projects = [("probe".into(), proj_dir.to_string_lossy().into_owned())];
+        Box::new(
+            atlink_cli::opencode::OpenCodeBackend::new(program, &arg_vec, &projects, true)
+                .and_then(|backend| backend.with_state(state_dir.clone(), scrubber.clone()))
+                .unwrap_or_else(|e| panic!("启动 OpenCode 专属后端失败：{e}")),
+        )
+    } else if program == "pi" && args == ["--mode", "rpc"] {
+        let projects = [("probe".into(), proj_dir.to_string_lossy().into_owned())];
+        Box::new(
+            atlink_cli::pi::PiBackend::new(program, &arg_vec, &projects, true)
+                .and_then(|backend| backend.with_state(state_dir.clone(), scrubber.clone()))
+                .unwrap_or_else(|e| panic!("启动 Pi 专属后端失败：{e}")),
+        )
     } else {
         Box::new(
             StdioAcpBackend::spawn(program, &arg_vec, false)
@@ -239,13 +253,20 @@ fn run_live_smoke(label: &str, program: &str, args: &[&str], native_grok: bool) 
     .unwrap();
 
     let finalized = wait_until(Duration::from_secs(90), || {
+        let g = hub.state.lock().unwrap();
+        if let Some(err_frame) = g.observed.get(&agent_id).and_then(|o| {
+            o.received_frames.iter().find(|f| {
+                f.method.is_none()
+                    && f.error.is_some()
+                    && f.id
+                        .as_ref()
+                        .is_some_and(|id| id.as_key_string().starts_with("prompt-"))
+            })
+        }) {
+            panic!("[{label}] session/prompt 返回错误：{:?}", err_frame.error);
+        }
         matches!(
-            hub.state
-                .lock()
-                .unwrap()
-                .store
-                .delivery_state(&delivery_id)
-                .unwrap(),
+            g.store.delivery_state(&delivery_id).unwrap(),
             Some(DeliveryState::Finalized { .. })
         )
     });
@@ -308,9 +329,15 @@ fn live_gate6_codex_acp_roundtrip() {
 }
 
 #[test]
-#[ignore = "备选真机外部 ACP 联调：opencode acp"]
+#[ignore = "真机外部 ACP 联调：opencode acp"]
 fn live_gate6_opencode_acp_roundtrip() {
     run_live_acp_smoke("opencode-acp", "opencode", &["acp"]);
+}
+
+#[test]
+#[ignore = "真机原生 RPC 联调：pi --mode rpc"]
+fn live_gate6_pi_rpc_roundtrip() {
+    run_live_acp_smoke("pi-rpc", "pi", &["--mode", "rpc"]);
 }
 
 #[test]

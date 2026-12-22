@@ -1,6 +1,6 @@
 # ATLink 项目核心上下文
 
-> 更新日期：2026-12-22　|　当前基线：**Workspace / `@artec/atlink` `0.2.0`**（`HEAD: add0078` + 工作区新增 Antigravity 与 Gemini CLI 专属适配器）
+> 更新日期：2026-12-22　|　当前基线：**Workspace / `@artec/atlink` `0.2.0`**（`HEAD: f78bd14` + 工作区新增 OpenCode 与 Pi 专属适配器）
 > 独立前端库：`@artec/atlink-web` `0.1.0`（单独维护版本）
 > 协议权威规范：[spec/atlink-v0.md](../spec/atlink-v0.md)（v0）　|　扩展规范：[spec/activity-v0.md](../spec/activity-v0.md)、[spec/session-history-v0.md](../spec/session-history-v0.md)
 > 冻结实测记录：[spec/p0-freeze-report.md](../spec/p0-freeze-report.md)　|　后续储备计划：[docs/todo/atlink-0.3.0.md](../docs/todo/atlink-0.3.0.md)
@@ -31,23 +31,25 @@ ATLink 是艾特（Personal Agent，`my.at.cn`）与艾聊（Social Agent，`ch.
 2. **`crates/atlink-client`**：
    - 设备授权流、动态发现、严格重连序（WS 握手 → `initialize` → 补交 `_cn.at/turn/finalized` → `_cn.at/lifecycle/ready`）、SQLite `WAL + synchronous=FULL` 账本、Worker 心跳防假活、权限单飞与过期自动撤销、回执与轮次核对，以及活动与控制泵。
 3. **`crates/atlink-cli`**：
-   - 入口：`open`（无参数默认启动本机一键连接页）、`connect`、`bind`、`trust-key --aal2`、`run`、`status` 及 5 组任务命令（`codex-tasks`、`claude-tasks`、`grok-tasks`、`agy-tasks`、`gemini-tasks`）；
+   - 入口：`open`（无参数默认启动本机一键连接页）、`connect`、`bind`、`trust-key --aal2`、`run`、`status` 及 7 组任务命令（`codex-tasks`、`claude-tasks`、`grok-tasks`、`agy-tasks`、`gemini-tasks`、`opencode-tasks`、`pi-tasks`）；
    - 专属适配器（共用 `agent_jobs` 调度、按需历史、附件、定时任务与简报追问）+ 通用 stdio ACP 透传：
      - [Codex](../docs/codex.md)（`0.2.0` 已合入）
      - [Claude Code](../docs/claude.md)（`0.2.0` 已合入）
      - [Grok](../docs/grok.md)（`0.2.0` 已合入）
-     - [Antigravity (`agy`)](../docs/antigravity.md)（当前工作区待提交：离线单测、fmt、clippy 与本机 `agy 1.6.1` 真机探针已通过）
-     - [Gemini CLI](../docs/gemini.md)（当前工作区待提交：离线单测、fmt、clippy 与本机 `gemini 0.74.1` 真机探针已通过）
+     - [Antigravity (`agy`)](../docs/antigravity.md)（已合入 `f78bd14`，本机 `agy 1.6.1` 真机探针通过）
+     - [Gemini CLI](../docs/gemini.md)（已合入 `f78bd14`，本机 `gemini 0.74.1` 真机探针通过）
+     - [OpenCode](../docs/opencode.md)（当前工作区待提交：离线单测、fmt、clippy 与本机 `opencode v2.6.6` 真机探针已通过）
+     - [Pi](../docs/pi.md)（当前工作区待提交：离线单测、fmt、clippy 与本机 `pi 1.11.0` 真机探针已通过）
 4. **`packages/atlink-web` & `npm/@artec/atlink`**：
    - `@artec/atlink-web` 输出 `dist/index.js` + `dist/index.d.ts`，与 Rust `atlink-core` 逐字节互验一致；
    - `@artec/atlink` 已构建发布至 `0.2.0`（含 `bun run release / bump / pack:npm / test:release`）。
 5. **`crates/atlink-test-hub`**：
    - `p0_freeze_gates` 覆盖 7 组 P0 冻结门禁及 `v0_4_1`/`v0_4_2` 回归（共 10 项集成测试）；
-   - `live_external_acp` 覆盖 `agy acp`、`gemini --acp`、`codex-acp`、`grok agent stdio`、可选 `opencode acp` 与 `local_claude_roundtrip`。
+   - `live_external_acp` 覆盖 `agy acp`、`gemini --acp`、`codex-acp`、`grok agent stdio`、`opencode acp`、`pi --mode rpc` 与 `local_claude_roundtrip`。
 
 ## 4. 下一步方向
 
-- 提交当前工作区中的 Antigravity 与 Gemini CLI 专属适配器及配套文档（提交、打标与发包均由负责人本人执行）；
+- 提交当前工作区中的 OpenCode 与 Pi 专属适配器及同步文档（提交、打标与发包均由负责人本人执行）；
 - 按需继续扩展其他本地 Agent 适配器；
 - 适配器覆盖面稳定后，按 [docs/todo/atlink-0.3.0.md](../docs/todo/atlink-0.3.0.md) 评估启动 **0.3.0**（一台电脑、多助手并发常驻服务、设备登记、托盘入口、一键升级与回退）；
 - 历史继承门禁：微信小程序真机 `wx.connectSocket` 单帧边界探针由小程序工程跟进验证。

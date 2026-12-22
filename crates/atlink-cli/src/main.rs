@@ -50,6 +50,8 @@ fn main() -> ExitCode {
         "grok-tasks" => atlink_cli::grok::tasks_cli(default_state_dir(), &args[1..]),
         "agy-tasks" => atlink_cli::antigravity::tasks_cli(default_state_dir(), &args[1..]),
         "gemini-tasks" => atlink_cli::gemini::tasks_cli(default_state_dir(), &args[1..]),
+        "opencode-tasks" => atlink_cli::opencode::tasks_cli(default_state_dir(), &args[1..]),
+        "pi-tasks" => atlink_cli::pi::tasks_cli(default_state_dir(), &args[1..]),
         "status" => cmd_status(&args[1..]),
         other => Err(format!(
             "未知子命令 `{other}`，请运行 `atlink --help` 查看用法"
@@ -80,6 +82,8 @@ fn print_help() {
            atlink grok-tasks list | enable <id> | pause <id> [--state-dir <dir>]\n\
            atlink agy-tasks list | enable <id> | pause <id> [--state-dir <dir>]\n\
            atlink gemini-tasks list | enable <id> | pause <id> [--state-dir <dir>]\n\
+           atlink opencode-tasks list | enable <id> | pause <id> [--state-dir <dir>]\n\
+           atlink pi-tasks list | enable <id> | pause <id> [--state-dir <dir>]\n\
            atlink status [--state-dir <dir>]\n\
            atlink --version | --help",
         env!("CARGO_PKG_VERSION")
@@ -193,9 +197,6 @@ fn panel_connect(panel: Arc<panel::Panel>) -> Result<(), String> {
         .into_iter()
         .find(|item| item.label == agent_label)
         .ok_or_else(|| "请先选择要连接的助手。".to_string())?;
-    if agent.label == "Pi" && !atlink_cli::command_on_path("pi-acp") {
-        return Err("Pi 还需要安装连接程序 pi-acp，装好后再点连接。".into());
-    }
     let state_dir = default_state_dir();
     panel.state.lock().expect("panel state").task_agent = match agent.command.as_str() {
         "codex" => Some(panel::TaskAgent::Codex),
@@ -203,6 +204,8 @@ fn panel_connect(panel: Arc<panel::Panel>) -> Result<(), String> {
         "grok" => Some(panel::TaskAgent::Grok),
         "agy" => Some(panel::TaskAgent::Antigravity),
         "gemini" => Some(panel::TaskAgent::Gemini),
+        "opencode" => Some(panel::TaskAgent::OpenCode),
+        "pi" => Some(panel::TaskAgent::Pi),
         _ => None,
     };
     let still_bound = BoundIdentity::load_from_dir(&state_dir)
@@ -436,6 +439,32 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     {
         Box::new(
             atlink_cli::gemini::GeminiBackend::new(
+                &parsed.agent_cmd,
+                &parsed.agent_args,
+                &parsed.projects,
+                !parsed.strict_zero_hub_tcb,
+            )
+            .and_then(|b| b.with_state(cfg.state_dir.clone(), cfg.scrubber.clone()))
+            .map_err(|e| e.to_string())?,
+        )
+    } else if parsed.agent_cmd == "opencode"
+        && (parsed.agent_args == ["acp"] || parsed.agent_args == ["--print-logs", "acp"])
+    {
+        Box::new(
+            atlink_cli::opencode::OpenCodeBackend::new(
+                &parsed.agent_cmd,
+                &parsed.agent_args,
+                &parsed.projects,
+                !parsed.strict_zero_hub_tcb,
+            )
+            .and_then(|b| b.with_state(cfg.state_dir.clone(), cfg.scrubber.clone()))
+            .map_err(|e| e.to_string())?,
+        )
+    } else if parsed.agent_cmd == "pi"
+        && (parsed.agent_args == ["--mode", "rpc"] || parsed.agent_args.is_empty())
+    {
+        Box::new(
+            atlink_cli::pi::PiBackend::new(
                 &parsed.agent_cmd,
                 &parsed.agent_args,
                 &parsed.projects,

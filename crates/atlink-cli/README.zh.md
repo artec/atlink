@@ -6,7 +6,7 @@ ATLink v0 的通用 stdio ACP 桥接 CLI 与本机专属 Agent 适配器集合�
 
 ## 概览
 
-`atlink-cli` 通过 `atlink-client` 将本机 AI Agent 接入 ATLink Hub。通用桥接路径不包含任何 Agent 名称特判：任何 stdio ACP 命令都可以通过 `--` 传入。同时本 crate 内置了共享 `agent_jobs` 调度、按需历史问答、附件与简报能力的专属适配器：[Codex](../../docs/codex.md)、[Claude Code](../../docs/claude.md)、[Grok](../../docs/grok.md)、[Antigravity（`agy`）](../../docs/antigravity.md) 与 [Gemini CLI](../../docs/gemini.md)。本 crate 还提供 `StdioAcpBackend` 库类型，供测试与嵌入式宿主使用。
+`atlink-cli` 通过 `atlink-client` 将本机 AI Agent 接入 ATLink Hub。通用桥接路径不包含任何 Agent 名称特判：任何 stdio ACP 命令都可以通过 `--` 传入。同时本 crate 内置了共享 `agent_jobs` 调度、按需历史问答、附件与简报能力的专属适配器：[Codex](../../docs/codex.md)、[Claude Code](../../docs/claude.md)、[Grok](../../docs/grok.md)、[Antigravity（`agy`）](../../docs/antigravity.md)、[Gemini CLI](../../docs/gemini.md)、[OpenCode](../../docs/opencode.md) 与 [Pi](../../docs/pi.md)。本 crate 还提供 `StdioAcpBackend` 库类型，供测试与嵌入式宿主使用。
 
 构建：
 
@@ -75,9 +75,11 @@ atlink claude-tasks list | enable <id> | pause <id> [--state-dir <dir>]
 atlink grok-tasks list | enable <id> | pause <id> [--state-dir <dir>]
 atlink agy-tasks list | enable <id> | pause <id> [--state-dir <dir>]
 atlink gemini-tasks list | enable <id> | pause <id> [--state-dir <dir>]
+atlink opencode-tasks list | enable <id> | pause <id> [--state-dir <dir>]
+atlink pi-tasks list | enable <id> | pause <id> [--state-dir <dir>]
 ```
 
-查看、本机确认启用或暂停对应适配器独立 SQLite 数据库中的定时任务（状态目录下分别为 `codex-jobs.sqlite`、`claude-jobs.sqlite`、`grok-jobs.sqlite`、`agy-jobs.sqlite`、`gemini-jobs.sqlite`）。
+查看、本机确认启用或暂停对应适配器独立 SQLite 数据库中的定时任务（状态目录下分别为 `codex-jobs.sqlite`、`claude-jobs.sqlite`、`grok-jobs.sqlite`、`agy-jobs.sqlite`、`gemini-jobs.sqlite`、`opencode-jobs.sqlite`、`pi-jobs.sqlite`）。
 
 ### `atlink status`
 
