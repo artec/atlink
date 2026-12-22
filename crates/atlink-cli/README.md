@@ -2,11 +2,11 @@
 
 English | [中文](README.zh.md)
 
-Generic stdio ACP bridge CLI for ATLink v0 (binary name: `atlink`).
+Generic stdio ACP bridge CLI and dedicated local agent adapters for ATLink v0 (binary name: `atlink`).
 
 ## Overview
 
-`atlink-cli` connects a local stdio JSON-RPC 2.0 ACP agent to an ATLink Hub through `atlink-client`. It contains no agent-name special cases: any stdio ACP command can be passed after `--`. The crate also provides `StdioAcpBackend` as a library type for tests and embedded hosts.
+`atlink-cli` connects local AI agents to an ATLink Hub through `atlink-client`. The generic bridge contains no agent-name special cases: any stdio ACP command can be passed after `--`. In addition, the crate ships dedicated adapters (sharing `agent_jobs` scheduling, on-demand Q&A history, attachments, and briefings) for [Codex](../../docs/codex.md), [Claude Code](../../docs/claude.md), [Grok](../../docs/grok.md), [Antigravity (`agy`)](../../docs/antigravity.md), and [Gemini CLI](../../docs/gemini.md). It also provides `StdioAcpBackend` as a library type for tests and embedded hosts.
 
 Build:
 
@@ -19,6 +19,10 @@ cargo build -p atlink-cli
 The npm package `@artec/atlink` is a small launcher around this binary.
 
 ## Commands
+
+### `atlink` / `atlink open` and `atlink connect`
+
+Running `atlink` with no arguments or `atlink open` launches the local loopback connect panel in your browser, detects installed assistants, lets you choose a project folder, bind the computer, and manage local scheduled tasks. `atlink connect` runs the direct connect flow.
 
 ### `atlink bind`
 
@@ -62,6 +66,18 @@ Starts the reverse-dial client and bridges the given stdio ACP agent process.
 | `-- <agent-cmd> [args...]` | required | External stdio ACP command to spawn and bridge. Its stderr is inherited by the terminal. |
 
 The child process uses line-delimited JSON-RPC 2.0. The bridge handles `initialize`, `session/new`, `session/load`/`session/resume`, `session/prompt`, permission requests, and streaming `session/update` events. The default `summary` scrubber removes tool payload fields such as `rawInput`, `rawOutput`, `locations`, `diff`, and `terminalOutput`, and scrubs registered project roots and `$HOME` from outbound strings.
+
+### Scheduled task management
+
+```text
+atlink codex-tasks list | enable <id> | pause <id> [--state-dir <dir>]
+atlink claude-tasks list | enable <id> | pause <id> [--state-dir <dir>]
+atlink grok-tasks list | enable <id> | pause <id> [--state-dir <dir>]
+atlink agy-tasks list | enable <id> | pause <id> [--state-dir <dir>]
+atlink gemini-tasks list | enable <id> | pause <id> [--state-dir <dir>]
+```
+
+Lists, enables (authorizes locally), or pauses scheduled tasks stored in each adapter's dedicated SQLite database inside the state directory (`codex-jobs.sqlite`, `claude-jobs.sqlite`, `grok-jobs.sqlite`, `agy-jobs.sqlite`, `gemini-jobs.sqlite`).
 
 ### `atlink status`
 

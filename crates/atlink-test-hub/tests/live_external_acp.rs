@@ -100,6 +100,20 @@ fn run_live_smoke(label: &str, program: &str, args: &[&str], native_grok: bool) 
                 .and_then(|backend| backend.with_state(state_dir.clone(), scrubber.clone()))
                 .unwrap_or_else(|e| panic!("启动 Grok 专属后端失败：{e}")),
         )
+    } else if program == "agy" && args == ["acp"] {
+        let projects = [("probe".into(), proj_dir.to_string_lossy().into_owned())];
+        Box::new(
+            atlink_cli::antigravity::AntigravityBackend::new(program, &arg_vec, &projects, true)
+                .and_then(|backend| backend.with_state(state_dir.clone(), scrubber.clone()))
+                .unwrap_or_else(|e| panic!("启动 Antigravity 专属后端失败：{e}")),
+        )
+    } else if program == "gemini" && args == ["--acp"] {
+        let projects = [("probe".into(), proj_dir.to_string_lossy().into_owned())];
+        Box::new(
+            atlink_cli::gemini::GeminiBackend::new(program, &arg_vec, &projects, true)
+                .and_then(|backend| backend.with_state(state_dir.clone(), scrubber.clone()))
+                .unwrap_or_else(|e| panic!("启动 Gemini 专属后端失败：{e}")),
+        )
     } else {
         Box::new(
             StdioAcpBackend::spawn(program, &arg_vec, false)
@@ -279,6 +293,12 @@ fn run_live_smoke(label: &str, program: &str, args: &[&str], native_grok: bool) 
 #[ignore = "真机外部 ACP 联调：请运行 cargo test -p atlink-test-hub --test live_external_acp -- --ignored --nocapture"]
 fn live_gate6_agy_acp_roundtrip() {
     run_live_acp_smoke("agy-acp", "agy", &["acp"]);
+}
+
+#[test]
+#[ignore = "真机外部 ACP 联调：gemini --acp"]
+fn live_gate6_gemini_acp_roundtrip() {
+    run_live_acp_smoke("gemini-acp", "gemini", &["--acp"]);
 }
 
 #[test]

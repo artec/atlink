@@ -1,47 +1,53 @@
-# ATLink 项目核心上下文与 P0 启动任务书
+# ATLink 项目核心上下文
 
-> 创建日期：2026-12-12　|　当前阶段：**P0（协议冻结实测与仓库建基）**
-> 协议权威规范：[spec/atlink-v0.md](../spec/atlink-v0.md)（v0.4 文本已通过四轮专家对抗审查签收）
-> 跨端测试向量：[spec/vectors/short_sas_v0.json](../spec/vectors/short_sas_v0.json)
+> 更新日期：2026-12-22　|　当前基线：**Workspace / `@artec/atlink` `0.2.0`**（`HEAD: add0078` + 工作区新增 Antigravity 与 Gemini CLI 专属适配器）
+> 独立前端库：`@artec/atlink-web` `0.1.0`（单独维护版本）
+> 协议权威规范：[spec/atlink-v0.md](../spec/atlink-v0.md)（v0）　|　扩展规范：[spec/activity-v0.md](../spec/activity-v0.md)、[spec/session-history-v0.md](../spec/session-history-v0.md)
+> 冻结实测记录：[spec/p0-freeze-report.md](../spec/p0-freeze-report.md)　|　后续储备计划：[docs/todo/atlink-0.3.0.md](../docs/todo/atlink-0.3.0.md)
 
 ## 1. 项目定位与三仓拓扑
 
-ATLink 是艾特（Personal Agent，`my.at.cn`）与艾聊（Social Agent，`ch.at.cn`）两款产品共用的隐藏连接协议底座（官方默认接入域 `link.at.cn`，同时支持任何第三方按公开规范自建 Hub）。
+ATLink 是艾特（Personal Agent，`my.at.cn`）与艾聊（Social Agent，`ch.at.cn`）共用的开放反向拨号连接协议底座（官方默认接入域 `link.at.cn`，同时支持任何第三方按公开规范自建 Hub）。
 
 整个生态由三座严格单向依赖的仓库构成：
-1. **`atlink`（本仓，开源 MIT）**：协议规范 `spec/` + 无 I/O 核心 `crates/atlink-core` + 阻塞客户端 `crates/atlink-client` + 外部 Agent 桥接器 `crates/atlink-cli`（对外经 npm 组织 `https://www.npmjs.com/org/artec` 发布为 **`@artec/atlink`**）+ 前端轻量签名/SAS 工具库 `packages/atlink-web` + P0 故障注入测试夹具 `crates/atlink-test-hub`。
-2. **`clat`（已有，开源）**：本地优先 Rust 单二进制 Agent 宿主，P1 依赖 `atlink-core` 与 `atlink-client` 实现通用反向 ACP 远程前端。
-3. **`ailiao`（私有仓，Rust + Axum + PostgreSQL）**：艾特与艾聊共享的商业多租户后端（依赖 `atlink-core`）+ `my.at.cn` Web/PWA + 艾特小程序（P1–P2）+ `ch.at.cn` 与艾聊小程序（P3）。
+1. **`atlink`（本仓，开源 MIT）**：协议规范 `spec/` + 无 I/O 核心 `crates/atlink-core` + 阻塞客户端 `crates/atlink-client` + CLI 与专属适配器 `crates/atlink-cli`（经 npm `@artec/atlink` 发布）+ 前端轻量签名/SAS/分片工具库 `packages/atlink-web` + 故障注入测试夹具 `crates/atlink-test-hub`。
+2. **`clat`（开源）**：本地优先 Rust 单二进制 Agent 宿主，复用 `atlink-core` 与 `atlink-client`。
+3. **`ailiao`（私有仓，Rust + Axum + PostgreSQL）**：艾特与艾聊共享的商业多租户后端（依赖 `atlink-core`）+ `my.at.cn` Web/PWA + 小程序。
 
 **依赖方向铁律**：`clat → atlink`，`ailiao → atlink`；`atlink` 永不反向依赖 `clat` 或 `ailiao`。
 
 ## 2. 核心设计边界（不可漂移）
 
-- **`crates/atlink-core` 纯无 I/O**：零网络、零数据库、零本机文件读写，不依赖 Axum / Tokio / SQLx。Rust 工具链对齐 CLAT（`1.98.0`，Edition 2024），加密与序列化复用 `ring 0.17`、`sha2 0.10`、`serde`、`serde_json`、`base64`、`url`。
-- **npm 分发策略**：`@artec/atlink` 采用 npm 外壳包 + 预编译 Rust 二进制 `optionalDependencies` 模式（macOS arm64/x64、Linux x64、Windows x64），让 Claude Code / Codex / Gemini CLI 开发者一行 `npx @artec/atlink` 零门槛接入，且与 Rust 核心零双实现漂移。
+- **`crates/atlink-core` 严格 Sans-I/O**：零网络、零数据库、零本机文件读写，不依赖 Axum / Tokio / SQLx。Rust 工具链钉死 `1.98.0`（Edition 2024），依赖仅含 `base64 0.22`、`ring 0.17`、`serde`、`serde_json`、`sha2 0.10`、`url 2.5`。
+- **`crates/atlink-client` 同步阻塞且零 Tokio / `aws-lc-rs` / `cmake`**：使用 `ureq 3.3`（`rustls-no-provider` + `rustls-webpki-roots`）、`rustls 0.23`（`ring` 后端）、`tungstenite 0.26`、`rusqlite 0.40`（bundled）、`qrcode 0.14`。
+- **安全与协议不变量**：`AL-I1`（网页/小程序绑定强制锁 `aal1_hub_hosted`，`aal2_independent` 仅限本机终端 `trust-key --aal2`）、`AL-I8`（出站脱敏与跨平台 `/@at-project/<projectId>` 路径重写）、`AL-I10`（凭据只走 `Authorization: Bearer`、`0700`/`0600` 本地目录与文件）、`AL-I11`/`AL-I13`（协议层不认 Agent 名称、不含渠道字段、不硬编码官方域名）。
+- **npm 分发策略**：`@artec/atlink` 主包 + 4 个平台预编译二进制包（`darwin-arm64`、`darwin-x64`、`linux-x64`、`win32-x64`）精确同版发布（由 `scripts/release.ts` 编排）；`@artec/atlink-web` 独立发版。
 
-## 3. P0 阶段施工清单（当前立即执行）
+## 3. 当前已落地能力（截至 2026-12-22）
 
-1. **Workspace 建基**：创建 `rust-toolchain.toml`（钉 `1.98.0`）与根 `Cargo.toml` workspace。
-2. **落地 `crates/atlink-core`**：
-   - `sas`：Crockford Base32 逐字节 5-bit `short_sas`，通过 `spec/vectors/short_sas_v0.json` 两组向量测试；
-   - `crypto`：基于 `ring 0.17` 的 Ed25519 密钥、双向签名原文（`ATLINK-BIND-CONFIRM-V0` / `ATLINK-PERM-REQ-V0` / `ATLINK-APPROVAL-V0`）与验签；
-   - `trust`：`AssuranceLevel` 单方裁定状态机（防报文自称升级、防 AAL-1 背书 AAL-2、`strict_zero_hub_tcb` 门控）；
-   - `delivery`：投递状态机（`QueuedUnsent → DispatchedUnacked` 写前落盘唯一转换门槛、防旧快照回滚判定）；
-   - `wire`：ACP v1 帧、`capabilities._meta["cn.at/*"]` 协商、`optionId` 权限响应校验（拒 `allow_always`）、`clientConfig` clamp、同根域围栏、16 片 / 8 并发槽分片重组、接力硬配额模型；
-   - `scrub`：全回合 Outbound Scrubber 与跨平台 `/@at-project/<projectId>` 双向路径重写（含 Windows 盘符大小写与正反斜杠归一化）。
-3. **落地 `packages/atlink-web`**：纯 TS/JS 逐字节 `short_sas`（无 32 位移位陷阱）与 WebCrypto Ed25519 封装，跑通 `spec/vectors/short_sas_v0.json` 跨语言互测。
-4. **落地 `crates/atlink-client` 与 `crates/atlink-cli`**：阻塞 `ureq` + `tungstenite` 反向拨号、终端二维码与 SAS `[y/N]` 核对、`0600` SQLite/原子账本（`ledgerId`、`lastCommittedLeaseEpoch`、先 fsync 占槽再回 `accepted`、256 KB 独立 `finalText` 累积与 Step 3 补交）、本地 stdio ACP 桥接对接本机已安装的 `gemini` 与 `codex`。
-5. **落地 `crates/atlink-test-hub` 并跑通全部 7 组 P0 冻结演练**（见 `spec/atlink-v0.md` §10）：
-   - 三行 Hub 写前落盘崩溃窗口矩阵 + 游标 107 旧快照回滚；
-   - MCP `pending_bind` 全业务工具 403 拒访 + 断连复用同 RPC ID 防误激活；
-   - 旧卡片带 `turnToken` 串行取消防误杀 + 短票过期 vs 长期凭据吊销隔离；
-   - 恶意 Hub 替换首把公钥、托管页伪造升级 AAL-2、AAL-1 背书 AAL-2、篡改 `summarySha256`、`allow_always` 与超时对抗；
-   - 100 KB 完整正文（`stopReason` 不抢先落库，仅 `_cn.at/turn/finalized` 落库）与 >256 KB 显式 `truncated: true`；
-   - 本机真实 `gemini` / `codex` 经 `atlink-cli` 零改造互通 + Windows 路径脱敏测试 + 接力 `relay_quota_exceeded`；
-   - `short_sas` Rust 与 Node.js 跨端向量一致。
+1. **`crates/atlink-core`（协议与扩展）**：
+   - 基础协议：`short_sas`（通过 `spec/vectors/short_sas_v0.json`）、Ed25519 双向规范签名/验签、信任等级单方裁定与权限六检、写前落盘投递状态机、租约与回滚检测、出站脱敏与 Windows `\\?\` 路径归一化、URL 围栏与 16 片 / 8 并发槽 / 5s TTL 分片重组、MCP `pending_bind` 注册表与接力硬配额；
+   - 可选扩展（`wire::ext`）：活动与控制、按需历史问答、附件、定时任务与简报追问、离开模式、记忆、技能与连接器线缆类型及黄金向量（`spec/vectors/activity_v0.json`、`spec/vectors/session_history_v0.json`）。
+2. **`crates/atlink-client`**：
+   - 设备授权流、动态发现、严格重连序（WS 握手 → `initialize` → 补交 `_cn.at/turn/finalized` → `_cn.at/lifecycle/ready`）、SQLite `WAL + synchronous=FULL` 账本、Worker 心跳防假活、权限单飞与过期自动撤销、回执与轮次核对，以及活动与控制泵。
+3. **`crates/atlink-cli`**：
+   - 入口：`open`（无参数默认启动本机一键连接页）、`connect`、`bind`、`trust-key --aal2`、`run`、`status` 及 5 组任务命令（`codex-tasks`、`claude-tasks`、`grok-tasks`、`agy-tasks`、`gemini-tasks`）；
+   - 专属适配器（共用 `agent_jobs` 调度、按需历史、附件、定时任务与简报追问）+ 通用 stdio ACP 透传：
+     - [Codex](../docs/codex.md)（`0.2.0` 已合入）
+     - [Claude Code](../docs/claude.md)（`0.2.0` 已合入）
+     - [Grok](../docs/grok.md)（`0.2.0` 已合入）
+     - [Antigravity (`agy`)](../docs/antigravity.md)（当前工作区待提交：离线单测、fmt、clippy 与本机 `agy 1.6.1` 真机探针已通过）
+     - [Gemini CLI](../docs/gemini.md)（当前工作区待提交：离线单测、fmt、clippy 与本机 `gemini 0.74.1` 真机探针已通过）
+4. **`packages/atlink-web` & `npm/@artec/atlink`**：
+   - `@artec/atlink-web` 输出 `dist/index.js` + `dist/index.d.ts`，与 Rust `atlink-core` 逐字节互验一致；
+   - `@artec/atlink` 已构建发布至 `0.2.0`（含 `bun run release / bump / pack:npm / test:release`）。
+5. **`crates/atlink-test-hub`**：
+   - `p0_freeze_gates` 覆盖 7 组 P0 冻结门禁及 `v0_4_1`/`v0_4_2` 回归（共 10 项集成测试）；
+   - `live_external_acp` 覆盖 `agy acp`、`gemini --acp`、`codex-acp`、`grok agent stdio`、可选 `opencode acp` 与 `local_claude_roundtrip`。
 
-## 4. P0 退出条件
-- `cargo test --workspace` 与 `node` 跨端向量测试全绿；
-- 独立对抗审计员完成 7 组故障注入演练并签发《ATLink v0 冻结实测报告》；
-- 冻结后解锁 P1：`@artec/atlink` 发包、`ailiao` 商业后端与 `clat` 反向 ACP 适配器施工。
+## 4. 下一步方向
+
+- 提交当前工作区中的 Antigravity 与 Gemini CLI 专属适配器及配套文档（提交、打标与发包均由负责人本人执行）；
+- 按需继续扩展其他本地 Agent 适配器；
+- 适配器覆盖面稳定后，按 [docs/todo/atlink-0.3.0.md](../docs/todo/atlink-0.3.0.md) 评估启动 **0.3.0**（一台电脑、多助手并发常驻服务、设备登记、托盘入口、一键升级与回退）；
+- 历史继承门禁：微信小程序真机 `wx.connectSocket` 单帧边界探针由小程序工程跟进验证。

@@ -12,6 +12,8 @@ pub enum TaskAgent {
     Codex,
     Claude,
     Grok,
+    Antigravity,
+    Gemini,
 }
 
 /// 连接页当前状态，供浏览器轮询。
@@ -174,6 +176,18 @@ fn handle(mut stream: TcpStream, panel: Arc<Panel>) -> std::io::Result<()> {
                 )
                 .ok(),
                 Some(TaskAgent::Grok) => atlink_cli::grok::panel_tasks(
+                    &crate::default_state_dir(),
+                    &state.project_dir,
+                    action,
+                )
+                .ok(),
+                Some(TaskAgent::Antigravity) => atlink_cli::antigravity::panel_tasks(
+                    &crate::default_state_dir(),
+                    &state.project_dir,
+                    action,
+                )
+                .ok(),
+                Some(TaskAgent::Gemini) => atlink_cli::gemini::panel_tasks(
                     &crate::default_state_dir(),
                     &state.project_dir,
                     action,

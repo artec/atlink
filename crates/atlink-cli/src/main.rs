@@ -48,6 +48,8 @@ fn main() -> ExitCode {
         "codex-tasks" => atlink_cli::codex::tasks_cli(default_state_dir(), &args[1..]),
         "claude-tasks" => atlink_cli::claude::tasks_cli(default_state_dir(), &args[1..]),
         "grok-tasks" => atlink_cli::grok::tasks_cli(default_state_dir(), &args[1..]),
+        "agy-tasks" => atlink_cli::antigravity::tasks_cli(default_state_dir(), &args[1..]),
+        "gemini-tasks" => atlink_cli::gemini::tasks_cli(default_state_dir(), &args[1..]),
         "status" => cmd_status(&args[1..]),
         other => Err(format!(
             "未知子命令 `{other}`，请运行 `atlink --help` 查看用法"
@@ -76,6 +78,8 @@ fn print_help() {
            atlink codex-tasks list | enable <id> | pause <id> [--state-dir <dir>]\n\
            atlink claude-tasks list | enable <id> | pause <id> [--state-dir <dir>]\n\
            atlink grok-tasks list | enable <id> | pause <id> [--state-dir <dir>]\n\
+           atlink agy-tasks list | enable <id> | pause <id> [--state-dir <dir>]\n\
+           atlink gemini-tasks list | enable <id> | pause <id> [--state-dir <dir>]\n\
            atlink status [--state-dir <dir>]\n\
            atlink --version | --help",
         env!("CARGO_PKG_VERSION")
@@ -197,6 +201,8 @@ fn panel_connect(panel: Arc<panel::Panel>) -> Result<(), String> {
         "codex" => Some(panel::TaskAgent::Codex),
         "claude" => Some(panel::TaskAgent::Claude),
         "grok" => Some(panel::TaskAgent::Grok),
+        "agy" => Some(panel::TaskAgent::Antigravity),
+        "gemini" => Some(panel::TaskAgent::Gemini),
         _ => None,
     };
     let still_bound = BoundIdentity::load_from_dir(&state_dir)
@@ -400,6 +406,36 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     {
         Box::new(
             atlink_cli::grok::GrokBackend::new(
+                &parsed.agent_cmd,
+                &parsed.agent_args,
+                &parsed.projects,
+                !parsed.strict_zero_hub_tcb,
+            )
+            .and_then(|b| b.with_state(cfg.state_dir.clone(), cfg.scrubber.clone()))
+            .map_err(|e| e.to_string())?,
+        )
+    } else if parsed.agent_cmd == "agy"
+        && (parsed.agent_args == ["acp"]
+            || parsed.agent_args == ["acp", "--sandbox"]
+            || parsed.agent_args == ["acp", "--process-per-session"])
+    {
+        Box::new(
+            atlink_cli::antigravity::AntigravityBackend::new(
+                &parsed.agent_cmd,
+                &parsed.agent_args,
+                &parsed.projects,
+                !parsed.strict_zero_hub_tcb,
+            )
+            .and_then(|b| b.with_state(cfg.state_dir.clone(), cfg.scrubber.clone()))
+            .map_err(|e| e.to_string())?,
+        )
+    } else if parsed.agent_cmd == "gemini"
+        && (parsed.agent_args == ["--acp"]
+            || parsed.agent_args == ["--acp", "--sandbox"]
+            || parsed.agent_args == ["--acp", "-s"])
+    {
+        Box::new(
+            atlink_cli::gemini::GeminiBackend::new(
                 &parsed.agent_cmd,
                 &parsed.agent_args,
                 &parsed.projects,

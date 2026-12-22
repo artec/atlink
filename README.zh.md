@@ -6,7 +6,7 @@
 
 ## ATLink 0.2.0
 
-Codex、Claude Code 和 Grok 的专属适配器支持选择项目与会话、按需读取历史问答、传送附件、运行定时任务和生成简报。客户端加强了会话与轮次校验，自动撤销过期审批，并在重连补交回复时核对回执。
+Codex、Claude Code、Grok、Antigravity（`agy`）和 Gemini CLI 的专属适配器支持选择项目与会话、按需读取历史问答、传送附件、运行定时任务和生成简报。客户端加强了会话与轮次校验，自动撤销过期审批，并在重连补交回复时核对回执。
 
 - **协议**仍为 ATLink v0。通用 ACP 桥接器要求会话更新携带正确的 `sessionId`，提问结束时须返回非空的 `stopReason`。
 - **Rust 接入**直接构造 `WorkerOutbound::PermissionRequest` 时，须传入 `expires_at_ms`，即审批截止时刻的 Unix 毫秒时间戳。解构时可读取该字段或用 `..` 忽略。
@@ -19,6 +19,10 @@ Claude Code 可直接连接本机 CLI，选择项目和会话、续聊、读取�
 使用 Codex 可直接连接官方 CLI，选择项目和会话、续聊、读取历史、发送附件，并在电脑上批准定时任务和简报追问。详见 [Codex 接入说明](docs/codex.md)。
 
 Grok 可直接连接官方 CLI，选择项目和会话、续聊、读取历史、审批工具、发送附件，并在电脑上批准定时任务和简报追问。详见 [Grok 接入说明](docs/grok.md)。
+
+Antigravity（`agy`）可直接连接官方 ACP，选择项目和会话、续聊、读取历史、审批工具、发送附件，并在电脑上批准定时任务和简报追问。详见 [Antigravity 接入说明](docs/antigravity.md)。
+
+Gemini CLI 可直接连接官方 ACP，选择项目和会话、续聊、读取历史、审批工具、发送附件，并在电脑上批准定时任务和简报追问。详见 [Gemini CLI 接入说明](docs/gemini.md)。
 
 Codex 只是下面的例子。连接页会列出这台电脑上已经装好的助手，你点哪一个，就连接哪一个。
 
@@ -94,7 +98,7 @@ ATLink 是一个 MIT 许可的协议与工具链，用于在不开放入站端�
 | --- | --- |
 | [`crates/atlink-core`](crates/atlink-core/README.md) | Sans-I/O 协议核心：SAS、Ed25519、信任状态机、投递账本规则、出站脱敏、线缆帧、分片、MCP 门控、接力配额与可选扩展线缆类型。 |
 | [`crates/atlink-client`](crates/atlink-client/README.md) | 同步阻塞本机客户端（零 Tokio）：设备绑定、动态发现、反向 WebSocket、SQLite 持久化账本、Worker 心跳、权限审批、动态与控制泵。 |
-| [`crates/atlink-cli`](crates/atlink-cli/README.md) | `atlink` 命令行工具，提供 `bind`、`trust-key`、`run`、`status`，通过 `-- <agent-cmd> [args...]` 桥接任意 stdio ACP Agent。 |
+| [`crates/atlink-cli`](crates/atlink-cli/README.md) | `atlink` 命令行工具，提供 `open`、`connect`、`bind`、`trust-key`、`run`、`status` 与 `*-tasks`；内置 Codex、Claude Code、Grok、Antigravity 和 Gemini CLI 专属适配器，并支持通过 `-- <agent-cmd> [args...]` 桥接任意 stdio ACP Agent。 |
 | [`crates/atlink-test-hub`](crates/atlink-test-hub/README.md) | P0 故障注入测试 Hub 夹具：崩溃窗口、租约仲裁、恶意绑定钩子、MCP 门控与房间同步检查。 |
 | [`packages/atlink-web`](packages/atlink-web/README.md) | 零运行时依赖的 Web/Node 工具库，与 Rust 核心逐字节共享 `short_sas`、WebCrypto Ed25519 与帧分片实现。 |
 | [`npm/@artec/atlink`](npm/@artec/atlink/package.json) | npm 启动器包与平台相关 `optionalDependencies` 骨架，用于 `npx @artec/atlink`。 |
@@ -108,6 +112,7 @@ ATLink 是一个 MIT 许可的协议与工具链，用于在不开放入站端�
 - [Agent 接入指南 · 按需读取历史问答](spec/session-history-v0.md)
 - [`short_sas` 跨语言测试向量](spec/vectors/short_sas_v0.json)
 - [Activity 扩展黄金向量](spec/vectors/activity_v0.json)
+- [Session History 扩展黄金向量](spec/vectors/session_history_v0.json)
 - [P0 冻结实测报告](spec/p0-freeze-report.md)
 - [Web 工具包 README](packages/atlink-web/README.md)
 

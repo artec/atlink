@@ -8,7 +8,7 @@ Open reverse-dial ACP protocol, Sans-I/O Rust protocol core, blocking native cli
 
 ## ATLink 0.2.0
 
-Dedicated adapters for [Codex](docs/codex.md), [Claude Code](docs/claude.md) and [Grok](docs/grok.md) support project and session selection, on-demand Q&A history, attachments, scheduled tasks and briefings. The client checks session and turn identities, expires pending approvals and validates final receipts on reconnect.
+Dedicated adapters for [Codex](docs/codex.md), [Claude Code](docs/claude.md), [Grok](docs/grok.md), [Antigravity (`agy`)](docs/antigravity.md) and [Gemini CLI](docs/gemini.md) support project and session selection, on-demand Q&A history, attachments, scheduled tasks and briefings. The client checks session and turn identities, expires pending approvals and validates final receipts on reconnect.
 
 The wire protocol stays at **ATLink v0**. Rust integrations constructing `WorkerOutbound::PermissionRequest` must supply `expires_at_ms` (absolute Unix time in milliseconds). When matching this variant, bind the field or use `..`. The CLI and its four platform packages share the same exact version. The web SDK is versioned separately.
 
@@ -19,6 +19,10 @@ Claude Code 可直接连接本机 CLI，选择项目和会话、续聊、读取�
 使用 Codex 可直接连接官方 CLI，选择项目和会话、续聊、读取历史、发送附件，并在电脑上批准定时任务和简报追问。详见 [Codex 接入说明](docs/codex.md)。
 
 Grok 可直接连接官方 CLI，选择项目和会话、续聊、读取历史、审批工具、发送附件，并在电脑上批准定时任务和简报追问。详见 [Grok 接入说明](docs/grok.md)。
+
+Antigravity（`agy`）可直接连接官方 ACP，选择项目和会话、续聊、读取历史、审批工具、发送附件，并在电脑上批准定时任务和简报追问。详见 [Antigravity 接入说明](docs/antigravity.md)。
+
+Gemini CLI 可直接连接官方 ACP，选择项目和会话、续聊、读取历史、审批工具、发送附件，并在电脑上批准定时任务和简报追问。详见 [Gemini CLI 接入说明](docs/gemini.md)。
 
 Codex 只是下面的例子。连接页会列出这台电脑上已经装好的助手，你点哪一个，就连接哪一个。
 
@@ -79,7 +83,7 @@ npx @artec/atlink
 
 For Claude Code sessions, approvals, attachments and scheduled briefings, see the [Claude Code guide](docs/claude.md).
 
-See the [native Codex adapter guide](docs/codex.md) for project mapping, session history, and shared server support. See the [Grok adapter guide](docs/grok.md) for native ACP sessions, approvals, history, attachments, and scheduled briefings; the reverse-dial round trip was verified with Grok 1.0.116.
+See the [native Codex adapter guide](docs/codex.md) for project mapping, session history, and shared server support. See the [Grok adapter guide](docs/grok.md) for native ACP sessions, approvals, history, attachments, and scheduled briefings; the reverse-dial round trip was verified with Grok 1.0.116. See the [Antigravity guide](docs/antigravity.md) (verified with `agy` 1.6.1) and the [Gemini CLI guide](docs/gemini.md) (verified with Gemini CLI 0.74.1) for their dedicated ACP adapters.
 
 Codex is only an example below. The connect page lists the assistants already installed on this computer. Click the one you want.
 
@@ -155,7 +159,7 @@ Core boundaries:
 | --- | --- |
 | [`crates/atlink-core`](crates/atlink-core/README.md) | Sans-I/O protocol core: SAS, Ed25519, trust state machine, delivery ledger rules, outbound scrubbing, wire frames, chunking, MCP gate, relay quotas, and optional extension wire types. |
 | [`crates/atlink-client`](crates/atlink-client/README.md) | Blocking native client (no Tokio): device binding, discovery, reverse WebSocket, durable SQLite ledger, worker heartbeat, permission approvals, activity and control pumps. |
-| [`crates/atlink-cli`](crates/atlink-cli/README.md) | `atlink` CLI with `bind`, `trust-key`, `run`, and `status`; bridges any stdio ACP agent via `-- <agent-cmd> [args...]`. |
+| [`crates/atlink-cli`](crates/atlink-cli/README.md) | `atlink` CLI with `open`, `connect`, `bind`, `trust-key`, `run`, `status`, and `*-tasks`; includes dedicated adapters for Codex, Claude Code, Grok, Antigravity, and Gemini CLI, plus generic stdio ACP bridging via `-- <agent-cmd> [args...]`. |
 | [`crates/atlink-test-hub`](crates/atlink-test-hub/README.md) | P0 fault-injection test Hub fixture: crash windows, lease arbitration, malicious-bind hooks, MCP gates, and room sync checks. |
 | [`packages/atlink-web`](packages/atlink-web/README.md) | Zero-runtime-dependency Web/Node library sharing `short_sas`, WebCrypto Ed25519, and frame chunking with the Rust core. |
 | [`npm/@artec/atlink`](npm/@artec/atlink/package.json) | npm launcher package and platform-specific `optionalDependencies` skeleton for `npx @artec/atlink`. |
@@ -169,6 +173,7 @@ Core boundaries:
 - [On-demand conversation history for Agents](spec/session-history-v0.md)
 - [short_sas cross-language vectors](spec/vectors/short_sas_v0.json)
 - [Activity extension golden vectors](spec/vectors/activity_v0.json)
+- [Session history golden vectors](spec/vectors/session_history_v0.json)
 - [P0 freeze test report](spec/p0-freeze-report.md)
 - [Web toolkit README](packages/atlink-web/README.md)
 

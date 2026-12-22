@@ -2,11 +2,11 @@
 
 [English](README.md) | 中文
 
-ATLink v0 的通用 stdio ACP 桥接 CLI（二进制名：`atlink`）。
+ATLink v0 的通用 stdio ACP 桥接 CLI 与本机专属 Agent 适配器集合（二进制名：`atlink`）。
 
 ## 概览
 
-`atlink-cli` 通过 `atlink-client` 将本机 stdio JSON-RPC 2.0 ACP Agent 接入 ATLink Hub。它不包含任何 Agent 名称特判：任何 stdio ACP 命令都可以通过 `--` 传入。该 crate 还提供 `StdioAcpBackend` 库类型，供测试与嵌入式宿主使用。
+`atlink-cli` 通过 `atlink-client` 将本机 AI Agent 接入 ATLink Hub。通用桥接路径不包含任何 Agent 名称特判：任何 stdio ACP 命令都可以通过 `--` 传入。同时本 crate 内置了共享 `agent_jobs` 调度、按需历史问答、附件与简报能力的专属适配器：[Codex](../../docs/codex.md)、[Claude Code](../../docs/claude.md)、[Grok](../../docs/grok.md)、[Antigravity（`agy`）](../../docs/antigravity.md) 与 [Gemini CLI](../../docs/gemini.md)。本 crate 还提供 `StdioAcpBackend` 库类型，供测试与嵌入式宿主使用。
 
 构建：
 
@@ -19,6 +19,10 @@ cargo build -p atlink-cli
 npm 包 `@artec/atlink` 是对该二进制的轻量启动器封装。
 
 ## 命令
+
+### `atlink` / `atlink open` 与 `atlink connect`
+
+不带参数运行 `atlink` 或执行 `atlink open` 会启动本机回环连接页，自动探测已安装的助手，支持选择项目文件夹、完成电脑绑定与管理本机定时任务。`atlink connect` 用于直接执行连接流程。
 
 ### `atlink bind`
 
@@ -62,6 +66,18 @@ atlink run [--state-dir <dir>] [--project <id>=<dir>]... [--detail summary|detai
 | `-- <agent-cmd> [args...]` | 必填 | 要启动并桥接的外部 stdio ACP 命令；其 stderr 会被透传到终端。 |
 
 子进程使用按行分隔的 JSON-RPC 2.0。桥接器处理 `initialize`、`session/new`、`session/load`/`session/resume`、`session/prompt`、权限请求以及流式 `session/update` 事件。默认 `summary` 脱敏会移除工具载荷中的 `rawInput`、`rawOutput`、`locations`、`diff`、`terminalOutput` 等字段，并擦除出站字符串中已注册项目根路径与 `$HOME`。
+
+### 定时任务管理
+
+```text
+atlink codex-tasks list | enable <id> | pause <id> [--state-dir <dir>]
+atlink claude-tasks list | enable <id> | pause <id> [--state-dir <dir>]
+atlink grok-tasks list | enable <id> | pause <id> [--state-dir <dir>]
+atlink agy-tasks list | enable <id> | pause <id> [--state-dir <dir>]
+atlink gemini-tasks list | enable <id> | pause <id> [--state-dir <dir>]
+```
+
+查看、本机确认启用或暂停对应适配器独立 SQLite 数据库中的定时任务（状态目录下分别为 `codex-jobs.sqlite`、`claude-jobs.sqlite`、`grok-jobs.sqlite`、`agy-jobs.sqlite`、`gemini-jobs.sqlite`）。
 
 ### `atlink status`
 
