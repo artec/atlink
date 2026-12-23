@@ -1,6 +1,6 @@
 # 把电脑上的助手接到 my.at.cn
 
-ATLink 0.2.0 支持连接本机的 Codex、Claude Code、Grok、Antigravity（`agy`）、Gemini CLI、OpenCode、Pi、DeepSeek 和 Qoder。你可以在手机上选择项目和会话、查看历史问答、发送附件，也可以在电脑上确认定时任务并在手机上查看简报。
+ATLink 0.2.1 支持连接本机的 Codex、Claude Code、Grok、Antigravity（`agy`）、Gemini CLI、OpenCode、Pi、DeepSeek、Qoder、MiniMax 和 Kimi。你可以在手机上选择项目和会话、查看历史问答、发送附件，也可以在电脑上确认定时任务并在手机上查看简报。
 
 Codex 只是下面的例子。连接页会列出这台电脑上已经装好的助手，你点哪一个，就连接哪一个。
 

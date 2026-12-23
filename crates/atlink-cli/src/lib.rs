@@ -6,12 +6,15 @@ pub mod stdio_acp;
 
 pub use connect::{FoundAgent, command_on_path, detect_agents, detect_agents_on_path};
 pub use stdio_acp::StdioAcpBackend;
+mod acp_simple;
 pub mod antigravity;
 pub mod claude;
 pub mod codex;
 pub mod deepseek;
 pub mod gemini;
 pub mod grok;
+pub mod kimi;
+pub mod minimax;
 pub mod opencode;
 pub mod pi;
 pub mod qoder;

@@ -142,6 +142,20 @@ fn run_live_smoke(label: &str, program: &str, args: &[&str], native_grok: bool) 
                 .and_then(|backend| backend.with_state(state_dir.clone(), scrubber.clone()))
                 .unwrap_or_else(|e| panic!("启动 Qoder 专属后端失败：{e}")),
         )
+    } else if program == "mcode" && args == ["acp"] {
+        let projects = [("probe".into(), proj_dir.to_string_lossy().into_owned())];
+        Box::new(
+            atlink_cli::minimax::MiniMaxBackend::new(program, &arg_vec, &projects, true)
+                .and_then(|backend| backend.with_state(state_dir.clone(), scrubber.clone()))
+                .unwrap_or_else(|e| panic!("启动 MiniMax 专属后端失败：{e}")),
+        )
+    } else if program == "kimi" && args == ["acp"] {
+        let projects = [("probe".into(), proj_dir.to_string_lossy().into_owned())];
+        Box::new(
+            atlink_cli::kimi::KimiBackend::new(program, &arg_vec, &projects, true)
+                .and_then(|backend| backend.with_state(state_dir.clone(), scrubber.clone()))
+                .unwrap_or_else(|e| panic!("启动 Kimi 专属后端失败：{e}")),
+        )
     } else {
         Box::new(
             StdioAcpBackend::spawn(program, &arg_vec, false)
@@ -364,6 +378,18 @@ fn live_gate6_deepseek_acp_roundtrip() {
 #[ignore = "真机外部 ACP 联调：qodercli --acp"]
 fn live_gate6_qoder_acp_roundtrip() {
     run_live_acp_smoke("qoder-acp", "qodercli", &["--acp"]);
+}
+
+#[test]
+#[ignore = "真机外部 ACP 联调：MiniMax (mcode acp)"]
+fn live_gate6_minimax_acp_roundtrip() {
+    run_live_acp_smoke("minimax-acp", "mcode", &["acp"]);
+}
+
+#[test]
+#[ignore = "真机外部 ACP 联调：Kimi (kimi acp)"]
+fn live_gate6_kimi_acp_roundtrip() {
+    run_live_acp_smoke("kimi-acp", "kimi", &["acp"]);
 }
 
 #[test]

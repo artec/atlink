@@ -75,9 +75,11 @@ cargo test -p atlink-test-hub --test live_external_acp live_gate6_opencode_acp_r
 cargo test -p atlink-test-hub --test live_external_acp live_gate6_pi_rpc_roundtrip -- --ignored --nocapture
 cargo test -p atlink-test-hub --test live_external_acp live_gate6_deepseek_acp_roundtrip -- --ignored --nocapture
 cargo test -p atlink-test-hub --test live_external_acp live_gate6_qoder_acp_roundtrip -- --ignored --nocapture
+cargo test -p atlink-test-hub --test live_external_acp live_gate6_minimax_acp_roundtrip -- --ignored --nocapture
+cargo test -p atlink-test-hub --test live_external_acp live_gate6_kimi_acp_roundtrip -- --ignored --nocapture
 ```
 
-The live suite includes probes for `agy acp`, `gemini --acp`, `codex-acp`, `grok agent stdio`, `opencode acp`, `pi --mode rpc`, `dsh acp`, `qodercli --acp`, and `local_claude_roundtrip` (used by `claude_local.py`). See the [P0 freeze report](../../spec/p0-freeze-report.md) for the gate-to-test matrix and observed results.
+The live suite includes probes for `agy acp`, `gemini --acp`, `codex-acp`, `grok agent stdio`, `opencode acp`, `pi --mode rpc`, `dsh acp`, `qodercli --acp`, `mcode acp`, `kimi acp`, and `local_claude_roundtrip` (used by `claude_local.py`). See the [P0 freeze report](../../spec/p0-freeze-report.md) for the gate-to-test matrix and observed results.
 
 ## Related documentation
 

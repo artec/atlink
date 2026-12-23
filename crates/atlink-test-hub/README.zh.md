@@ -75,9 +75,11 @@ cargo test -p atlink-test-hub --test live_external_acp live_gate6_opencode_acp_r
 cargo test -p atlink-test-hub --test live_external_acp live_gate6_pi_rpc_roundtrip -- --ignored --nocapture
 cargo test -p atlink-test-hub --test live_external_acp live_gate6_deepseek_acp_roundtrip -- --ignored --nocapture
 cargo test -p atlink-test-hub --test live_external_acp live_gate6_qoder_acp_roundtrip -- --ignored --nocapture
+cargo test -p atlink-test-hub --test live_external_acp live_gate6_minimax_acp_roundtrip -- --ignored --nocapture
+cargo test -p atlink-test-hub --test live_external_acp live_gate6_kimi_acp_roundtrip -- --ignored --nocapture
 ```
 
-真机测试套件包含 `agy acp`、`gemini --acp`、`codex-acp`、`grok agent stdio`、`opencode acp`、`pi --mode rpc`、`dsh acp`、`qodercli --acp` 与 `local_claude_roundtrip`（供 `claude_local.py` 调用）。门禁与测试用例矩阵及实测观测见 [P0 冻结实测报告](../../spec/p0-freeze-report.md)。
+真机测试套件包含 `agy acp`、`gemini --acp`、`codex-acp`、`grok agent stdio`、`opencode acp`、`pi --mode rpc`、`dsh acp`、`qodercli --acp`、`mcode acp`、`kimi acp` 与 `local_claude_roundtrip`（供 `claude_local.py` 调用）。门禁与测试用例矩阵及实测观测见 [P0 冻结实测报告](../../spec/p0-freeze-report.md)。
 
 ## 相关文档
 

@@ -18,6 +18,8 @@ pub enum TaskAgent {
     Pi,
     DeepSeek,
     Qoder,
+    MiniMax,
+    Kimi,
 }
 
 /// 连接页当前状态，供浏览器轮询。
@@ -163,142 +165,177 @@ fn default_panel_port_is_9527_and_reports_conflict() {
     );
 }
 
-fn handle(mut stream: TcpStream, panel: Arc<Panel>) -> std::io::Result<()> {
-    let mut buf = [0_u8; 4096];
-    stream.set_read_timeout(Some(std::time::Duration::from_secs(3)))?;
-    let mut n = 0;
-    while n < buf.len() && !buf[..n].windows(4).any(|w| w == b"\r\n\r\n") {
-        let got = stream.read(&mut buf[n..])?;
+#[test]
+fn folder_and_agent_stay_on_the_connect_page() {
+    assert!(
+        PAGE.contains("id=\"picker\""),
+        "folder picking must stay on the connect page"
+    );
+    assert!(
+        PAGE.contains("/dirs"),
+        "folder picking must list folders in page"
+    );
+    assert!(
+        PAGE.contains("fetch(\"/agent/\""),
+        "agent picking must stay on the connect page"
+    );
+    assert!(
+        !PAGE.contains("choose folder"),
+        "folder picking must not leave the page for a system dialog"
+    );
+    assert_eq!(
+        PAGE.matches("target=\"_blank\"").count(),
+        2,
+        "confirmation page and final my.at.cn open should keep the connect page open"
+    );
+    assert!(PAGE.contains("id=\"confirm\" href=\"#\" target=\"_blank\" rel=\"noreferrer\""));
+    assert!(PAGE.contains("href=\"https://my.at.cn\" target=\"_blank\" rel=\"noreferrer\""));
+}
+
+#[test]
+fn percent_decode_handles_utf8_and_malformed_sequences() {
+    assert_eq!(percent_decode("%E4%B8%AD%E6%96%87"), "中文");
+    assert_eq!(percent_decode("a+b%2Fc"), "a b/c");
+    // 不能在多字节 UTF-8 字符中间按字节切片触发 panic。
+    assert_eq!(percent_decode("%中"), "%中");
+    assert_eq!(percent_decode("tail%2"), "tail%2");
+    assert_eq!(percent_decode("bad%ZZok"), "bad%ZZok");
+}
+
+#[test]
+fn strip_windows_verbatim_removes_drive_prefix() {
+    assert_eq!(
+        strip_windows_verbatim_prefix(r"\\?\C:\work\app"),
+        r"C:\work\app"
+    );
+    assert_eq!(
+        strip_windows_verbatim_prefix("/Users/demo/app"),
+        "/Users/demo/app"
+    );
+    assert_eq!(
+        strip_windows_verbatim_prefix(r"\\?\UNC\server\share"),
+        r"\\?\UNC\server\share"
+    );
+}
+
+#[test]
+fn read_http_request_supports_long_encoded_path() {
+    let long_path = format!("/folder?path={}", "%E4%B8%AD".repeat(600));
+    let raw = format!("POST {long_path} HTTP/1.1\r\nHost: 127.0.0.1:9527\r\n\r\n");
+    let parsed = read_http_request(&mut std::io::Cursor::new(raw.as_bytes()))
+        .expect("long request should succeed")
+        .expect("non-empty request");
+    assert!(parsed.starts_with(&format!("POST {long_path} ")));
+}
+
+#[test]
+fn lists_child_folders_for_in_page_picker() {
+    let root = std::env::temp_dir().join(format!("atlink-panel-dirs-{}", std::process::id()));
+    let child = root.join("workspace");
+    std::fs::create_dir_all(&child).expect("temp workspace");
+    std::fs::write(root.join("note.txt"), b"x").expect("temp file");
+    let listed = list_child_dirs(root.to_str().expect("utf8 path")).expect("list dirs");
+    assert!(listed.iter().any(|name| name == "workspace"));
+    assert!(!listed.iter().any(|name| name == "note.txt"));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+const MAX_REQUEST_BYTES: usize = 16 * 1024;
+
+fn read_http_request<R: Read>(reader: &mut R) -> std::io::Result<Option<String>> {
+    let mut buf = Vec::with_capacity(2048);
+    let mut chunk = [0_u8; 1024];
+    while buf.len() < MAX_REQUEST_BYTES {
+        let max_read = chunk.len().min(MAX_REQUEST_BYTES - buf.len());
+        let got = reader.read(&mut chunk[..max_read])?;
         if got == 0 {
-            return Ok(());
+            return Ok(None);
         }
-        n += got;
+        buf.extend_from_slice(&chunk[..got]);
+        if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+            return Ok(Some(String::from_utf8_lossy(&buf).into_owned()));
+        }
     }
-    let req = String::from_utf8_lossy(&buf[..n]);
-    let mut lines = req.lines();
-    let first = lines.next().unwrap_or("");
-    let (method, path) = split_request(first);
+    Ok(None)
+}
+
+fn dispatch_panel_task(state: &PanelState, action: &str) -> Option<serde_json::Value> {
+    if state.phase != "running" {
+        return None;
+    }
+    let dir = crate::default_state_dir();
+    match state.task_agent? {
+        TaskAgent::Codex => atlink_cli::codex::panel_tasks(&dir, &state.project_dir, action),
+        TaskAgent::Claude => atlink_cli::claude::panel_tasks(&dir, &state.project_dir, action),
+        TaskAgent::Grok => atlink_cli::grok::panel_tasks(&dir, &state.project_dir, action),
+        TaskAgent::Antigravity => {
+            atlink_cli::antigravity::panel_tasks(&dir, &state.project_dir, action)
+        }
+        TaskAgent::Gemini => atlink_cli::gemini::panel_tasks(&dir, &state.project_dir, action),
+        TaskAgent::OpenCode => atlink_cli::opencode::panel_tasks(&dir, &state.project_dir, action),
+        TaskAgent::Pi => atlink_cli::pi::panel_tasks(&dir, &state.project_dir, action),
+        TaskAgent::DeepSeek => atlink_cli::deepseek::panel_tasks(&dir, &state.project_dir, action),
+        TaskAgent::Qoder => atlink_cli::qoder::panel_tasks(&dir, &state.project_dir, action),
+        TaskAgent::MiniMax => atlink_cli::minimax::panel_tasks(&dir, &state.project_dir, action),
+        TaskAgent::Kimi => atlink_cli::kimi::panel_tasks(&dir, &state.project_dir, action),
+    }
+    .ok()
+}
+
+fn handle(mut stream: TcpStream, panel: Arc<Panel>) -> std::io::Result<()> {
+    stream.set_read_timeout(Some(std::time::Duration::from_secs(3)))?;
+    let Some(req) = read_http_request(&mut stream)? else {
+        return Ok(());
+    };
+    let first = req.lines().next().unwrap_or("");
+    let (method, raw_path) = split_request(first);
+    let (path, query) = split_path_query(raw_path);
     if !local_request(&req, method, &stream.local_addr()?.to_string()) {
         return Ok(());
     }
+    route_request(&mut stream, panel, method, path, query)
+}
+
+fn route_request(
+    stream: &mut TcpStream,
+    panel: Arc<Panel>,
+    method: &str,
+    path: &str,
+    query: &str,
+) -> std::io::Result<()> {
+    const JSON: &str = "application/json; charset=utf-8";
     if method == "POST"
         && let Some(action) = path.strip_prefix("/jobs/")
     {
         let state = panel.state.lock().expect("panel state").clone();
-        let result = if state.phase == "running" {
-            match state.task_agent {
-                Some(TaskAgent::Codex) => atlink_cli::codex::panel_tasks(
-                    &crate::default_state_dir(),
-                    &state.project_dir,
-                    action,
-                )
-                .ok(),
-                Some(TaskAgent::Claude) => atlink_cli::claude::panel_tasks(
-                    &crate::default_state_dir(),
-                    &state.project_dir,
-                    action,
-                )
-                .ok(),
-                Some(TaskAgent::Grok) => atlink_cli::grok::panel_tasks(
-                    &crate::default_state_dir(),
-                    &state.project_dir,
-                    action,
-                )
-                .ok(),
-                Some(TaskAgent::Antigravity) => atlink_cli::antigravity::panel_tasks(
-                    &crate::default_state_dir(),
-                    &state.project_dir,
-                    action,
-                )
-                .ok(),
-                Some(TaskAgent::Gemini) => atlink_cli::gemini::panel_tasks(
-                    &crate::default_state_dir(),
-                    &state.project_dir,
-                    action,
-                )
-                .ok(),
-                Some(TaskAgent::OpenCode) => atlink_cli::opencode::panel_tasks(
-                    &crate::default_state_dir(),
-                    &state.project_dir,
-                    action,
-                )
-                .ok(),
-                Some(TaskAgent::Pi) => atlink_cli::pi::panel_tasks(
-                    &crate::default_state_dir(),
-                    &state.project_dir,
-                    action,
-                )
-                .ok(),
-                Some(TaskAgent::DeepSeek) => atlink_cli::deepseek::panel_tasks(
-                    &crate::default_state_dir(),
-                    &state.project_dir,
-                    action,
-                )
-                .ok(),
-                Some(TaskAgent::Qoder) => atlink_cli::qoder::panel_tasks(
-                    &crate::default_state_dir(),
-                    &state.project_dir,
-                    action,
-                )
-                .ok(),
-                None => None,
-            }
-        } else {
-            None
-        };
-        return write_response(
-            &mut stream,
-            "application/json; charset=utf-8",
-            &result.unwrap_or_default().to_string(),
-        );
+        let body = dispatch_panel_task(&state, action)
+            .unwrap_or_default()
+            .to_string();
+        return write_response(stream, JSON, &body);
     }
-    if method == "GET" && path == "/" {
-        return write_response(&mut stream, "text/html; charset=utf-8", PAGE);
+    match (method, path) {
+        ("GET", "/") => write_response(stream, "text/html; charset=utf-8", PAGE),
+        ("GET", "/status") => write_response(stream, JSON, &status_json(&panel)),
+        ("GET", "/dirs") => write_response(stream, JSON, &dirs_json(&panel, query)),
+        ("POST", "/folder") => write_response(stream, JSON, &choose_folder(&panel, query)),
+        ("POST", p) if p.starts_with("/agent/") => {
+            choose_agent(&panel, p.trim_start_matches("/agent/"));
+            write_response(stream, JSON, "{\"ok\":true}")
+        }
+        ("POST", "/start") => {
+            start_connect(panel);
+            write_response(stream, JSON, "{\"ok\":true}")
+        }
+        ("POST", "/yes") => {
+            answer(&panel, true);
+            write_response(stream, JSON, "{\"ok\":true}")
+        }
+        ("POST", "/no") => {
+            answer(&panel, false);
+            write_response(stream, JSON, "{\"ok\":true}")
+        }
+        _ => write_response(stream, "text/plain; charset=utf-8", "not found"),
     }
-    if method == "GET" && path == "/status" {
-        let body = status_json(&panel);
-        return write_response(&mut stream, "application/json; charset=utf-8", &body);
-    }
-    if method == "POST" && path == "/folder" {
-        return write_response(
-            &mut stream,
-            "application/json; charset=utf-8",
-            &pick_folder(&panel),
-        );
-    }
-    if method == "POST" && path.starts_with("/agent/") {
-        choose_agent(&panel, path.trim_start_matches("/agent/"));
-        return write_response(
-            &mut stream,
-            "application/json; charset=utf-8",
-            "{\"ok\":true}",
-        );
-    }
-    if method == "POST" && path == "/start" {
-        start_connect(Arc::clone(&panel));
-        return write_response(
-            &mut stream,
-            "application/json; charset=utf-8",
-            "{\"ok\":true}",
-        );
-    }
-    if method == "POST" && path == "/yes" {
-        answer(&panel, true);
-        return write_response(
-            &mut stream,
-            "application/json; charset=utf-8",
-            "{\"ok\":true}",
-        );
-    }
-    if method == "POST" && path == "/no" {
-        answer(&panel, false);
-        return write_response(
-            &mut stream,
-            "application/json; charset=utf-8",
-            "{\"ok\":true}",
-        );
-    }
-    write_response(&mut stream, "text/plain; charset=utf-8", "not found")
 }
 
 fn split_request(line: &str) -> (&str, &str) {
@@ -330,21 +367,135 @@ fn status_json(panel: &Panel) -> String {
     .to_string()
 }
 
-fn pick_folder(panel: &Panel) -> String {
-    let output = Command::new("osascript")
-        .args([
-            "-e",
-            "POSIX path of (choose folder with prompt \"选择助手要工作的文件夹\")",
-        ])
-        .output();
-    match output {
-        Ok(out) if out.status.success() => {
-            let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            panel.state.lock().expect("panel state").project_dir = path.clone();
-            serde_json::json!({"ok": true, "projectDir": path}).to_string()
-        }
-        _ => "{\"ok\":false}".into(),
+fn split_path_query(path: &str) -> (&str, &str) {
+    path.split_once('?').unwrap_or((path, ""))
+}
+
+fn query_value(query: &str, key: &str) -> Option<String> {
+    query.split('&').find_map(|pair| {
+        let (name, value) = pair.split_once('=')?;
+        (name == key).then(|| percent_decode(value))
+    })
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
     }
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        out.push(if bytes[i] == b'+' { b' ' } else { bytes[i] });
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn strip_windows_verbatim_prefix(path: &str) -> &str {
+    if let Some(rest) = path.strip_prefix(r"\\?\")
+        && rest.as_bytes().get(1) == Some(&b':')
+    {
+        return rest;
+    }
+    path
+}
+
+fn normalized_dir_string(dir: &std::path::Path) -> String {
+    let raw = dir.to_string_lossy();
+    strip_windows_verbatim_prefix(&raw).to_owned()
+}
+
+fn home_dir() -> String {
+    std::env::var("HOME")
+        .or_else(|_| std::env::var("USERPROFILE"))
+        .unwrap_or_else(|_| std::path::MAIN_SEPARATOR.to_string())
+}
+
+fn resolve_dir(path: &str) -> Option<std::path::PathBuf> {
+    let candidate = std::path::PathBuf::from(path);
+    if !candidate.is_absolute() {
+        return None;
+    }
+    let canon = candidate.canonicalize().ok()?;
+    canon.is_dir().then_some(canon)
+}
+
+fn list_child_dirs(path: &str) -> Result<Vec<String>, String> {
+    let dir = resolve_dir(path).ok_or_else(|| "文件夹不可用".to_string())?;
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(&dir)
+        .map_err(|e| e.to_string())?
+        .flatten()
+    {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if name.starts_with('.') {
+            continue;
+        }
+        if entry.path().is_dir() {
+            names.push(name.to_string());
+        }
+    }
+    names.sort();
+    Ok(names)
+}
+
+fn browse_start(panel: &Panel, query: &str) -> String {
+    if let Some(path) = query_value(query, "path") {
+        return path;
+    }
+    let current = panel.state.lock().expect("panel state").project_dir.clone();
+    if current.is_empty() {
+        home_dir()
+    } else {
+        current
+    }
+}
+
+fn dirs_json(panel: &Panel, query: &str) -> String {
+    let requested = browse_start(panel, query);
+    let Some(dir) = resolve_dir(&requested) else {
+        return "{\"ok\":false}".into();
+    };
+    let path = normalized_dir_string(&dir);
+    let parent = dir.parent().map(normalized_dir_string);
+    match list_child_dirs(&path) {
+        Ok(dirs) => serde_json::json!({
+            "ok": true,
+            "path": path,
+            "parent": parent,
+            "dirs": dirs,
+        })
+        .to_string(),
+        Err(_) => "{\"ok\":false}".into(),
+    }
+}
+
+fn choose_folder(panel: &Panel, query: &str) -> String {
+    let Some(path) = query_value(query, "path") else {
+        return "{\"ok\":false}".into();
+    };
+    let Some(dir) = resolve_dir(&path) else {
+        return "{\"ok\":false}".into();
+    };
+    let path = normalized_dir_string(&dir);
+    panel.state.lock().expect("panel state").project_dir = path.clone();
+    serde_json::json!({"ok": true, "projectDir": path}).to_string()
 }
 
 fn choose_agent(panel: &Panel, index: &str) {
@@ -441,6 +592,16 @@ const PAGE: &str = r##"<!doctype html>
     #rules summary { color: var(--green); cursor: pointer; font-weight: 600; }
     #rules p { padding: .75rem; border-radius: .6rem; background: var(--paper); color: var(--ink); }
     #agents { margin-bottom: 1.1rem; }
+    #picker { margin: 0 0 1.1rem; }
+    #browse-dirs {
+      display: flex;
+      flex-direction: column;
+      gap: 0.4rem;
+      max-height: 14rem;
+      margin: 0.7rem 0;
+      overflow: auto;
+    }
+    #browse-dirs button { width: 100%; text-align: left; padding: 0.55rem 0.9rem; }
     button, a.button {
       appearance: none;
       border: 0;
@@ -468,6 +629,16 @@ const PAGE: &str = r##"<!doctype html>
 
     <section class="panel on" id="step-folder">
       <p class="folder" id="folder">还没有选择文件夹</p>
+      <div id="picker" hidden>
+        <p class="folder" id="browse-path"></p>
+        <p class="hint" id="browse-error" role="alert" hidden></p>
+        <div class="actions">
+          <button class="ghost" id="browse-up">上一级</button>
+          <button class="primary" id="browse-use">用这个文件夹</button>
+          <button class="ghost" id="browse-cancel">取消</button>
+        </div>
+        <div id="browse-dirs"></div>
+      </div>
       <p class="hint" id="agents-empty" hidden>这台电脑上没有找到可连接的助手。</p>
       <div class="actions" id="agents"></div>
       <div class="actions">
@@ -546,19 +717,56 @@ const PAGE: &str = r##"<!doctype html>
       }catch{root.textContent="请确认电脑已连接，重新查看任务并核对状态。"}
     }
     $("jobs").onclick=()=>review();
+    let agentsKey = "";
+    let browsePath = "";
+    function setBrowseError(text) {
+      $("browse-error").textContent = text || "";
+      $("browse-error").hidden = !text;
+    }
+    async function loadDirs(path) {
+      setBrowseError("");
+      try {
+        const query = path ? ("?path=" + encodeURIComponent(path)) : "";
+        const data = await fetch("/dirs" + query).then((r) => r.json());
+        if (!data.ok) {
+          setBrowseError("无法读取这个文件夹，请换一个目录再试。");
+          return;
+        }
+        browsePath = data.path;
+        $("browse-path").textContent = data.path;
+        $("browse-up").disabled = !data.parent;
+        $("browse-up").onclick = () => data.parent && loadDirs(data.parent);
+        $("browse-dirs").replaceChildren(...(data.dirs || []).map((name) => {
+          const button = document.createElement("button");
+          button.className = "ghost";
+          button.textContent = name;
+          button.onclick = () => {
+            const sep = data.path.includes("\\") ? "\\" : "/";
+            loadDirs(data.path.replace(/[\\/]$/, "") + sep + name);
+          };
+          return button;
+        }));
+      } catch {
+        setBrowseError("读取文件夹列表失败，请确认本机连接页仍在运行。");
+      }
+    }
     async function refresh() {
       const state = await fetch("/status").then((r) => r.json());
       $("jobs").hidden=!state.codexTasks;
       $("message").textContent = state.message;
       $("folder").textContent = state.projectDir || "还没有选择文件夹";
       const agents = state.agents || [];
-      $("agents").replaceChildren(...agents.map((label, index) => {
-        const button = document.createElement("button");
-        button.className = label === state.agentLabel ? "primary" : "ghost";
-        button.textContent = label;
-        button.onclick = async () => { await fetch("/agent/" + index, { method: "POST" }); refresh(); };
-        return button;
-      }));
+      const nextKey = agents.join("\0") + "\0" + (state.agentLabel || "");
+      if (nextKey !== agentsKey) {
+        agentsKey = nextKey;
+        $("agents").replaceChildren(...agents.map((label, index) => {
+          const button = document.createElement("button");
+          button.className = label === state.agentLabel ? "primary" : "ghost";
+          button.textContent = label;
+          button.onclick = async () => { await fetch("/agent/" + index, { method: "POST" }); refresh(); };
+          return button;
+        }));
+      }
       $("agents-empty").hidden = agents.length > 0;
       $("start").disabled = !state.projectDir || !state.agentLabel;
       $("start").textContent = state.agentLabel ? "连接 " + state.agentLabel : "连接";
@@ -570,7 +778,22 @@ const PAGE: &str = r##"<!doctype html>
       else if (state.phase === "running") { show("step-done"); mark(4); }
       else { show("step-folder"); mark(1); }
     }
-    $("pick").onclick = async () => { await fetch("/folder", { method: "POST" }); refresh(); };
+    $("pick").onclick = async () => { $("picker").hidden = false; await loadDirs(""); };
+    $("browse-cancel").onclick = () => { $("picker").hidden = true; };
+    $("browse-use").onclick = async () => {
+      setBrowseError("");
+      try {
+        const data = await fetch("/folder?path=" + encodeURIComponent(browsePath), { method: "POST" }).then((r) => r.json());
+        if (!data.ok) {
+          setBrowseError("无法选择这个文件夹，请重新浏览后再试。");
+          return;
+        }
+        $("picker").hidden = true;
+        refresh();
+      } catch {
+        setBrowseError("选择文件夹失败，请确认本机连接页仍在运行。");
+      }
+    };
     $("start").onclick = async () => { await fetch("/start", { method: "POST" }); refresh(); };
     $("yes").onclick = async () => { await fetch("/yes", { method: "POST" }); refresh(); };
     $("no").onclick = async () => { await fetch("/no", { method: "POST" }); refresh(); };

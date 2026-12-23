@@ -59,6 +59,11 @@ const CANDIDATES: &[Candidate] = &[
         args: &["acp"],
     },
     Candidate {
+        label: "MiniMax",
+        command: "mcode",
+        args: &["acp"],
+    },
+    Candidate {
         label: "DeepSeek",
         command: "dsh",
         args: &["acp"],
@@ -222,6 +227,24 @@ mod tests {
         assert_eq!(native[0].label, "Pi");
         assert_eq!(native[0].command, "pi");
         assert_eq!(native[0].args, ["--mode", "rpc"].map(str::to_string));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn detects_minimax_and_kimi_acp_launchers() {
+        let dir = env::temp_dir().join(format!("atlink-detect-cn-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("mcode"), b"").unwrap();
+        fs::write(dir.join("kimi"), b"").unwrap();
+
+        let found = detect_agents(std::slice::from_ref(&dir));
+        let labels: Vec<_> = found.iter().map(|item| item.label).collect();
+        assert_eq!(labels, vec!["Kimi", "MiniMax"]);
+        assert_eq!(found[0].command, "kimi");
+        assert_eq!(found[0].args, ["acp"].map(str::to_string));
+        assert_eq!(found[1].command, "mcode");
+        assert_eq!(found[1].args, ["acp"].map(str::to_string));
         let _ = fs::remove_dir_all(&dir);
     }
 }

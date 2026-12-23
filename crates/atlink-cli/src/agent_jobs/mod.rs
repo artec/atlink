@@ -37,6 +37,8 @@ pub(crate) enum JobKind {
     Pi,
     DeepSeek,
     Qoder,
+    MiniMax,
+    Kimi,
 }
 impl JobKind {
     pub const fn database(self) -> &'static str {
@@ -50,6 +52,8 @@ impl JobKind {
             Self::Pi => "pi-jobs.sqlite",
             Self::DeepSeek => "deepseek-jobs.sqlite",
             Self::Qoder => "qoder-jobs.sqlite",
+            Self::MiniMax => "minimax-jobs.sqlite",
+            Self::Kimi => "kimi-jobs.sqlite",
         }
     }
     pub const fn cli(self) -> &'static str {
@@ -63,6 +67,8 @@ impl JobKind {
             Self::Pi => "pi-tasks",
             Self::DeepSeek => "deepseek-tasks",
             Self::Qoder => "qoder-tasks",
+            Self::MiniMax => "minimax-tasks",
+            Self::Kimi => "kimi-tasks",
         }
     }
     pub const fn label(self) -> &'static str {
@@ -76,6 +82,8 @@ impl JobKind {
             Self::Pi => "Pi",
             Self::DeepSeek => "DeepSeek",
             Self::Qoder => "Qoder",
+            Self::MiniMax => "MiniMax",
+            Self::Kimi => "Kimi",
         }
     }
 }

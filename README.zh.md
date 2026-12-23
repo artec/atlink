@@ -4,9 +4,9 @@
 
 面向本机 AI Agent 的开放反向拨号 ACP 协议、Sans-I/O Rust 协议核心、阻塞本机客户端与通用桥接 CLI。
 
-## ATLink 0.2.0
+## ATLink 0.2.1
 
-Codex、Claude Code、Grok、Antigravity（`agy`）、Gemini CLI、OpenCode、Pi、DeepSeek 和 Qoder 的专属适配器支持选择项目与会话、按需读取历史问答、传送附件、运行定时任务和生成简报。客户端加强了会话与轮次校验，自动撤销过期审批，并在重连补交回复时核对回执。
+Codex、Claude Code、Grok、Antigravity（`agy`）、Gemini CLI、OpenCode、Pi、DeepSeek、Qoder、MiniMax 和 Kimi 的专属适配器支持选择项目与会话、按需读取历史问答、传送附件、运行定时任务和生成简报。客户端加强了会话与轮次校验，自动撤销过期审批，并在重连补交回复时核对回执。
 
 - **协议**仍为 ATLink v0。通用 ACP 桥接器要求会话更新携带正确的 `sessionId`，提问结束时须返回非空的 `stopReason`。
 - **Rust 接入**直接构造 `WorkerOutbound::PermissionRequest` 时，须传入 `expires_at_ms`，即审批截止时刻的 Unix 毫秒时间戳。解构时可读取该字段或用 `..` 忽略。
@@ -31,6 +31,10 @@ Pi 可直接连接官方 CLI（`pi --mode rpc`，无需再装 `pi-acp`），选�
 DeepSeek 可直接连接官方 ACP（`dsh acp` / `dsh --profile acp`），选择项目和会话、续聊、读取历史、审批工具、发送附件，并在电脑上批准定时任务和简报追问。详见 [DeepSeek 接入说明](docs/deepseek.md)。
 
 Qoder 可直接连接官方 ACP（`qodercli --acp`），选择项目和会话、续聊、读取历史、审批工具、发送附件，并在电脑上批准定时任务和简报追问。详见 [Qoder 接入说明](docs/qoder.md)。
+
+MiniMax 可直接连接官方 ACP（`mcode acp`），选择项目和会话、续聊、读取历史、审批工具、发送附件，并在电脑上批准定时任务和简报追问。详见 [MiniMax 接入说明](docs/minimax.md)。
+
+Kimi 可直接连接官方 ACP（`kimi acp`），选择项目和会话、续聊、读取历史、审批工具、发送附件，并在电脑上批准定时任务和简报追问。详见 [Kimi 接入说明](docs/kimi.md)。
 
 Codex 只是下面的例子。连接页会列出这台电脑上已经装好的助手，你点哪一个，就连接哪一个。
 
@@ -106,7 +110,7 @@ ATLink 是一个 MIT 许可的协议与工具链，用于在不开放入站端�
 | --- | --- |
 | [`crates/atlink-core`](crates/atlink-core/README.md) | Sans-I/O 协议核心：SAS、Ed25519、信任状态机、投递账本规则、出站脱敏、线缆帧、分片、MCP 门控、接力配额与可选扩展线缆类型。 |
 | [`crates/atlink-client`](crates/atlink-client/README.md) | 同步阻塞本机客户端（零 Tokio）：设备绑定、动态发现、反向 WebSocket、SQLite 持久化账本、Worker 心跳、权限审批、动态与控制泵。 |
-| [`crates/atlink-cli`](crates/atlink-cli/README.md) | `atlink` 命令行工具，提供 `open`、`connect`、`bind`、`trust-key`、`run`、`status` 与 `*-tasks`；内置 Codex、Claude Code、Grok、Antigravity、Gemini CLI、OpenCode、Pi、DeepSeek 和 Qoder 专属适配器，并支持通过 `-- <agent-cmd> [args...]` 桥接任意 stdio ACP Agent。 |
+| [`crates/atlink-cli`](crates/atlink-cli/README.md) | `atlink` 命令行工具，提供 `open`、`connect`、`bind`、`trust-key`、`run`、`status` 与 `*-tasks`；内置 Codex、Claude Code、Grok、Antigravity、Gemini CLI、OpenCode、Pi、DeepSeek、Qoder、MiniMax 和 Kimi 专属适配器，并支持通过 `-- <agent-cmd> [args...]` 桥接任意 stdio ACP Agent。 |
 | [`crates/atlink-test-hub`](crates/atlink-test-hub/README.md) | P0 故障注入测试 Hub 夹具：崩溃窗口、租约仲裁、恶意绑定钩子、MCP 门控与房间同步检查。 |
 | [`packages/atlink-web`](packages/atlink-web/README.md) | 零运行时依赖的 Web/Node 工具库，与 Rust 核心逐字节共享 `short_sas`、WebCrypto Ed25519 与帧分片实现。 |
 | [`npm/@artec/atlink`](npm/@artec/atlink/package.json) | npm 启动器包与平台相关 `optionalDependencies` 骨架，用于 `npx @artec/atlink`。 |

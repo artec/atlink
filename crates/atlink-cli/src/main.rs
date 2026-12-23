@@ -54,6 +54,8 @@ fn main() -> ExitCode {
         "pi-tasks" => atlink_cli::pi::tasks_cli(default_state_dir(), &args[1..]),
         "deepseek-tasks" => atlink_cli::deepseek::tasks_cli(default_state_dir(), &args[1..]),
         "qoder-tasks" => atlink_cli::qoder::tasks_cli(default_state_dir(), &args[1..]),
+        "minimax-tasks" => atlink_cli::minimax::tasks_cli(default_state_dir(), &args[1..]),
+        "kimi-tasks" => atlink_cli::kimi::tasks_cli(default_state_dir(), &args[1..]),
         "status" => cmd_status(&args[1..]),
         other => Err(format!(
             "未知子命令 `{other}`，请运行 `atlink --help` 查看用法"
@@ -88,6 +90,8 @@ fn print_help() {
            atlink pi-tasks list | enable <id> | pause <id> [--state-dir <dir>]\n\
            atlink deepseek-tasks list | enable <id> | pause <id> [--state-dir <dir>]\n\
            atlink qoder-tasks list | enable <id> | pause <id> [--state-dir <dir>]\n\
+           atlink minimax-tasks list | enable <id> | pause <id> [--state-dir <dir>]\n\
+           atlink kimi-tasks list | enable <id> | pause <id> [--state-dir <dir>]\n\
            atlink status [--state-dir <dir>]\n\
            atlink --version | --help",
         env!("CARGO_PKG_VERSION")
@@ -212,6 +216,8 @@ fn panel_connect(panel: Arc<panel::Panel>) -> Result<(), String> {
         "pi" => Some(panel::TaskAgent::Pi),
         "dsh" => Some(panel::TaskAgent::DeepSeek),
         "qodercli" => Some(panel::TaskAgent::Qoder),
+        "mcode" => Some(panel::TaskAgent::MiniMax),
+        "kimi" => Some(panel::TaskAgent::Kimi),
         _ => None,
     };
     let still_bound = BoundIdentity::load_from_dir(&state_dir)
@@ -497,6 +503,28 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     {
         Box::new(
             atlink_cli::qoder::QoderBackend::new(
+                &parsed.agent_cmd,
+                &parsed.agent_args,
+                &parsed.projects,
+                !parsed.strict_zero_hub_tcb,
+            )
+            .and_then(|b| b.with_state(cfg.state_dir.clone(), cfg.scrubber.clone()))
+            .map_err(|e| e.to_string())?,
+        )
+    } else if parsed.agent_cmd == "mcode" && parsed.agent_args == ["acp"] {
+        Box::new(
+            atlink_cli::minimax::MiniMaxBackend::new(
+                &parsed.agent_cmd,
+                &parsed.agent_args,
+                &parsed.projects,
+                !parsed.strict_zero_hub_tcb,
+            )
+            .and_then(|b| b.with_state(cfg.state_dir.clone(), cfg.scrubber.clone()))
+            .map_err(|e| e.to_string())?,
+        )
+    } else if parsed.agent_cmd == "kimi" && parsed.agent_args == ["acp"] {
+        Box::new(
+            atlink_cli::kimi::KimiBackend::new(
                 &parsed.agent_cmd,
                 &parsed.agent_args,
                 &parsed.projects,
