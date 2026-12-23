@@ -166,6 +166,41 @@ fn default_panel_port_is_9527_and_reports_conflict() {
 }
 
 #[test]
+fn connect_page_serves_embedded_icons() {
+    fn get(path: &str) -> (String, Vec<u8>) {
+        let listener = bind_panel_listener(0).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut client = TcpStream::connect(addr).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        write!(client, "GET {path} HTTP/1.1\r\nHost: {addr}\r\n\r\n").unwrap();
+        handle(server, Arc::new(Panel::new())).unwrap();
+        let mut bytes = Vec::new();
+        client.read_to_end(&mut bytes).unwrap();
+        let end = bytes.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        let head = String::from_utf8(bytes[..end].to_vec()).unwrap();
+        let body = bytes.split_off(end + 4);
+        assert!(head.contains(&format!("Content-Length: {}\r\n", body.len())));
+        (head, body)
+    }
+    let (_, html) = get("/");
+    let page = String::from_utf8(html).unwrap();
+    for (path, mime, magic) in [
+        ("/favicon.svg", "image/svg+xml", b"<svg".as_slice()),
+        (
+            "/favicon.ico",
+            "image/x-icon",
+            b"\x00\x00\x01\x00".as_slice(),
+        ),
+    ] {
+        assert!(page.contains(&format!(r#"rel="icon" type="{mime}" href="{path}""#)));
+        let (head, data) = get(path);
+        assert!(head.contains(&format!("Content-Type: {mime}")));
+        assert!(data.starts_with(magic));
+    }
+    assert!(page.contains(r#"src="/favicon.svg""#));
+}
+
+#[test]
 fn folder_and_agent_stay_on_the_connect_page() {
     assert!(
         PAGE.contains("id=\"picker\""),
@@ -315,6 +350,16 @@ fn route_request(
     }
     match (method, path) {
         ("GET", "/") => write_response(stream, "text/html; charset=utf-8", PAGE),
+        ("GET", "/favicon.svg") => write_response(
+            stream,
+            "image/svg+xml",
+            include_str!("../assets/favicon.svg"),
+        ),
+        ("GET", "/favicon.ico") => write_bytes(
+            stream,
+            "image/x-icon",
+            include_bytes!("../assets/favicon.ico"),
+        ),
         ("GET", "/status") => write_response(stream, JSON, &status_json(&panel)),
         ("GET", "/dirs") => write_response(stream, JSON, &dirs_json(&panel, query)),
         ("POST", "/folder") => write_response(stream, JSON, &choose_folder(&panel, query)),
@@ -344,11 +389,16 @@ fn split_request(line: &str) -> (&str, &str) {
 }
 
 fn write_response(stream: &mut TcpStream, content_type: &str, body: &str) -> std::io::Result<()> {
+    write_bytes(stream, content_type, body.as_bytes())
+}
+
+fn write_bytes(stream: &mut TcpStream, content_type: &str, body: &[u8]) -> std::io::Result<()> {
     let response = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Frame-Options: DENY\r\nConnection: close\r\n\r\n{body}",
+        "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Frame-Options: DENY\r\nConnection: close\r\n\r\n",
         body.len()
     );
-    stream.write_all(response.as_bytes())
+    stream.write_all(response.as_bytes())?;
+    stream.write_all(body)
 }
 
 fn status_json(panel: &Panel) -> String {
@@ -533,6 +583,8 @@ const PAGE: &str = r##"<!doctype html>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>连接电脑助手</title>
+  <link rel="icon" type="image/x-icon" href="/favicon.ico">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" sizes="any">
   <style>
     :root {
       --paper: #f6f1e7;
@@ -562,7 +614,7 @@ const PAGE: &str = r##"<!doctype html>
       border-radius: 1.4rem;
       box-shadow: 0 18px 50px rgba(70, 52, 28, 0.08);
     }
-    .brand { margin: 0; color: var(--green); letter-spacing: 0.18em; font-size: 0.82rem; }
+    .brand { display: flex; align-items: center; gap: 0.5rem; margin: 0; color: var(--green); letter-spacing: 0.18em; font-size: 0.82rem; }
     h1 { margin: 0.35rem 0 0.4rem; font-size: 2rem; font-weight: 600; }
     .lead, .hint { margin: 0; color: var(--muted); font-family: "PingFang SC", sans-serif; }
     ol { display: flex; gap: 0.4rem; padding: 0; margin: 1.3rem 0 1.4rem; list-style: none; }
@@ -620,7 +672,7 @@ const PAGE: &str = r##"<!doctype html>
 </head>
 <body>
   <main>
-    <p class="brand">艾特</p>
+    <p class="brand"><img src="/favicon.svg" width="24" height="24" alt="">艾特</p>
     <h1>连接电脑助手</h1>
     <p class="lead" id="message">先选择文件夹。</p>
     <ol aria-hidden="true">

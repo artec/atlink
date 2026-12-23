@@ -39,9 +39,9 @@ const CANDIDATES: &[Candidate] = &[
         args: &[],
     },
     Candidate {
-        label: "agy",
-        command: "agy",
-        args: &["acp"],
+        label: "Grok",
+        command: "grok",
+        args: &["--no-auto-update", "agent", "stdio"],
     },
     Candidate {
         label: "OpenCode",
@@ -49,9 +49,24 @@ const CANDIDATES: &[Candidate] = &[
         args: &["acp"],
     },
     Candidate {
+        label: "Pi",
+        command: "pi",
+        args: &["--mode", "rpc"],
+    },
+    Candidate {
+        label: "Pi",
+        command: "pi-acp",
+        args: &[],
+    },
+    Candidate {
         label: "Gemini",
         command: "gemini",
         args: &["--acp"],
+    },
+    Candidate {
+        label: "agy",
+        command: "agy",
+        args: &["acp"],
     },
     Candidate {
         label: "Kimi",
@@ -69,11 +84,6 @@ const CANDIDATES: &[Candidate] = &[
         args: &["acp"],
     },
     Candidate {
-        label: "Grok",
-        command: "grok",
-        args: &["--no-auto-update", "agent", "stdio"],
-    },
-    Candidate {
         label: "Copilot",
         command: "copilot",
         args: &["--acp", "--stdio"],
@@ -82,16 +92,6 @@ const CANDIDATES: &[Candidate] = &[
         label: "Qoder",
         command: "qodercli",
         args: &["--acp"],
-    },
-    Candidate {
-        label: "Pi",
-        command: "pi",
-        args: &["--mode", "rpc"],
-    },
-    Candidate {
-        label: "Pi",
-        command: "pi-acp",
-        args: &[],
     },
 ];
 
@@ -227,6 +227,10 @@ mod tests {
         assert_eq!(native[0].label, "Pi");
         assert_eq!(native[0].command, "pi");
         assert_eq!(native[0].args, ["--mode", "rpc"].map(str::to_string));
+        fs::write(dir.join("opencode"), b"").unwrap();
+        let ordered = detect_agents(std::slice::from_ref(&dir));
+        let labels: Vec<_> = ordered.iter().map(|item| item.label).collect();
+        assert_eq!(labels, vec!["OpenCode", "Pi"]);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -245,6 +249,23 @@ mod tests {
         assert_eq!(found[0].args, ["acp"].map(str::to_string));
         assert_eq!(found[1].command, "mcode");
         assert_eq!(found[1].args, ["acp"].map(str::to_string));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn grok_takes_agy_slot_and_agy_follows_gemini() {
+        let dir = env::temp_dir().join(format!("atlink-detect-order-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        for name in ["claude", "grok", "opencode", "gemini", "agy"] {
+            fs::write(dir.join(name), b"").unwrap();
+        }
+        let found = detect_agents(std::slice::from_ref(&dir));
+        let labels: Vec<_> = found.iter().map(|item| item.label).collect();
+        assert_eq!(
+            labels,
+            vec!["Claude Code", "Grok", "OpenCode", "Gemini", "agy"]
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }
