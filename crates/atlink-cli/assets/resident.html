@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ATLink</title>
+  <link rel="icon" type="image/x-icon" href="/favicon.ico">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" sizes="any">
+  <style>
+    :root { --paper: #f6f1e7; --ink: #1d241f; --muted: #5e675f; --green: #17654f; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      color: var(--ink);
+      background: var(--paper);
+      font-family: "PingFang SC", sans-serif;
+    }
+    main {
+      width: min(28rem, calc(100% - 2rem));
+      margin: 12vh auto;
+      padding: 1.6rem 1.3rem;
+      background: #fffdf8;
+      border: 1px solid #e4d8c4;
+      border-radius: 1.2rem;
+    }
+    .brand { display: flex; align-items: center; gap: 0.5rem; margin: 0 0 0.8rem; color: var(--green); }
+    p { margin: 0; line-height: 1.6; color: var(--muted); }
+    @media (max-width: 375px) {
+      main { width: calc(100% - 1.2rem); margin: 8vh auto; padding: 1.2rem 1rem; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <p class="brand"><img src="/favicon.svg" width="24" height="24" alt="">艾特</p>
+    <p>请从本机 ATLink 打开管理页。</p>
+  </main>
+  <script>
+    var token = (location.hash || "").replace(/^#/, "");
+    if (token) {
+      fetch("/session", { method: "POST", headers: { Authorization: "Bearer " + token } })
+        .then(function (res) {
+          history.replaceState(null, "", "/");
+          if (res.ok) location.reload();
+        })
+        .catch(function () {});
+    }
+  </script>
+</body>
+</html>

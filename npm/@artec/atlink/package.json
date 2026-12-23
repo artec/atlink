@@ -8,7 +8,8 @@
     "atlink": "./cli.mjs"
   },
   "files": [
-    "cli.mjs"
+    "cli.mjs",
+    "update-verify.mjs"
   ],
   "optionalDependencies": {
     "@artec/atlink-darwin-arm64": "0.2.1",

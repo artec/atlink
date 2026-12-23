@@ -1,0 +1,305 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>连接电脑助手</title>
+  <link rel="icon" type="image/x-icon" href="/favicon.ico">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" sizes="any">
+  <style>
+    :root {
+      --paper: #f6f1e7;
+      --card: #fffdf8;
+      --ink: #1d241f;
+      --muted: #5e675f;
+      --line: #e4d8c4;
+      --green: #17654f;
+      --green-soft: #e5f3ec;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      color: var(--ink);
+      background:
+        radial-gradient(circle at top, #fffaf1 0, transparent 42%),
+        var(--paper);
+      font-family: "Songti SC", "STSong", "Noto Serif SC", serif;
+    }
+    main {
+      width: min(34rem, calc(100% - 2rem));
+      margin: 8vh auto;
+      padding: 2rem 1.6rem 1.6rem;
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 1.4rem;
+      box-shadow: 0 18px 50px rgba(70, 52, 28, 0.08);
+    }
+    .brand { display: flex; align-items: center; gap: 0.5rem; margin: 0; color: var(--green); letter-spacing: 0.18em; font-size: 0.82rem; }
+    h1 { margin: 0.35rem 0 0.4rem; font-size: 2rem; font-weight: 600; }
+    .lead, .hint { margin: 0; color: var(--muted); font-family: "PingFang SC", sans-serif; }
+    ol { display: flex; gap: 0.4rem; padding: 0; margin: 1.3rem 0 1.4rem; list-style: none; }
+    li { flex: 1; height: 0.28rem; border-radius: 99px; background: #efe6d6; }
+    li.on { background: var(--green); }
+    .panel { display: none; }
+    .panel.on { display: block; }
+    .folder {
+      margin: 0 0 1rem;
+      padding: 0.85rem 1rem;
+      border-radius: 0.9rem;
+      background: var(--green-soft);
+      font-family: "PingFang SC", sans-serif;
+      word-break: break-all;
+      overflow-wrap: anywhere;
+    }
+    .code {
+      margin: 0.8rem 0 1.1rem;
+      font-family: ui-monospace, monospace;
+      font-size: 2.1rem;
+      letter-spacing: 0.16em;
+      text-align: center;
+    }
+    .actions { display: flex; flex-wrap: wrap; gap: 0.6rem; }
+    #jobs { margin-top: 1rem; }
+    #rules:not(:empty) { margin-top: 1.2rem; color: var(--muted); line-height: 1.65; font: 0.94rem/1.65 system-ui, sans-serif; }
+    #rules details { border-top: 1px solid var(--line); padding: 0.9rem 0; margin-top: 0.65rem; }
+    #rules summary { color: var(--green); cursor: pointer; font-weight: 600; }
+    #rules p { padding: .75rem; border-radius: .6rem; background: var(--paper); color: var(--ink); }
+    #agents { margin-bottom: 1.1rem; }
+    #picker { margin: 0 0 1.1rem; }
+    #browse-dirs {
+      display: flex;
+      flex-direction: column;
+      gap: 0.4rem;
+      max-height: 14rem;
+      margin: 0.7rem 0;
+      overflow: auto;
+    }
+    #browse-dirs button { width: 100%; text-align: left; padding: 0.55rem 0.9rem; }
+    button, a.button {
+      appearance: none;
+      border: 0;
+      border-radius: 999px;
+      padding: 0.8rem 1.15rem;
+      font: 600 1rem/1 "PingFang SC", sans-serif;
+      text-decoration: none;
+      cursor: pointer;
+    }
+    .primary { background: var(--green); color: white; }
+    .ghost { background: #f3ece1; color: var(--ink); }
+    .pick { background: #fff; color: var(--green); border: 1px solid var(--green); }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    button:focus-visible, a.button:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
+    .note { margin: 1rem 0 0; color: var(--muted); font-family: "PingFang SC", sans-serif; font-size: 0.92rem; }
+    @media (max-width: 375px) {
+      main { width: calc(100% - 1.2rem); margin: 4vh auto; padding: 1.2rem 1rem 1.1rem; }
+      h1 { font-size: 1.55rem; }
+      .code { font-size: 1.6rem; }
+    }
+    @media (min-width: 900px) {
+      main { width: min(40rem, calc(100% - 3rem)); }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <p class="brand"><img src="/favicon.svg" width="24" height="24" alt="">艾特</p>
+    <h1>连接电脑助手</h1>
+    <p class="lead" id="message">先选择文件夹。</p>
+    <ol aria-hidden="true">
+      <li id="s1"></li><li id="s2"></li><li id="s3"></li><li id="s4"></li>
+    </ol>
+
+    <section class="panel on" id="step-folder">
+      <p class="folder" id="folder">还没有选择文件夹</p>
+      <div id="picker" hidden>
+        <p class="folder" id="browse-path"></p>
+        <p class="hint" id="browse-error" role="alert" hidden></p>
+        <div class="actions">
+          <button class="ghost" id="browse-up">上一级</button>
+          <button class="primary" id="browse-use">用这个文件夹</button>
+          <button class="ghost" id="browse-cancel">取消</button>
+        </div>
+        <div id="browse-dirs"></div>
+      </div>
+      <p class="hint" id="agents-empty" hidden>这台电脑上没有找到可连接的助手。</p>
+      <div class="actions" id="agents"></div>
+      <div class="actions">
+        <button class="pick" id="pick">选择文件夹</button>
+        <button class="primary" id="start" disabled>连接</button>
+      </div>
+    </section>
+
+    <section class="panel" id="step-bind">
+      <p class="hint">连接码</p>
+      <p class="code" id="code"></p>
+      <div class="actions">
+        <a class="button primary" id="confirm" href="#" target="_blank" rel="noreferrer">打开确认页</a>
+      </div>
+      <p class="note">在打开的页面登录并确认。确认后回到这里。</p>
+    </section>
+
+    <section class="panel" id="step-sas">
+      <p class="hint">安全核对码</p>
+      <p class="code" id="sas"></p>
+      <div class="actions">
+        <button class="primary" id="yes">一样，继续</button>
+        <button class="ghost" id="no">不一样</button>
+      </div>
+    </section>
+
+    <section class="panel" id="step-done">
+      <div class="actions">
+        <a class="button primary" href="https://my.at.cn" target="_blank" rel="noreferrer">打开 my.at.cn</a>
+      </div>
+      <button id="jobs" class="ghost" hidden>查看定时任务</button>
+      <div id="rules" aria-live="polite" style="overflow-wrap:anywhere;text-align:left"></div>
+    </section>
+  </main>
+  <script>
+    /*ATLINK_BOOT*/
+    const boot = window.ATLINK_BOOT || {};
+    const $ = (id) => document.getElementById(id);
+    function writeHeaders() {
+      return { "X-ATLink-CSRF": boot.csrf || "" };
+    }
+    const show = (id) => {
+      for (const panel of document.querySelectorAll(".panel")) panel.classList.remove("on");
+      $(id).classList.add("on");
+    };
+    const mark = (n) => {
+      for (let i = 1; i <= 4; i++) $("s" + i).classList.toggle("on", i <= n);
+    };
+    function when(t) {
+      if(t.kind==="once_at") return new Date(t.atMs).toLocaleString();
+      if(t.kind==="fixed_interval") return "每 "+(t.everyMs/1000)+" 秒，从 "+new Date(t.anchorMs).toLocaleString()+" 起";
+      return (t.kind==="weekly"?"每周"+"一二三四五六日"[t.weekday-1]:"每天")+" "+t.hour+":"+String(t.minute).padStart(2,"0")+" · "+t.timezone;
+    }
+    async function review(action="list"){
+      const root=$("rules");
+      root.replaceChildren();
+      try {
+        const data=await fetch("/jobs/"+action,{method:"POST",headers:writeHeaders()}).then(r=>r.json());
+        if(!data) throw Error();
+        if(action!=="list") return review();
+        if(!data.tasks.length){root.textContent="当前文件夹暂无任务。可以在手机任务页创建草稿。";return}
+        root.textContent="当前文件夹 · "+$("folder").textContent+"。启用后将简报正文发送到 "+data.recipient+"，并允许追问。只读，每轮限时 300 秒，模型用量按实际计费。";
+        for(const t of data.tasks){
+          const el=document.createElement("details");
+          const head=document.createElement("summary");
+          head.textContent=({draft:"草稿",paused:"已暂停",enabled:"已启用",exhausted:"已结束"})[t.phase]+" · "+t.title;
+          const info=document.createElement("p");
+          info.style.whiteSpace="pre-wrap";
+          info.textContent=when(t.time)+(t.previous?" · 统计前一天":"")+" · 剩余 "+t.remaining+" 次\n"+t.instruction;
+          el.append(head,info);
+          if(t.phase!=="exhausted"){
+            const b=document.createElement("button");
+            const pause=t.phase==="enabled";
+            b.textContent=pause?"暂停任务":"确认启用并发送简报";
+            b.className=pause?"ghost":"primary";
+            b.onclick=()=>review((pause?"pause/":"enable/")+t.id+"/"+t.revision);
+            el.append(b);
+          }
+          root.append(el);
+        }
+      }catch{root.textContent="请确认电脑已连接，重新查看任务并核对状态。"}
+    }
+    $("jobs").onclick=()=>review();
+    let agentsKey = "";
+    let browsePath = "";
+    function setBrowseError(text) {
+      $("browse-error").textContent = text || "";
+      $("browse-error").hidden = !text;
+    }
+    async function loadDirs(path) {
+      setBrowseError("");
+      try {
+        const query = path ? ("?path=" + encodeURIComponent(path)) : "";
+        const data = await fetch("/dirs" + query).then((r) => r.json());
+        if (!data.ok) {
+          setBrowseError("无法读取这个文件夹，请换一个目录再试。");
+          return;
+        }
+        browsePath = data.path;
+        $("browse-path").textContent = data.path;
+        $("browse-up").disabled = !data.parent;
+        $("browse-up").onclick = () => data.parent && loadDirs(data.parent);
+        $("browse-dirs").replaceChildren(...(data.dirs || []).map((name) => {
+          const button = document.createElement("button");
+          button.className = "ghost";
+          button.textContent = name;
+          button.onclick = () => {
+            const sep = data.path.includes("\\") ? "\\" : "/";
+            loadDirs(data.path.replace(/[\\/]$/, "") + sep + name);
+          };
+          return button;
+        }));
+      } catch {
+        setBrowseError("读取文件夹列表失败，请确认本机连接页仍在运行。");
+      }
+    }
+    function agentId(agent) {
+      return typeof agent === "string" ? "" : (agent.id || "");
+    }
+    function agentLabel(agent) {
+      return typeof agent === "string" ? agent : (agent.label || "");
+    }
+    async function refresh() {
+      const state = await fetch("/status").then((r) => r.json());
+      $("jobs").hidden=!state.codexTasks;
+      $("message").textContent = state.message;
+      $("folder").textContent = state.projectDir || "还没有选择文件夹";
+      const agents = state.agents || [];
+      const nextKey = agents.map((agent) => agentId(agent) + ":" + agentLabel(agent)).join("\0") + "\0" + (state.agentId || "") + "\0" + (state.agentLabel || "");
+      if (nextKey !== agentsKey) {
+        agentsKey = nextKey;
+        $("agents").replaceChildren(...agents.map((agent) => {
+          const id = agentId(agent);
+          const label = agentLabel(agent);
+          const button = document.createElement("button");
+          button.className = (id && id === state.agentId) || label === state.agentLabel ? "primary" : "ghost";
+          button.textContent = label;
+          button.dataset.adapterId = id;
+          button.onclick = async () => {
+            if (!id) return;
+            await fetch("/agent/" + encodeURIComponent(id), { method: "POST", headers: writeHeaders() });
+            refresh();
+          };
+          return button;
+        }));
+      }
+      $("agents-empty").hidden = agents.length > 0;
+      $("start").disabled = !state.projectDir || !state.agentLabel;
+      $("start").textContent = state.agentLabel ? "连接 " + state.agentLabel : "连接";
+      $("code").textContent = state.userCode || "";
+      $("sas").textContent = state.shortSas || "";
+      if (state.confirmUrl) $("confirm").href = state.confirmUrl;
+      if (state.phase === "binding") { show("step-bind"); mark(2); }
+      else if (state.phase === "confirm") { show("step-sas"); mark(3); }
+      else if (state.phase === "running") { show("step-done"); mark(4); }
+      else { show("step-folder"); mark(1); }
+    }
+    $("pick").onclick = async () => { $("picker").hidden = false; await loadDirs(""); };
+    $("browse-cancel").onclick = () => { $("picker").hidden = true; };
+    $("browse-use").onclick = async () => {
+      setBrowseError("");
+      try {
+        const data = await fetch("/folder?path=" + encodeURIComponent(browsePath), { method: "POST", headers: writeHeaders() }).then((r) => r.json());
+        if (!data.ok) {
+          setBrowseError("无法选择这个文件夹，请重新浏览后再试。");
+          return;
+        }
+        $("picker").hidden = true;
+        refresh();
+      } catch {
+        setBrowseError("选择文件夹失败，请确认本机连接页仍在运行。");
+      }
+    };
+    $("start").onclick = async () => { await fetch("/start", { method: "POST", headers: writeHeaders() }); refresh(); };
+    $("yes").onclick = async () => { await fetch("/yes", { method: "POST", headers: writeHeaders() }); refresh(); };
+    $("no").onclick = async () => { await fetch("/no", { method: "POST", headers: writeHeaders() }); refresh(); };
+    refresh();
+    setInterval(refresh, 800);
+  </script>
+</body>
+</html>

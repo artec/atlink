@@ -80,6 +80,9 @@ impl Jobs {
         {
             return Err(error());
         }
+        if c.agent_id != self.identity()?.agent_id {
+            return Err(error());
+        }
         let (t, body, k) = self.report(&c, &q)?;
         let question = p["prompt"][0]["text"]
             .as_str()

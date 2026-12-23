@@ -17,8 +17,10 @@ use std::{
 
 mod db;
 pub(crate) mod runtime;
+mod store;
 mod time;
 use db::*;
+use store::*;
 
 pub(crate) type Result<T> = std::result::Result<T, ClientError>;
 pub(crate) type Reply = std::result::Result<Value, (i64, &'static str)>;
@@ -41,35 +43,26 @@ pub(crate) enum JobKind {
     Kimi,
 }
 impl JobKind {
-    pub const fn database(self) -> &'static str {
+    fn dedicated(self) -> crate::registry::DedicatedId {
         match self {
-            Self::Codex => "codex-jobs.sqlite",
-            Self::Claude => "claude-jobs.sqlite",
-            Self::Grok => "grok-jobs.sqlite",
-            Self::Antigravity => "agy-jobs.sqlite",
-            Self::Gemini => "gemini-jobs.sqlite",
-            Self::OpenCode => "opencode-jobs.sqlite",
-            Self::Pi => "pi-jobs.sqlite",
-            Self::DeepSeek => "deepseek-jobs.sqlite",
-            Self::Qoder => "qoder-jobs.sqlite",
-            Self::MiniMax => "minimax-jobs.sqlite",
-            Self::Kimi => "kimi-jobs.sqlite",
+            Self::Codex => crate::registry::DedicatedId::Codex,
+            Self::Claude => crate::registry::DedicatedId::Claude,
+            Self::Grok => crate::registry::DedicatedId::Grok,
+            Self::Antigravity => crate::registry::DedicatedId::Antigravity,
+            Self::Gemini => crate::registry::DedicatedId::Gemini,
+            Self::OpenCode => crate::registry::DedicatedId::OpenCode,
+            Self::Pi => crate::registry::DedicatedId::Pi,
+            Self::DeepSeek => crate::registry::DedicatedId::DeepSeek,
+            Self::Qoder => crate::registry::DedicatedId::Qoder,
+            Self::MiniMax => crate::registry::DedicatedId::MiniMax,
+            Self::Kimi => crate::registry::DedicatedId::Kimi,
         }
     }
-    pub const fn cli(self) -> &'static str {
-        match self {
-            Self::Codex => "codex-tasks",
-            Self::Claude => "claude-tasks",
-            Self::Grok => "grok-tasks",
-            Self::Antigravity => "agy-tasks",
-            Self::Gemini => "gemini-tasks",
-            Self::OpenCode => "opencode-tasks",
-            Self::Pi => "pi-tasks",
-            Self::DeepSeek => "deepseek-tasks",
-            Self::Qoder => "qoder-tasks",
-            Self::MiniMax => "minimax-tasks",
-            Self::Kimi => "kimi-tasks",
-        }
+    pub fn database(self) -> &'static str {
+        crate::registry::hooks_for_dedicated(self.dedicated()).jobs_db
+    }
+    pub fn cli(self) -> &'static str {
+        crate::registry::hooks_for_dedicated(self.dedicated()).cli
     }
     pub const fn label(self) -> &'static str {
         match self {
@@ -113,6 +106,8 @@ pub(crate) struct Jobs {
     scrubber: OutboundScrubber,
     replies: Mutex<std::collections::VecDeque<(String, String, String)>>,
     live: Mutex<Option<(ScheduleConnection, ConnectionGuard)>>,
+    scheduler_lock: Mutex<Option<std::fs::File>>,
+    clock: Mutex<Option<i64>>,
 }
 impl Jobs {
     pub(crate) fn new(
@@ -132,9 +127,37 @@ impl Jobs {
             scrubber,
             replies: Mutex::default(),
             live: Mutex::default(),
+            scheduler_lock: Mutex::default(),
+            clock: Mutex::default(),
         })
     }
+    pub(crate) fn now_ms(&self) -> i64 {
+        self.clock.lock().unwrap().unwrap_or_else(time::now)
+    }
+    #[cfg(test)]
+    pub(crate) fn set_now(&self, now: i64) {
+        *self.clock.lock().unwrap() = Some(now);
+    }
+    pub(crate) fn allow_attachment(&self, cwd: &str) -> bool {
+        if instance_blocked(&self.dir) {
+            return false;
+        }
+        let Ok(root) = canonical(cwd) else {
+            return false;
+        };
+        self.identity().is_ok()
+            && self
+                .live
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|(_, g)| g.connected())
+            && self.projects.values().any(|p| p == &root)
+    }
     pub(crate) fn identity(&self) -> Result<BoundIdentity> {
+        if instance_blocked(&self.dir) {
+            return Err(error());
+        }
         let b = BoundIdentity::load_from_dir(&self.dir)?;
         b.require_agent_token()?;
         if b.agent_id != self.b.agent_id
@@ -208,23 +231,22 @@ impl Jobs {
 
 pub(crate) fn tasks_cli(
     kind: JobKind,
-    mut dir: PathBuf,
+    dir: PathBuf,
     args: &[String],
 ) -> std::result::Result<(), String> {
-    let args = match args {
-        [rest @ .., flag, path] if flag == "--state-dir" => {
-            dir = path.into();
-            rest
-        }
-        _ => args,
-    };
-    if !matches!(args,[a] if a=="list") && !matches!(args,[a,_] if a=="enable"||a=="pause") {
+    let (root, instance, args) = take_cli_flags(dir, args)?;
+    if !matches!(args.as_slice(), [a] if a == "list")
+        && !matches!(args.as_slice(), [a, _] if a == "enable" || a == "pause")
+    {
         return Err(format!(
-            "用法：atlink {} list | enable <id> | pause <id> [--state-dir <目录>]",
+            "用法：atlink {} list | enable <id> | pause <id> [--state-dir <目录>] [--instance-key <key>]",
             kind.cli()
         ));
     }
-    local(kind, &dir, args, None).map(|_| ()).map_err(|_| {
+    let dir = resolve_job_dir(&root, instance.as_deref()).map_err(|_| {
+        "存在多个实例时必须指定 --instance-key，且面板与命令行读取同一实例任务库".to_string()
+    })?;
+    local(kind, &dir, &args, None).map(|_| ()).map_err(|_| {
         format!(
             "请核对当前绑定、任务编号、状态、时间和项目目录，先运行 {} list",
             kind.cli()
@@ -234,13 +256,24 @@ pub(crate) fn tasks_cli(
 
 /// 本机连接页仅能操作当前映射的项目，启停必须匹配刚刚展示的版本。
 pub(crate) fn panel_tasks(kind: JobKind, dir: &Path, root: &str, path: &str) -> Result<Value> {
+    panel_tasks_for(kind, dir, None, root, path)
+}
+
+pub(crate) fn panel_tasks_for(
+    kind: JobKind,
+    dir: &Path,
+    instance_key: Option<&str>,
+    root: &str,
+    path: &str,
+) -> Result<Value> {
+    let dir = resolve_job_dir(dir, instance_key)?;
     let parts = path.split('/').collect::<Vec<_>>();
     let root = canonical(root)?;
     match parts.as_slice() {
-        ["list"] => local(kind, dir, &["list".into()], Some((&root, 0))),
+        ["list"] => local(kind, &dir, &["list".into()], Some((&root, 0))),
         [action @ ("enable" | "pause"), id, rev] => local(
             kind,
-            dir,
+            &dir,
             &[action.to_string(), id.to_string()],
             Some((&root, rev.parse().map_err(|_| error())?)),
         ),
@@ -287,7 +320,8 @@ fn local(kind: JobKind, dir: &Path, args: &[String], panel: Option<(&str, u64)>)
         t.epoch = t.epoch.checked_add(1).ok_or_else(error)?.max(floor);
         t.version = version;
         t.next = Some(time::next(&t.d.time, time::now()).ok_or_else(error)?);
-        t.phase = "enabled".into()
+        t.phase = "enabled".into();
+        t.run.clear();
     } else if t.phase == "enabled" {
         t.pause()
     } else {

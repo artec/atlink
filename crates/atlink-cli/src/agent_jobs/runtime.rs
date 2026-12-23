@@ -1,15 +1,21 @@
 use super::*;
 use std::time::Duration;
 mod follow;
+#[cfg(test)]
+mod w12;
 
 impl Jobs {
     pub(crate) fn connect(self: &Arc<Self>, c: ScheduleConnection, g: ConnectionGuard) {
+        if !self.hold_scheduler() {
+            return;
+        }
         let mut live = self.live.lock().unwrap();
         let first = live.is_none();
         *live = Some((c, g));
         if !first {
             return;
         }
+        drop(live);
         let weak = Arc::downgrade(self);
         std::thread::spawn(move || {
             while let Some(j) = weak.upgrade() {
@@ -25,46 +31,97 @@ impl Jobs {
             }
         });
     }
+    fn hold_scheduler(&self) -> bool {
+        let mut slot = self.scheduler_lock.lock().unwrap();
+        if slot.is_some() {
+            return true;
+        }
+        match acquire_scheduler_lock(&self.dir) {
+            Ok(file) => {
+                *slot = Some(file);
+                true
+            }
+            Err(_) => false,
+        }
+    }
     fn tick(&self, c: &ScheduleConnection) -> Result<()> {
         let mut s = self.scope(c)?;
         let mut db = self.open()?;
+        recover_unknown(&mut db, &s.key)?;
         flush(&db, &mut s)?;
-        let mut ready = load(&db, &s.key)?;
+        if instance_blocked(&self.dir) || !self.active(c) {
+            return Ok(());
+        }
+        self.invalidate_grants(&mut db, &s)?;
+        self.dispatch_due(c, &mut db, &mut s)
+    }
+    fn invalidate_grants(&self, db: &mut Connection, s: &Scope) -> Result<()> {
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for mut t in load(&tx, &s.key)? {
+            if t.phase == "enabled" && (!self.mapped(&t) || !fence(s, &t)?) {
+                t.pause();
+                t.revision += 1;
+                save(&tx, &s.key, &t)?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+    fn dispatch_due(
+        &self,
+        c: &ScheduleConnection,
+        db: &mut Connection,
+        s: &mut Scope,
+    ) -> Result<()> {
+        let now = self.now_ms();
+        let mut ready = load(db, &s.key)?;
         ready.sort_by_key(|t| t.next);
         for t in ready {
-            if t.phase != "enabled" || !self.mapped(&t) {
+            if !runnable(&t) || !self.mapped(&t) {
                 continue;
             }
-            let reg = RegisterGrant {
-                schedule_id: t.id.clone(),
-                publish_auth_epoch: t.epoch,
-                expected_revoke_version: t.version,
-                publish_mode: PublishMode::WithBody,
-                allow_followup: true,
-            };
-            let valid = fence(&s, &t)?;
-            if valid {
-                match s
-                    .ledger
-                    .enqueue_activity(&s.target, ActivityOperation::Register(&reg))?
-                {
-                    ActivityOutcome::Pending => continue,
-                    ActivityOutcome::Accepted(_) => {
-                        if t.next.is_none_or(|n| n > time::now()) {
-                            continue;
-                        } else {
-                            if let Some(run) = reserve(&mut db, &s.key, &t, time::now(), true)? {
-                                self.execute(c, &mut db, &s, &run)?
-                            }
-                            return Ok(());
-                        }
+            if skip_if_missed(db, &s.key, &t, now)? {
+                continue;
+            }
+            match self.register_state(s, &t)? {
+                RegisterState::Wait => continue,
+                RegisterState::Ready => {
+                    if t.next.is_none_or(|n| n > now) {
+                        continue;
                     }
-                    _ => {}
+                    if let Some(run) = reserve(db, &s.key, &t, now, true)? {
+                        self.execute(c, db, s, &run)?;
+                    }
+                    return Ok(());
+                }
+                RegisterState::Lost => {
+                    reserve(db, &s.key, &t, now, false)?;
                 }
             }
-            reserve(&mut db, &s.key, &t, time::now(), false)?;
         }
         Ok(())
+    }
+    fn register_state(&self, s: &mut Scope, t: &Task) -> Result<RegisterState> {
+        if !fence(s, t)? {
+            return Ok(RegisterState::Lost);
+        }
+        let reg = RegisterGrant {
+            schedule_id: t.id.clone(),
+            publish_auth_epoch: t.epoch,
+            expected_revoke_version: t.version,
+            publish_mode: PublishMode::WithBody,
+            allow_followup: true,
+        };
+        Ok(
+            match s
+                .ledger
+                .enqueue_activity(&s.target, ActivityOperation::Register(&reg))?
+            {
+                ActivityOutcome::Pending => RegisterState::Wait,
+                ActivityOutcome::Accepted(_) => RegisterState::Ready,
+                _ => RegisterState::Lost,
+            },
+        )
     }
     fn allowed(&self, c: &ScheduleConnection, k: &str, t: &Task) -> bool {
         self.scope(c)
@@ -85,7 +142,7 @@ impl Jobs {
         s: &Scope,
         t: &Task,
     ) -> Result<()> {
-        let label = time::previous(&t.d, time::now());
+        let label = time::previous(&t.d, self.now_ms());
         let prompt = format!(
             "{}\n{}请生成简报正文。",
             t.d.instruction,
@@ -110,9 +167,11 @@ impl Jobs {
             || !unchanged(&tx, &s.key, t)?
             || !fence(s, t)?
         {
+            drop(tx);
+            mark_review(db, &s.key, t)?;
             return Ok(());
         }
-        let report = payload(t, self.scrubber.scrub_text(&body), label)?;
+        let report = payload(t, self.scrubber.scrub_text(&body), label, self.now_ms())?;
         tx.execute(
             "INSERT INTO reports VALUES(?,?,?,1)",
             params![
@@ -121,6 +180,7 @@ impl Jobs {
                 serde_json::to_string(&report)?
             ],
         )?;
+        finish_run(&tx, &s.key, t)?;
         tx.commit()?;
         Ok(())
     }
@@ -155,6 +215,7 @@ fn reserve(
             return Ok(None);
         }
         t.used += 1;
+        t.run = "reserved".into();
         t.next = time::next(&t.d.time, now).filter(|_| t.used < t.limit());
         if t.next.is_none() {
             t.phase = "exhausted".into()
@@ -164,6 +225,68 @@ fn reserve(
     tx.commit()?;
     Ok(granted.then_some(t))
 }
+enum RegisterState {
+    Wait,
+    Ready,
+    Lost,
+}
+fn runnable(t: &Task) -> bool {
+    t.phase == "enabled" && t.run != "reserved" && t.run != "review"
+}
+fn recover_unknown(db: &mut Connection, k: &str) -> Result<()> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    for mut t in load(&tx, k)? {
+        if t.run == "reserved" {
+            t.run = "review".into();
+            t.phase = "review".into();
+            t.next = None;
+            t.revision += 1;
+            save(&tx, k, &t)?;
+        }
+    }
+    tx.commit()?;
+    Ok(())
+}
+fn skip_if_missed(db: &mut Connection, k: &str, t: &Task, now: i64) -> Result<bool> {
+    let Some(due) = t.next else {
+        return Ok(false);
+    };
+    if !time::missed(&t.d.time, due, now) {
+        return Ok(false);
+    }
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if !unchanged(&tx, k, t)? {
+        return Ok(true);
+    }
+    let mut t = t.clone();
+    t.revision += 1;
+    t.next = time::next(&t.d.time, now);
+    if t.next.is_none() {
+        t.phase = "exhausted".into();
+    }
+    save(&tx, k, &t)?;
+    tx.commit()?;
+    Ok(true)
+}
+fn mark_review(db: &mut Connection, k: &str, t: &Task) -> Result<()> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if let Some(mut cur) = load(&tx, k)?.into_iter().find(|x| x.id == t.id) {
+        cur.run = "review".into();
+        cur.phase = "review".into();
+        cur.next = None;
+        cur.revision += 1;
+        save(&tx, k, &cur)?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+fn finish_run(db: &Connection, k: &str, t: &Task) -> Result<()> {
+    if let Some(mut cur) = load(db, k)?.into_iter().find(|x| x.id == t.id) {
+        cur.run = "done".into();
+        save(db, k, &cur)?;
+    }
+    Ok(())
+}
 fn flush(db: &Connection, s: &mut Scope) -> Result<()> {
     let mut st = db.prepare("SELECT data FROM reports WHERE owner=? AND pending=1 LIMIT 16")?;
     for row in st.query_map([&s.key], |r| r.get::<_, String>(0))? {
@@ -171,21 +294,31 @@ fn flush(db: &Connection, s: &mut Scope) -> Result<()> {
         let outcome = s
             .ledger
             .enqueue_activity(&s.target, ActivityOperation::Publish(&p))?;
-        if matches!(
-            outcome,
-            ActivityOutcome::Rejected { .. } | ActivityOutcome::Overflow
-        ) {
-            eprintln!("简报发布被拒绝或队列已满")
+        match outcome {
+            ActivityOutcome::Pending => {}
+            ActivityOutcome::Accepted(_) => {
+                db.execute(
+                    "UPDATE reports SET pending=0 WHERE owner=? AND event=?",
+                    params![s.key, p.source_event_id],
+                )?;
+            }
+            ActivityOutcome::Rejected { .. } | ActivityOutcome::Overflow => {
+                eprintln!("简报发布被拒绝或队列已满");
+                db.execute(
+                    "UPDATE reports SET pending=0 WHERE owner=? AND event=?",
+                    params![s.key, p.source_event_id],
+                )?;
+            }
         }
-
-        db.execute(
-            "UPDATE reports SET pending=0 WHERE owner=? AND event=?",
-            params![s.key, p.source_event_id],
-        )?;
     }
     Ok(())
 }
-fn payload(t: &Task, body: String, label: Option<String>) -> Result<ActivityPublishPayload> {
+fn payload(
+    t: &Task,
+    body: String,
+    label: Option<String>,
+    now: i64,
+) -> Result<ActivityPublishPayload> {
     let body = body.replace('\0', "");
     let ok = !body.trim().is_empty();
     let event = atlink_client::generate_random_hex_id(16)?;
@@ -198,7 +331,7 @@ fn payload(t: &Task, body: String, label: Option<String>) -> Result<ActivityPubl
         } else {
             ActivityKind::Failed
         },
-        occurred_at_ms: time::now(),
+        occurred_at_ms: now,
         origin_session_id: ok.then(|| format!("report-{event}")),
         original_bytes: if ok { body.len() as i32 } else { 0 },
         project_alias: t.d.project_id.chars().take(80).collect(),
@@ -374,10 +507,10 @@ mod tests {
         }
         assert!(!unchanged(&db, "a", &r).unwrap());
         assert!(reserve(&mut db, "a", &r, 5000000, true).unwrap().is_none());
-        let a = payload(&r, "简报".repeat(20000), None).unwrap();
+        let a = payload(&r, "简报".repeat(20000), None, 2000).unwrap();
         assert!(a.body_truncated && a.is_valid());
         assert_eq!(
-            payload(&r, String::new(), None).unwrap().kind,
+            payload(&r, String::new(), None, 2000).unwrap().kind,
             ActivityKind::Failed
         );
         drop(db);

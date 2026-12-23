@@ -340,6 +340,7 @@ impl AgentBackend for CodexBackend {
                     jobs.as_ref().ok_or_else(error)?,
                     offer,
                     field(&p["_meta"], "cn.at/deliveryId").or_else(|_| field(&p, "deliveryId"))?,
+                    &cwd,
                     &mut params,
                 )?)
             } else {

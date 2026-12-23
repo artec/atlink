@@ -11,8 +11,8 @@ use atlink_core::{
     crypto::sign_bind_confirm,
     wire::{
         ClientSoftwareInfo, DeviceAuthorizeResponse, DevicePollStatus, DeviceTokenPollResponse,
-        EndpointDiscoveryResponse, METHOD_DELIVERY_ACK, METHOD_LIFECYCLE_READY,
-        METHOD_TURN_FINALIZED, TurnFinalizedParams,
+        EndpointDiscoveryResponse, METHOD_DELIVERY_ACK, METHOD_LIFECYCLE_DRAIN,
+        METHOD_LIFECYCLE_READY, METHOD_TURN_FINALIZED, TurnFinalizedParams,
     },
 };
 use serde_json::{Value, json};
@@ -686,6 +686,248 @@ fn silent_socket_is_probed_then_reconnects_without_revoking_identity() {
             .require_agent_token()
             .is_ok()
     );
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn drain_rejects_new_prompt_and_keeps_connection() {
+    let dir = temp_dir("drain");
+    let http_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let http_addr = http_listener.local_addr().unwrap();
+    let ws_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let ws_addr = ws_listener.local_addr().unwrap();
+    let (pkcs8, _) = Ed25519KeyPair::generate().unwrap();
+    let identity = BoundIdentity {
+        hub_url: format!("http://{http_addr}"),
+        discovery_url: format!("http://{http_addr}/link/v0/endpoint"),
+        agent_id: "ag-drain".into(),
+        agent_token: Some(atlink_core::RedactedSecret::new("tok-drain")),
+        ledger_id: "ledger-drain".into(),
+        instance_id: "inst-drain".into(),
+        host_signing_pkcs8_base64: atlink_core::RedactedSecret::new(base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            pkcs8.expose_bytes(),
+        )),
+        keyring: Default::default(),
+    };
+    identity.save_to_dir(&dir).unwrap();
+
+    let http_srv = thread::spawn(move || {
+        let (mut stream, _) = http_listener.accept().unwrap();
+        let _ = read_http_request(&mut stream);
+        let resp = EndpointDiscoveryResponse {
+            ws_url: format!("ws://{ws_addr}/link/v0/ws"),
+            connect_ticket: atlink_core::RedactedSecret::new("ticket-drain"),
+            candidate_lease_epoch: 1,
+            client_config: ClientConfig::default(),
+        };
+        write_http_json(&mut stream, "200 OK", &serde_json::to_value(resp).unwrap());
+    });
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let shutdown = stop.clone();
+    let ws_srv = thread::spawn(move || {
+        let (stream, _) = ws_listener.accept().unwrap();
+        let mut ws = tungstenite::accept(stream).unwrap();
+        ws.send(Message::Text(
+            json!({
+                "jsonrpc":"2.0","id":1,"method":"initialize",
+                "params":{"clientCapabilities":{"_meta":{"cn.at/maintenance.drain": true}}}
+            })
+            .to_string()
+            .into(),
+        ))
+        .unwrap();
+        let init: JsonRpcFrame =
+            serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
+        assert_eq!(
+            init.result.as_ref().unwrap()["agentCapabilities"]["_meta"]["cn.at/maintenance.drain"],
+            true
+        );
+        let ready: JsonRpcFrame =
+            serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
+        assert_eq!(ready.method.as_deref(), Some(METHOD_LIFECYCLE_READY));
+        let drain = JsonRpcFrame::request(
+            JsonRpcId::String("drain-1".into()),
+            METHOD_LIFECYCLE_DRAIN,
+            json!({
+                "drainId": "drain-0001",
+                "generation": 1,
+                "deadlineMs": 15000,
+                "reason": "upgrade"
+            }),
+        );
+        ws.send(Message::Text(serde_json::to_string(&drain).unwrap().into()))
+            .unwrap();
+        let drain_resp: JsonRpcFrame =
+            serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
+        assert_eq!(drain_resp.result.as_ref().unwrap()["state"], "draining");
+        let prompt = JsonRpcFrame::request(
+            JsonRpcId::Number(2),
+            "session/prompt",
+            json!({"sessionId":"sess-1","deliveryId":"del-drain","turnToken":"turn-drain"}),
+        );
+        ws.send(Message::Text(
+            serde_json::to_string(&prompt).unwrap().into(),
+        ))
+        .unwrap();
+        let prompt_resp: JsonRpcFrame =
+            serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
+        assert!(
+            prompt_resp.error.is_some(),
+            "排空期间必须拒绝新的 session/prompt: {prompt_resp:?}"
+        );
+        let load = JsonRpcFrame::request(
+            JsonRpcId::Number(3),
+            "session/load",
+            json!({"sessionId":"sess-1","cwd":"/@at-project/demo"}),
+        );
+        ws.send(Message::Text(serde_json::to_string(&load).unwrap().into()))
+            .unwrap();
+        let load_resp: JsonRpcFrame =
+            serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
+        let load_err = load_resp
+            .error
+            .as_ref()
+            .map(|err| err.message.as_str())
+            .unwrap_or("");
+        assert_eq!(
+            load_err, "drain_in_progress",
+            "排空期间必须拒绝新的 session/load: {load_resp:?}"
+        );
+        shutdown.store(true, Ordering::Release);
+    });
+
+    let mut mapper = VirtualPathMapper::new(HostOs::Posix, None).unwrap();
+    mapper.register_project("demo", "/tmp").unwrap();
+    let mut cfg = ReverseDialConfig::new(
+        dir.clone(),
+        ClientSoftwareInfo {
+            name: "test".into(),
+            version: "0.1".into(),
+        },
+        OutboundScrubber::new(DetailLevel::Summary, mapper),
+    );
+    cfg.allow_loopback = true;
+    cfg.max_reconnect_attempts = Some(1);
+    let mut runner = ReverseDialRunner::new(cfg, stop);
+    let _ = runner.run(Box::new(EchoBackend));
+    ws_srv.join().unwrap();
+    http_srv.join().unwrap();
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn drain_without_negotiation_is_method_not_found() {
+    let dir = temp_dir("nodrain");
+    let http_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let http_addr = http_listener.local_addr().unwrap();
+    let ws_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let ws_addr = ws_listener.local_addr().unwrap();
+    let (pkcs8, _) = Ed25519KeyPair::generate().unwrap();
+    let identity = BoundIdentity {
+        hub_url: format!("http://{http_addr}"),
+        discovery_url: format!("http://{http_addr}/link/v0/endpoint"),
+        agent_id: "ag-nodrain".into(),
+        agent_token: Some(atlink_core::RedactedSecret::new("tok-nodrain")),
+        ledger_id: "ledger-nodrain".into(),
+        instance_id: "inst-nodrain".into(),
+        host_signing_pkcs8_base64: atlink_core::RedactedSecret::new(base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            pkcs8.expose_bytes(),
+        )),
+        keyring: Default::default(),
+    };
+    identity.save_to_dir(&dir).unwrap();
+
+    let http_srv = thread::spawn(move || {
+        let (mut stream, _) = http_listener.accept().unwrap();
+        let _ = read_http_request(&mut stream);
+        let resp = EndpointDiscoveryResponse {
+            ws_url: format!("ws://{ws_addr}/link/v0/ws"),
+            connect_ticket: atlink_core::RedactedSecret::new("ticket-nodrain"),
+            candidate_lease_epoch: 1,
+            client_config: ClientConfig::default(),
+        };
+        write_http_json(&mut stream, "200 OK", &serde_json::to_value(resp).unwrap());
+    });
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let shutdown = stop.clone();
+    let ws_srv = thread::spawn(move || {
+        let (stream, _) = ws_listener.accept().unwrap();
+        let mut ws = tungstenite::accept(stream).unwrap();
+        ws.send(Message::Text(
+            json!({
+                "jsonrpc":"2.0","id":1,"method":"initialize",
+                "params":{"clientCapabilities":{"_meta":{"cn.at/delivery.finalized": true}}}
+            })
+            .to_string()
+            .into(),
+        ))
+        .unwrap();
+        let _init: JsonRpcFrame =
+            serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
+        let ready: JsonRpcFrame =
+            serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
+        assert_eq!(ready.method.as_deref(), Some(METHOD_LIFECYCLE_READY));
+        let drain = JsonRpcFrame::request(
+            JsonRpcId::String("drain-missing".into()),
+            METHOD_LIFECYCLE_DRAIN,
+            json!({
+                "drainId": "drain-0001",
+                "generation": 1,
+                "deadlineMs": 15000,
+                "reason": "upgrade"
+            }),
+        );
+        ws.send(Message::Text(serde_json::to_string(&drain).unwrap().into()))
+            .unwrap();
+        let drain_resp: JsonRpcFrame =
+            serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
+        assert!(
+            drain_resp.error.is_some(),
+            "未协商排空必须返回方法不支持: {drain_resp:?}"
+        );
+        let prompt = JsonRpcFrame::request(
+            JsonRpcId::Number(2),
+            "session/prompt",
+            json!({"sessionId":"sess-1","deliveryId":"del-nodrain","turnToken":"turn-nodrain"}),
+        );
+        ws.send(Message::Text(
+            serde_json::to_string(&prompt).unwrap().into(),
+        ))
+        .unwrap();
+        let prompt_resp: JsonRpcFrame =
+            serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
+        let err_msg = prompt_resp
+            .error
+            .as_ref()
+            .map(|err| err.message.as_str())
+            .unwrap_or("");
+        assert_ne!(
+            err_msg, "drain_in_progress",
+            "未进入排空时新提问不得被排空拒绝: {prompt_resp:?}"
+        );
+        shutdown.store(true, Ordering::Release);
+    });
+
+    let mut mapper = VirtualPathMapper::new(HostOs::Posix, None).unwrap();
+    mapper.register_project("demo", "/tmp").unwrap();
+    let mut cfg = ReverseDialConfig::new(
+        dir.clone(),
+        ClientSoftwareInfo {
+            name: "test".into(),
+            version: "0.1".into(),
+        },
+        OutboundScrubber::new(DetailLevel::Summary, mapper),
+    );
+    cfg.allow_loopback = true;
+    cfg.max_reconnect_attempts = Some(1);
+    let mut runner = ReverseDialRunner::new(cfg, stop);
+    let _ = runner.run(Box::new(EchoBackend));
+    ws_srv.join().unwrap();
+    http_srv.join().unwrap();
     let _ = fs::remove_dir_all(dir);
 }
 

@@ -21,6 +21,8 @@ const FORBIDDEN_QUERY_KEYS: &[&str] = &[
     "access_token",
     "authorization",
     "secret",
+    "devicetoken",
+    "device_token",
 ];
 
 /// 常见二级公共后缀，防止不同组织域名在同二级后缀下被误判为同可注册父域。
@@ -429,6 +431,10 @@ mod tests {
         // fragment 中的凭据键拦截
         assert!(matches!(
             fence.validate_machine_http_endpoint("https://link.example.com/v0#agent_token=sec"),
+            Err(CoreError::CredentialInUrl(_))
+        ));
+        assert!(matches!(
+            fence.validate_machine_http_endpoint("https://link.example.com/v0?device_token=sec"),
             Err(CoreError::CredentialInUrl(_))
         ));
         assert!(matches!(

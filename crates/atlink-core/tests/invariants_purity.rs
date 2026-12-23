@@ -40,6 +40,10 @@ fn cargo_manifest_and_sources_obey_sans_io_and_neutrality_constitution() {
         ("wire/mcp.rs", include_str!("../src/wire/mcp.rs")),
         ("wire/relay.rs", include_str!("../src/wire/relay.rs")),
         ("wire/frames.rs", include_str!("../src/wire/frames.rs")),
+        (
+            "wire/device_registry.rs",
+            include_str!("../src/wire/device_registry.rs"),
+        ),
     ];
 
     let forbidden_tokens = [

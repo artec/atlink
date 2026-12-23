@@ -24,6 +24,21 @@ pub const IDENTITY_FILE_NAME: &str = "identity.json";
 /// SQLite 账本文件名（位于 `0700` 状态目录内，文件及 `-wal`/`-shm` 均受 `0700` 目录与 `0600` 保护）。
 pub const LEDGER_FILE_NAME: &str = "ledger.sqlite";
 
+/// 主进程设备登记材料目录名。工作进程不得读取其中的 `deviceToken` 与设备私钥。
+pub const DEVICE_DIR_NAME: &str = "device";
+
+/// 各助手实例状态目录的父目录名。
+pub const INSTANCES_DIR_NAME: &str = "instances";
+
+/// 已完成的设备登记记录（仅主进程）。
+pub const DEVICE_REGISTRATION_FILE_NAME: &str = "registration.json";
+
+/// 登记意图与幂等键。必须先于 Hub 写操作落盘。
+pub const REGISTRY_INTENT_FILE_NAME: &str = "intent.json";
+
+/// 实例启用标记。凭据落盘成功后才写入；缺失时禁止接单。
+pub const INSTANCE_ENABLEMENT_FILE_NAME: &str = "enablement.json";
+
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// 使用 CSPRNG 生成指定字节长度的小写十六进制随机标识（如 `ledgerId`、`instanceId`）。
@@ -175,6 +190,216 @@ impl BoundIdentity {
         self.save_to_dir(state_dir)?;
         Ok(())
     }
+}
+
+/// `instanceKey` 将用作目录名，禁止路径分隔与 `..`，避免目录穿越。
+pub fn valid_instance_key_for_fs(instance_key: &str) -> bool {
+    atlink_core::wire::valid_opaque_id(instance_key)
+        && instance_key != "."
+        && instance_key != ".."
+        && !instance_key.contains('/')
+        && !instance_key.contains('\\')
+        && !instance_key.contains("..")
+}
+
+pub fn device_dir(state_dir: &Path) -> PathBuf {
+    state_dir.join(DEVICE_DIR_NAME)
+}
+
+pub fn instances_dir(state_dir: &Path) -> PathBuf {
+    state_dir.join(INSTANCES_DIR_NAME)
+}
+
+pub fn instance_dir(state_dir: &Path, instance_key: &str) -> Result<PathBuf, ClientError> {
+    if !valid_instance_key_for_fs(instance_key) {
+        return Err(ClientError::BindFailed(
+            "instanceKey 不能用作状态目录名".into(),
+        ));
+    }
+    Ok(instances_dir(state_dir).join(instance_key))
+}
+
+/// 主进程持有的设备登记材料。不得复制进 `instances/<instanceKey>/`。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceRegistrationRecord {
+    pub hub_url: String,
+    pub discovery_url: String,
+    pub device_id: String,
+    pub device_token: Option<RedactedSecret>,
+    pub device_signing_pkcs8_base64: RedactedSecret,
+    pub add_assistants: bool,
+    pub first_agent_id: String,
+    pub first_instance_key: String,
+    pub unbound: bool,
+    pub registration_blocked: bool,
+}
+
+impl DeviceRegistrationRecord {
+    pub fn save_to_state_dir(&self, state_dir: &Path) -> Result<PathBuf, ClientError> {
+        let dir = device_dir(state_dir);
+        ensure_secure_dir_0700(&dir)?;
+        let path = dir.join(DEVICE_REGISTRATION_FILE_NAME);
+        atomic_write_0600(&path, &serde_json::to_vec_pretty(self)?)?;
+        Ok(path)
+    }
+
+    pub fn load_from_state_dir(state_dir: &Path) -> Result<Self, ClientError> {
+        let path = device_dir(state_dir).join(DEVICE_REGISTRATION_FILE_NAME);
+        if !path.exists() {
+            return Err(ClientError::MissingCredentials("未找到设备登记材料"));
+        }
+        Ok(serde_json::from_slice(&fs::read(&path)?)?)
+    }
+
+    pub fn device_keypair(&self) -> Result<Ed25519KeyPair, ClientError> {
+        let pkcs8 = BASE64_STANDARD
+            .decode(self.device_signing_pkcs8_base64.expose_for_bearer_header())
+            .map_err(|_| atlink_core::CoreError::InvalidBase64)?;
+        Ok(Ed25519KeyPair::from_pkcs8(&pkcs8)?)
+    }
+
+    pub fn require_device_token(&self) -> Result<&RedactedSecret, ClientError> {
+        self.device_token
+            .as_ref()
+            .filter(|tok| !tok.is_empty())
+            .ok_or(ClientError::MissingCredentials(
+                "deviceToken 已被吊销或清空",
+            ))
+    }
+}
+
+/// 登记写操作种类。恢复沿用原幂等键，不得另造实例。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RegistryIntentKind {
+    Register,
+    Add,
+    Recover,
+}
+
+/// 先落盘的登记意图。`enabled` 仅在凭据成功写入后才可为 true。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegistryIntent {
+    pub kind: RegistryIntentKind,
+    pub instance_key: String,
+    pub idempotency_key: String,
+    pub ledger_id: String,
+    pub instance_id: String,
+    pub host_signing_pkcs8_base64: RedactedSecret,
+    pub device_signing_pkcs8_base64: Option<RedactedSecret>,
+    pub first_agent_id: Option<String>,
+    pub add_assistants: bool,
+    pub device_id: Option<String>,
+    pub enabled: bool,
+    pub revoked: bool,
+}
+
+impl RegistryIntent {
+    pub fn host_keypair(&self) -> Result<Ed25519KeyPair, ClientError> {
+        let pkcs8 = BASE64_STANDARD
+            .decode(self.host_signing_pkcs8_base64.expose_for_bearer_header())
+            .map_err(|_| atlink_core::CoreError::InvalidBase64)?;
+        Ok(Ed25519KeyPair::from_pkcs8(&pkcs8)?)
+    }
+
+    pub fn persist(&self, state_dir: &Path) -> Result<PathBuf, ClientError> {
+        if !valid_instance_key_for_fs(&self.instance_key) {
+            return Err(ClientError::BindFailed(
+                "instanceKey 不能用作状态目录名".into(),
+            ));
+        }
+        let path = intent_path(state_dir, self)?;
+        if let Some(parent) = path.parent() {
+            ensure_secure_dir_0700(parent)?;
+        }
+        atomic_write_0600(&path, &serde_json::to_vec_pretty(self)?)?;
+        Ok(path)
+    }
+}
+
+fn intent_path(state_dir: &Path, intent: &RegistryIntent) -> Result<PathBuf, ClientError> {
+    match intent.kind {
+        RegistryIntentKind::Register => {
+            let dir = device_dir(state_dir);
+            ensure_secure_dir_0700(&dir)?;
+            Ok(dir.join(REGISTRY_INTENT_FILE_NAME))
+        }
+        RegistryIntentKind::Add | RegistryIntentKind::Recover => {
+            let dir = instance_dir(state_dir, &intent.instance_key)?;
+            ensure_secure_dir_0700(&dir)?;
+            Ok(dir.join(REGISTRY_INTENT_FILE_NAME))
+        }
+    }
+}
+
+pub fn load_register_intent(state_dir: &Path) -> Result<Option<RegistryIntent>, ClientError> {
+    load_intent_file(&device_dir(state_dir).join(REGISTRY_INTENT_FILE_NAME))
+}
+
+pub fn load_instance_intent(
+    state_dir: &Path,
+    instance_key: &str,
+) -> Result<Option<RegistryIntent>, ClientError> {
+    load_intent_file(&instance_dir(state_dir, instance_key)?.join(REGISTRY_INTENT_FILE_NAME))
+}
+
+fn load_intent_file(path: &Path) -> Result<Option<RegistryIntent>, ClientError> {
+    if !path.exists() {
+        return Ok(None);
+    }
+    Ok(Some(serde_json::from_slice(&fs::read(path)?)?))
+}
+
+/// 实例启用状态。只有 `enabled=true` 且未吊销时，工作进程才允许接单。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstanceEnablement {
+    pub instance_key: String,
+    pub agent_id: String,
+    pub enabled: bool,
+    pub revoked: bool,
+}
+
+impl InstanceEnablement {
+    pub fn save(&self, state_dir: &Path) -> Result<(), ClientError> {
+        let dir = instance_dir(state_dir, &self.instance_key)?;
+        ensure_secure_dir_0700(&dir)?;
+        atomic_write_0600(
+            &dir.join(INSTANCE_ENABLEMENT_FILE_NAME),
+            &serde_json::to_vec_pretty(self)?,
+        )
+    }
+
+    pub fn load(state_dir: &Path, instance_key: &str) -> Result<Self, ClientError> {
+        let path = instance_dir(state_dir, instance_key)?.join(INSTANCE_ENABLEMENT_FILE_NAME);
+        if !path.exists() {
+            return Err(ClientError::MissingCredentials("实例尚未启用"));
+        }
+        Ok(serde_json::from_slice(&fs::read(&path)?)?)
+    }
+}
+
+/// 工作进程只加载自己的助手材料，绝不读取 `device/`。
+pub fn load_worker_identity(
+    state_dir: &Path,
+    instance_key: &str,
+) -> Result<BoundIdentity, ClientError> {
+    let enablement = InstanceEnablement::load(state_dir, instance_key)?;
+    if !enablement.enabled || enablement.revoked {
+        return Err(ClientError::MissingCredentials(
+            "实例未启用或已吊销，禁止接单",
+        ));
+    }
+    BoundIdentity::load_from_dir(&instance_dir(state_dir, instance_key)?)
+}
+
+pub fn instance_may_accept_work(state_dir: &Path, instance_key: &str) -> bool {
+    load_worker_identity(state_dir, instance_key)
+        .ok()
+        .and_then(|id| id.agent_token)
+        .is_some_and(|tok| !tok.is_empty())
 }
 
 /// 基于 SQLite（`WAL` + `synchronous = FULL` + `0700`/`0600`）的本机持久化去重与补交账本。
@@ -879,5 +1104,95 @@ mod turn_fences {
         assert_eq!(l.last_acked_seq().unwrap(), 2);
         drop(l);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod registry_layout {
+    use super::*;
+    use atlink_core::{AssuranceLevel, TrustedOwnerKey};
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let suffix = generate_random_hex_id(8).unwrap();
+        let dir = std::env::temp_dir().join(format!("atlink-client-test-{tag}-{suffix}"));
+        ensure_secure_dir_0700(&dir).unwrap();
+        dir
+    }
+
+    fn sample_identity() -> BoundIdentity {
+        let (pkcs8, _) = Ed25519KeyPair::generate().unwrap();
+        let owner_kp = Ed25519KeyPair::from_seed(&[0x55; 32]).unwrap();
+        BoundIdentity {
+            hub_url: "https://link.example.test".into(),
+            discovery_url: "https://link.example.test/link/v0/endpoint".into(),
+            agent_id: "ag-1".into(),
+            agent_token: Some(RedactedSecret::new("tok-secret")),
+            ledger_id: "ledger-1".into(),
+            instance_id: "inst-1".into(),
+            host_signing_pkcs8_base64: RedactedSecret::new(
+                BASE64_STANDARD.encode(pkcs8.expose_bytes()),
+            ),
+            keyring: TrustedKeyRing::with_anchor(TrustedOwnerKey {
+                key_id: owner_kp.public_key().default_key_id(),
+                public_key: owner_kp.public_key(),
+                assurance_level: AssuranceLevel::Aal1HubHosted,
+            }),
+        }
+    }
+
+    #[test]
+    fn intent_must_persist_before_instance_can_accept_work() {
+        let dir = temp_dir("intent-gate");
+        let intent = RegistryIntent {
+            kind: RegistryIntentKind::Add,
+            instance_key: "inst-key-0002".into(),
+            idempotency_key: "idem-add-0002".into(),
+            ledger_id: "ledger-0002".into(),
+            instance_id: "instance-0002".into(),
+            host_signing_pkcs8_base64: sample_identity().host_signing_pkcs8_base64,
+            device_signing_pkcs8_base64: None,
+            first_agent_id: None,
+            add_assistants: true,
+            device_id: Some("device-0001".into()),
+            enabled: false,
+            revoked: false,
+        };
+        intent.persist(&dir).unwrap();
+        assert!(!instance_may_accept_work(&dir, "inst-key-0002"));
+        sample_identity()
+            .save_to_dir(&instance_dir(&dir, "inst-key-0002").unwrap())
+            .unwrap();
+        assert!(!instance_may_accept_work(&dir, "inst-key-0002"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn worker_identity_never_reads_device_token_directory() {
+        let dir = temp_dir("worker-scope");
+        let inst = instance_dir(&dir, "inst-key-0001").unwrap();
+        sample_identity().save_to_dir(&inst).unwrap();
+        InstanceEnablement {
+            instance_key: "inst-key-0001".into(),
+            agent_id: "ag-1".into(),
+            enabled: true,
+            revoked: false,
+        }
+        .save(&dir)
+        .unwrap();
+        let loaded = load_worker_identity(&dir, "inst-key-0001").unwrap();
+        assert_eq!(loaded.agent_id, "ag-1");
+        assert!(
+            !device_dir(&dir)
+                .join(DEVICE_REGISTRATION_FILE_NAME)
+                .exists()
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn instance_key_rejects_path_escape() {
+        assert!(!valid_instance_key_for_fs("../escape"));
+        assert!(!valid_instance_key_for_fs("a/b"));
+        assert!(valid_instance_key_for_fs("inst-key-0001"));
     }
 }

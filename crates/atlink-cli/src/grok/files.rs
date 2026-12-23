@@ -137,8 +137,12 @@ pub(crate) fn receive(
     jobs: &agent_jobs::Jobs,
     raw: &Value,
     delivery: &str,
+    cwd: &str,
     params: &mut Value,
 ) -> Result<Option<CopyGuard>> {
+    if !jobs.allow_attachment(cwd) {
+        return Err(denied());
+    }
     let offer: Offer = serde_json::from_value(raw.clone()).map_err(|_| denied())?;
     let identity = jobs.identity()?;
     let data = offer.fetch(&identity, delivery)?;

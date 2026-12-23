@@ -184,3 +184,13 @@ fn cancel_is_scoped_and_strict_disables_controls() {
     c.cancel.end();
     assert!(!c.cancel.stopped());
 }
+
+#[test]
+fn absolute_program_path_is_used_instead_of_path_lookup() {
+    let cwd = std::env::current_dir().unwrap().display().to_string();
+    let missing = "/tmp/atlink-w04-missing-claude-bin";
+    let mut backend =
+        ClaudeBackend::with_program(missing, &[("default".into(), cwd)], false).unwrap();
+    assert!(backend.initialize(json!({})).is_err());
+    assert!(!std::path::Path::new(missing).exists());
+}

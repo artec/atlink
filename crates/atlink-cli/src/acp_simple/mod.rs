@@ -252,6 +252,7 @@ impl SimpleAcpBackend {
                 jobs,
                 offer,
                 delivery.ok_or_else(|| err(spec))?,
+                cwd,
                 &mut params,
             )?)
         } else {

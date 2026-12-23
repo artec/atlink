@@ -224,6 +224,7 @@ impl QoderBackend {
                 jobs,
                 offer,
                 delivery.ok_or_else(error)?,
+                cwd,
                 &mut params,
             )?)
         } else {

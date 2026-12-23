@@ -1,0 +1,315 @@
+{
+  "protocol": "atlink.v0",
+  "hubUrl": "https://hub.example",
+  "capability": "cn.at/device.registry",
+  "maintenanceCapability": "cn.at/maintenance.drain",
+  "keys": {
+    "deviceSeedHex": "5151515151515151515151515151515151515151515151515151515151515151",
+    "devicePubKey": "c050c5637a44fa8629fff3cccce2300cb362a63d99d95fc54145266f4332445a",
+    "firstHostSeedHex": "1111111111111111111111111111111111111111111111111111111111111111",
+    "firstHostPubKey": "d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737",
+    "secondHostSeedHex": "3333333333333333333333333333333333333333333333333333333333333333",
+    "secondHostPubKey": "17cb79fb2b4120f2b1ec65e4198d6e08b28e813feb01e4a400839b85e18080ce"
+  },
+  "compatibility": [
+    {
+      "id": "missing_capability",
+      "hubCapabilities": {},
+      "expectedMode": "single_assistant"
+    },
+    {
+      "id": "non_boolean_capability",
+      "hubCapabilities": {
+        "cn.at/device.registry": "true"
+      },
+      "expectedMode": "single_assistant"
+    },
+    {
+      "id": "false_capability",
+      "hubCapabilities": {
+        "cn.at/device.registry": false
+      },
+      "expectedMode": "single_assistant"
+    },
+    {
+      "id": "declared_capability",
+      "hubCapabilities": {
+        "cn.at/device.registry": true
+      },
+      "expectedMode": "device_registry"
+    }
+  ],
+  "capabilities": {
+    "present": {
+      "request": {
+        "protocol": "atlink.v0"
+      },
+      "response": {
+        "protocol": "atlink.v0",
+        "capabilities": {
+          "cn.at/device.registry": true,
+          "cn.at/maintenance.drain": true
+        },
+        "limits": {
+          "maxAssistantsPerDevice": 8,
+          "maxDevicesPerAccount": 4
+        }
+      }
+    },
+    "absent": {
+      "request": {
+        "protocol": "atlink.v0"
+      },
+      "response": {
+        "protocol": "atlink.v0",
+        "capabilities": {}
+      }
+    }
+  },
+  "register": {
+    "request": {
+      "instanceKey": "inst-key-0001",
+      "idempotencyKey": "idem-reg-0001",
+      "deviceSigningPubKey": "c050c5637a44fa8629fff3cccce2300cb362a63d99d95fc54145266f4332445a",
+      "hostSigningPubKey": "d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737",
+      "ledgerId": "ledger-0001",
+      "instanceId": "instance-0001",
+      "firstAgentId": "ag-1",
+      "grant": {
+        "addAssistants": true
+      },
+      "challenge": "challenge-reg-01",
+      "expiresAtMs": 1800000060000,
+      "deviceSigBase64": "6OANgiJKz+DOK/cK1FgZB++hRTSGBeQhqMrf39niJwosw02zKlxQyRhCSMhc311A2b2249WwpCg4rgOoQyWpDw=="
+    },
+    "response": {
+      "deviceId": "device-0001",
+      "instanceKey": "inst-key-0001",
+      "agentId": "ag-1",
+      "grant": {
+        "addAssistants": true
+      },
+      "deviceToken": "device-token-sample",
+      "discoveryUrl": "https://hub.example/link/v0/endpoint"
+    }
+  },
+  "add": {
+    "request": {
+      "deviceId": "device-0001",
+      "instanceKey": "inst-key-0002",
+      "idempotencyKey": "idem-add-0002",
+      "hostSigningPubKey": "17cb79fb2b4120f2b1ec65e4198d6e08b28e813feb01e4a400839b85e18080ce",
+      "ledgerId": "ledger-0002",
+      "instanceId": "instance-0002",
+      "challenge": "challenge-add-01",
+      "expiresAtMs": 1800000060000,
+      "deviceSigBase64": "ZBgbRcrizelI+BJ0zUAL9WKtJPAh6U+ug5zV8khFbgLbnVzoVzfPdRBdB+dUjr6pJ97A7kChLtqS5oEqg2fIAw=="
+    },
+    "response": {
+      "deviceId": "device-0001",
+      "instanceKey": "inst-key-0002",
+      "agentId": "ag-2",
+      "agentToken": "agent-token-ag-2",
+      "ledgerId": "ledger-0002",
+      "instanceId": "instance-0002",
+      "discoveryUrl": "https://hub.example/link/v0/endpoint"
+    }
+  },
+  "recover": {
+    "request": {
+      "deviceId": "device-0001",
+      "instanceKey": "inst-key-0002",
+      "idempotencyKey": "idem-add-0002",
+      "hostSigningPubKey": "17cb79fb2b4120f2b1ec65e4198d6e08b28e813feb01e4a400839b85e18080ce",
+      "challenge": "challenge-rec-01",
+      "expiresAtMs": 1800000060000,
+      "hostSigBase64": "GFqpXSy0mCchtYwM1z5QQMGimvr9lyUDonXYuB/EK5l0wuYfc+C5imRMaEaoWIv/Tw+xLOBu3K4ier+zhXcjAw=="
+    },
+    "response": {
+      "deviceId": "device-0001",
+      "instanceKey": "inst-key-0002",
+      "agentId": "ag-2",
+      "agentToken": "agent-token-ag-2-reissued",
+      "ledgerId": "ledger-0002",
+      "instanceId": "instance-0002",
+      "discoveryUrl": "https://hub.example/link/v0/endpoint"
+    }
+  },
+  "revoke": {
+    "request": {
+      "deviceId": "device-0001",
+      "agentId": "ag-2",
+      "challenge": "challenge-rev-01",
+      "expiresAtMs": 1800000060000,
+      "deviceSigBase64": "xLe2+/ZQnVdEIrFbihrzncHXQlsIWdypMQV5tmxT1K2eOTjUelERfSj2wpl9Kx9WQImsVm0VGMLdlypytL/wAQ=="
+    },
+    "response": {
+      "deviceId": "device-0001",
+      "agentId": "ag-2",
+      "revoked": true
+    }
+  },
+  "unbind": {
+    "request": {
+      "deviceId": "device-0001",
+      "challenge": "challenge-unb-01",
+      "expiresAtMs": 1800000060000,
+      "deviceSigBase64": "yCFF5So0M+hALpNkjotpUaWDlzG3X8LLrYISONplpkZFywWYCMjIQz5BYPhkt8nPln10KibRkTEyt3qf8jFCAA=="
+    },
+    "response": {
+      "deviceId": "device-0001",
+      "unbound": true,
+      "registrationBlocked": true
+    }
+  },
+  "maintenance": {
+    "request": {
+      "deviceId": "device-0001",
+      "action": "enter",
+      "drainId": "drain-0001",
+      "generation": 1,
+      "deadlineMs": 120000,
+      "challenge": "challenge-mnt-01",
+      "expiresAtMs": 1800000060000,
+      "deviceSigBase64": "DY0Uq1k1H2yGGOjWYSB/RHAAZYYJfVX3npE0j6S1h83TwXgZoOlvfRUOzBHFWl+Ljwf7tFeTltmI9ZcYty4RDA=="
+    },
+    "response": {
+      "drainId": "drain-0001",
+      "generation": 1,
+      "state": "draining",
+      "inFlightDeliveries": 1
+    }
+  },
+  "drain": {
+    "request": {
+      "jsonrpc": "2.0",
+      "id": "drain-1",
+      "method": "_cn.at/lifecycle/drain",
+      "params": {
+        "drainId": "drain-0001",
+        "generation": 1,
+        "deadlineMs": 120000,
+        "reason": "upgrade"
+      }
+    },
+    "response": {
+      "jsonrpc": "2.0",
+      "id": "drain-1",
+      "result": {
+        "drainId": "drain-0001",
+        "generation": 1,
+        "state": "draining",
+        "inFlightDeliveries": 1
+      }
+    }
+  },
+  "signatures": {
+    "register": {
+      "canonical": "ATLINK-DEVICE-REGISTER-V0\nhttps://hub.example\nregister\nc050c5637a44fa8629fff3cccce2300cb362a63d99d95fc54145266f4332445a\nag-1\ninst-key-0001\nidem-reg-0001\nd04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737\nledger-0001\ninstance-0001\nchallenge-reg-01\n1800000060000\ntrue",
+      "sigBase64": "6OANgiJKz+DOK/cK1FgZB++hRTSGBeQhqMrf39niJwosw02zKlxQyRhCSMhc311A2b2249WwpCg4rgOoQyWpDw=="
+    },
+    "add": {
+      "canonical": "ATLINK-DEVICE-ADD-V0\nhttps://hub.example\nadd\ndevice-0001\ninst-key-0002\nidem-add-0002\n17cb79fb2b4120f2b1ec65e4198d6e08b28e813feb01e4a400839b85e18080ce\nledger-0002\ninstance-0002\nchallenge-add-01\n1800000060000",
+      "sigBase64": "ZBgbRcrizelI+BJ0zUAL9WKtJPAh6U+ug5zV8khFbgLbnVzoVzfPdRBdB+dUjr6pJ97A7kChLtqS5oEqg2fIAw=="
+    },
+    "recover": {
+      "canonical": "ATLINK-DEVICE-RECOVER-V0\nhttps://hub.example\nrecover\ndevice-0001\ninst-key-0002\nidem-add-0002\n17cb79fb2b4120f2b1ec65e4198d6e08b28e813feb01e4a400839b85e18080ce\nchallenge-rec-01\n1800000060000",
+      "sigBase64": "GFqpXSy0mCchtYwM1z5QQMGimvr9lyUDonXYuB/EK5l0wuYfc+C5imRMaEaoWIv/Tw+xLOBu3K4ier+zhXcjAw=="
+    },
+    "revoke": {
+      "canonical": "ATLINK-DEVICE-REVOKE-V0\nhttps://hub.example\nrevoke\ndevice-0001\nag-2\nchallenge-rev-01\n1800000060000",
+      "sigBase64": "xLe2+/ZQnVdEIrFbihrzncHXQlsIWdypMQV5tmxT1K2eOTjUelERfSj2wpl9Kx9WQImsVm0VGMLdlypytL/wAQ=="
+    },
+    "unbind": {
+      "canonical": "ATLINK-DEVICE-UNBIND-V0\nhttps://hub.example\nunbind\ndevice-0001\nchallenge-unb-01\n1800000060000",
+      "sigBase64": "yCFF5So0M+hALpNkjotpUaWDlzG3X8LLrYISONplpkZFywWYCMjIQz5BYPhkt8nPln10KibRkTEyt3qf8jFCAA=="
+    },
+    "maintenance": {
+      "canonical": "ATLINK-DEVICE-MAINTENANCE-V0\nhttps://hub.example\nmaintenance\ndevice-0001\nenter\ndrain-0001\n1\n120000\nchallenge-mnt-01\n1800000060000",
+      "sigBase64": "DY0Uq1k1H2yGGOjWYSB/RHAAZYYJfVX3npE0j6S1h83TwXgZoOlvfRUOzBHFWl+Ljwf7tFeTltmI9ZcYty4RDA=="
+    }
+  },
+  "rejectUnknownFields": [
+    {
+      "type": "addRequest",
+      "input": {
+        "deviceId": "device-0001",
+        "instanceKey": "inst-key-0002",
+        "idempotencyKey": "idem-add-0002",
+        "hostSigningPubKey": "17cb79fb2b4120f2b1ec65e4198d6e08b28e813feb01e4a400839b85e18080ce",
+        "ledgerId": "ledger-0002",
+        "instanceId": "instance-0002",
+        "challenge": "challenge-add-01",
+        "expiresAtMs": 1800000060000,
+        "deviceSigBase64": "4D3f19AxTD40YEy9xMbhJ+z2s5NTM/Xfg2DurPgKXMvfwgnldJZ8lr8a/OHBxQrgiU1iWPExXM1uZ9q7vk4JDA==",
+        "adapterName": "forbidden"
+      }
+    },
+    {
+      "type": "registerRequest",
+      "input": {
+        "instanceKey": "inst-key-0001",
+        "idempotencyKey": "idem-reg-0001",
+        "deviceSigningPubKey": "c050c5637a44fa8629fff3cccce2300cb362a63d99d95fc54145266f4332445a",
+        "hostSigningPubKey": "d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737",
+        "ledgerId": "ledger-0001",
+        "instanceId": "instance-0001",
+        "firstAgentId": "ag-1",
+        "grant": {
+          "addAssistants": true
+        },
+        "challenge": "challenge-reg-01",
+        "expiresAtMs": 1800000060000,
+        "deviceSigBase64": "fZXc3rhJZQnvkPsljQFHh6833i/K/mqbrcf9n31xFe+Fgud+Lsh4J10kJjFyNgY1GGzoBMBL5gCmvdzzDcoYBA==",
+        "channel": "forbidden"
+      }
+    },
+    {
+      "type": "grant",
+      "input": {
+        "addAssistants": true,
+        "raiseAal": true
+      }
+    },
+    {
+      "type": "drain",
+      "input": {
+        "drainId": "drain-0001",
+        "generation": 1,
+        "deadlineMs": 120000,
+        "reason": "upgrade",
+        "forceKill": true
+      }
+    }
+  ],
+  "errors": [
+    {
+      "error": "capability_absent"
+    },
+    {
+      "error": "agent_token_cannot_register"
+    },
+    {
+      "error": "grant_scope_denied"
+    },
+    {
+      "error": "instance_key_conflict"
+    },
+    {
+      "error": "idempotency_mismatch"
+    },
+    {
+      "error": "device_unbound"
+    },
+    {
+      "error": "drain_unsupported"
+    },
+    {
+      "error": "stale_drain_generation"
+    },
+    {
+      "error": "rate_limited",
+      "retryAfterMs": 1000
+    }
+  ]
+}

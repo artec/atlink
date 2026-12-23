@@ -1,0 +1,724 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ATLink 管理</title>
+  <link rel="icon" type="image/x-icon" href="/favicon.ico">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" sizes="any">
+  <style>
+    :root {
+      --paper: #f6f1e7;
+      --card: #fffdf8;
+      --ink: #1d241f;
+      --muted: #5e675f;
+      --line: #e4d8c4;
+      --green: #17654f;
+      --green-soft: #e5f3ec;
+      --warn: #8a4b12;
+      --warn-soft: #f8ead7;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      color: var(--ink);
+      background:
+        radial-gradient(circle at top, #fffaf1 0, transparent 42%),
+        var(--paper);
+      font-family: "PingFang SC", "Noto Sans SC", sans-serif;
+    }
+    a.skip { position: absolute; left: -999px; }
+    a.skip:focus { left: 1rem; top: 1rem; background: #fff; padding: 0.4rem 0.7rem; }
+    .shell {
+      width: min(56rem, calc(100% - 2rem));
+      margin: 1.4rem auto 2.4rem;
+    }
+    header.top, section.card, nav.tabs {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 1.1rem;
+    }
+    header.top { padding: 1.1rem 1.2rem; display: flex; gap: 1rem; justify-content: space-between; flex-wrap: wrap; }
+    .brand { display: flex; align-items: center; gap: 0.5rem; margin: 0; color: var(--green); letter-spacing: 0.12em; font-size: 0.82rem; }
+    h1 { margin: 0.25rem 0 0; font-size: 1.55rem; font-family: "Songti SC", "STSong", serif; }
+    .meta { margin: 0.35rem 0 0; color: var(--muted); font-size: 0.92rem; }
+    .banner {
+      margin: 0.9rem 0;
+      padding: 0.8rem 1rem;
+      border-radius: 0.9rem;
+      background: var(--warn-soft);
+      color: var(--warn);
+    }
+    nav.tabs { display: flex; flex-wrap: wrap; gap: 0.4rem; padding: 0.7rem; margin-bottom: 0.9rem; }
+    nav.tabs button { background: #f3ece1; }
+    nav.tabs button.on { background: var(--green); color: #fff; }
+    section.card { padding: 1.1rem 1.2rem 1.2rem; margin-bottom: 0.9rem; }
+    h2 { margin: 0 0 0.7rem; font-size: 1.15rem; }
+    .hint, .note { color: var(--muted); line-height: 1.6; }
+    .modes { display: grid; gap: 0.8rem; }
+    .mode {
+      display: block;
+      width: 100%;
+      text-align: left;
+      border: 1px solid var(--line);
+      border-radius: 1rem;
+      padding: 1rem;
+      background: #fff;
+      color: inherit;
+    }
+    .mode.on { border-color: var(--green); background: var(--green-soft); }
+    .mode strong { display: block; margin-bottom: 0.35rem; }
+    .assistants { display: grid; gap: 0.7rem; }
+    .assistant {
+      border: 1px solid var(--line);
+      border-radius: 0.95rem;
+      padding: 0.85rem 0.95rem;
+      background: #fff;
+    }
+    .assistant header { display: flex; gap: 0.7rem; align-items: flex-start; justify-content: space-between; }
+    .assistant h3 { margin: 0; font-size: 1rem; }
+    .path, .folder {
+      margin: 0.45rem 0 0;
+      word-break: break-all;
+      overflow-wrap: anywhere;
+      color: var(--muted);
+      font-size: 0.92rem;
+    }
+    .status { font-size: 0.86rem; color: var(--green); }
+    .status.bad { color: #9b2c2c; }
+    .actions { display: flex; flex-wrap: wrap; gap: 0.55rem; margin-top: 0.8rem; }
+    button, a.button {
+      appearance: none;
+      border: 0;
+      border-radius: 999px;
+      padding: 0.7rem 1rem;
+      font: 600 0.95rem/1 "PingFang SC", sans-serif;
+      text-decoration: none;
+      cursor: pointer;
+    }
+    .primary { background: var(--green); color: #fff; }
+    .ghost { background: #f3ece1; color: var(--ink); }
+    .pick { background: #fff; color: var(--green); border: 1px solid var(--green); }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    button:focus-visible, a.button:focus-visible, input:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
+    #picker { margin-top: 0.8rem; }
+    #browse-dirs { display: flex; flex-direction: column; gap: 0.4rem; max-height: 14rem; overflow: auto; margin: 0.7rem 0; }
+    #browse-dirs button { width: 100%; text-align: left; border-radius: 0.8rem; }
+    .tray-row { display: grid; grid-template-columns: 1fr 1fr; gap: 0.7rem; }
+    .tray {
+      border-radius: 0.9rem;
+      padding: 0.9rem;
+      display: flex;
+      align-items: center;
+      gap: 0.6rem;
+    }
+    .tray.light { background: #f4f4f4; color: #111; }
+    .tray.dark { background: #1c1c1e; color: #f5f5f5; }
+    .tray svg { width: 22px; height: 22px; }
+    .view { display: none; }
+    .view.on { display: block; }
+    dialog {
+      border: 1px solid var(--line);
+      border-radius: 1rem;
+      padding: 1.1rem;
+      width: min(26rem, calc(100% - 2rem));
+    }
+    @media (max-width: 375px) {
+      .shell { width: calc(100% - 1.1rem); margin: 0.7rem auto 1.4rem; }
+      header.top, section.card { padding: 0.9rem; }
+      h1 { font-size: 1.3rem; }
+      .tray-row { grid-template-columns: 1fr; }
+      nav.tabs button { flex: 1 1 42%; }
+    }
+    @media (min-width: 900px) {
+      .modes { grid-template-columns: 1fr 1fr; }
+      .assistants { grid-template-columns: 1fr 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <a class="skip" href="#main">跳到主要内容</a>
+  <div class="shell">
+    <header class="top">
+      <div>
+        <p class="brand"><img src="/favicon.svg" width="24" height="24" alt="">艾特</p>
+        <h1>这台电脑</h1>
+        <p class="meta" id="computer-line">正在读取本机状态…</p>
+      </div>
+      <div class="actions">
+        <button class="ghost" id="pause-all" type="button">暂停全部</button>
+        <button class="ghost" id="resume-all" type="button">恢复</button>
+        <button class="ghost" id="quit-service" type="button">退出 ATLink</button>
+      </div>
+    </header>
+
+    <p class="banner" id="demo-banner" hidden>本地预览数据。临时使用请继续走原来的连接页。</p>
+    <p class="banner" id="live-banner" hidden></p>
+
+    <nav class="tabs" aria-label="管理入口">
+      <button type="button" data-view="home" class="on">首页</button>
+      <button type="button" data-view="status">状态</button>
+      <button type="button" data-view="bind">确认这台电脑</button>
+      <button type="button" data-view="tasks">定时任务</button>
+      <button type="button" data-view="files">项目与文件权限</button>
+      <button type="button" data-view="account">设备与账号</button>
+      <button type="button" data-view="update">启动与更新</button>
+    </nav>
+
+    <main id="main">
+      <section class="card view on" id="view-setup" data-panel="setup">
+        <h2>第一次使用</h2>
+        <p class="hint">请选择这台电脑以后怎么运行。确认之前不会安装后台服务。</p>
+        <div class="modes" role="radiogroup" aria-label="运行方式">
+          <button type="button" class="mode on" id="mode-resident" role="radio" aria-checked="true" data-mode="resident">
+            <strong>后台持续运行（推荐）</strong>
+            关掉网页和终端后，手机仍能分别找到已打开的助手。当前 macOS 版本登录自启尚未接入系统，需手动启动服务；Linux 与 Windows 登录自启以对应平台安装为准。可从菜单栏或托盘管理、暂停和更新。
+          </button>
+          <button type="button" class="mode" id="mode-once" role="radio" aria-checked="false" data-mode="once">
+            <strong>仅本次运行</strong>
+            只在这次打开期间工作。关掉这个窗口就停止，适合临时用一次。
+          </button>
+        </div>
+        <p class="note" id="mode-detail">后台持续运行会在你确认后才安装。开放范围只包括你勾选的助手和各自授权的文件夹。退出请用管理页或托盘里的退出，不要只关网页。</p>
+        <div class="actions">
+          <button class="primary" id="confirm-mode" type="button">确认这种用法</button>
+        </div>
+      </section>
+
+      <section class="card view" id="view-home" data-panel="home">
+        <h2>助手</h2>
+        <p class="hint">可以多选。新发现的助手会列出来，默认关闭。每个助手单独授权文件夹。</p>
+        <p class="hint" id="agents-empty" hidden>这台电脑上没有找到可管理的助手。</p>
+        <div class="assistants" id="assistants"></div>
+        <div id="picker" hidden>
+          <p class="folder" id="browse-path"></p>
+          <p class="hint" id="browse-error" role="alert" hidden></p>
+          <div class="actions">
+            <button class="ghost" id="browse-up" type="button">上一级</button>
+            <button class="primary" id="browse-use" type="button">授权这个文件夹</button>
+            <button class="ghost" id="browse-cancel" type="button">取消</button>
+          </div>
+          <div id="browse-dirs"></div>
+        </div>
+      </section>
+
+      <section class="card view" id="view-status" data-panel="status">
+        <h2>状态</h2>
+        <p class="hint" id="status-summary"></p>
+        <ul id="status-list"></ul>
+      </section>
+
+      <section class="card view" id="view-bind" data-panel="bind">
+        <h2>确认这台电脑</h2>
+        <p class="hint">请在打开的页面登录并确认。确认码只显示在本页，不会放进地址栏。</p>
+        <p class="folder" id="bind-code">确认码只显示在本页，不会放进地址栏。</p>
+        <div class="actions">
+          <button class="primary" type="button" id="open-confirm">打开确认页</button>
+        </div>
+      </section>
+
+      <section class="card view" id="view-tasks" data-panel="tasks">
+        <h2>定时任务</h2>
+        <p class="hint">按助手分别查看。多个助手同时存在时，必须先选定一个，页面不会猜测目标。</p>
+        <p class="hint" id="task-need-key" hidden>请先选择要查看任务的助手。</p>
+        <div class="actions" id="task-instances"></div>
+        <p class="note" id="task-status"></p>
+        <ul id="task-list"></ul>
+      </section>
+
+      <section class="card view" id="view-files" data-panel="files">
+        <h2>项目与文件权限</h2>
+        <p class="hint">每个助手只能使用你为它选定的文件夹。长路径、中文路径和 Windows 路径都会完整显示。</p>
+        <div id="file-grants"></div>
+      </section>
+
+      <section class="card view" id="view-account" data-panel="account">
+        <h2>设备与账号</h2>
+        <p class="hint" id="account-line"></p>
+        <div class="actions">
+          <button class="ghost" type="button" id="unbind">解除这台电脑</button>
+          <button class="ghost" type="button" id="uninstall">卸载 ATLink</button>
+        </div>
+        <p class="note">卸载默认保留本机数据。解除这台电脑和清除本机数据是两件不同的事。</p>
+      </section>
+
+      <section class="card view" id="view-update" data-panel="update">
+        <h2>启动与更新</h2>
+        <p class="hint" id="update-line">还没有检查更新。</p>
+        <div class="actions">
+          <button class="primary" type="button" id="check-update">检查更新</button>
+        </div>
+        <h2>更新恢复</h2>
+        <p class="hint">如果更新没有完成，会停在这里，保留原来的用法，并允许回到上一版。校验失败时不会显示已经安装。</p>
+        <h2>托盘图标预览</h2>
+        <div class="tray-row">
+          <div class="tray light" aria-label="浅色托盘预览">
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" aria-hidden="true"><g color="#000" fill="currentColor" transform="translate(1 1) scale(.9375)"><g fill="none" stroke="currentColor" stroke-width="3.6"><path d="M22 27.6C11 30.5 2 24.8 2 14.5A13 12.5 0 0 1 15.5 2C24 2 28 7.5 28 13C28 20 20 22.2 20 17.4V8"/><circle cx="14" cy="14" r="5.5"/></g><path d="M27 24H24C19 24 19 31 24 31H27Z"/><path d="M26 26H30.5M26 29H30.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></g></svg>
+            浅色背景
+          </div>
+          <div class="tray dark" aria-label="深色托盘预览">
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" aria-hidden="true"><g color="#fff" fill="currentColor" transform="translate(1 1) scale(.9375)"><g fill="none" stroke="currentColor" stroke-width="3.6"><path d="M22 27.6C11 30.5 2 24.8 2 14.5A13 12.5 0 0 1 15.5 2C24 2 28 7.5 28 13C28 20 20 22.2 20 17.4V8"/><circle cx="14" cy="14" r="5.5"/></g><path d="M27 24H24C19 24 19 31 24 31H27Z"/><path d="M26 26H30.5M26 29H30.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></g></svg>
+            深色背景
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <section class="card" id="demo-scenes" hidden>
+      <h2>演示场景</h2>
+      <div class="actions">
+        <button class="ghost" type="button" data-scene="eleven">11 个助手</button>
+        <button class="ghost" type="button" data-scene="none">零助手</button>
+        <button class="ghost" type="button" data-scene="partial">部分失败</button>
+        <button class="ghost" type="button" id="simulate-conflict">模拟其他页面已修改</button>
+      </div>
+    </section>
+  </div>
+
+  <dialog id="conflict">
+    <p>设置已在其他页面改过，请刷新后再继续。</p>
+    <div class="actions">
+      <button class="primary" type="button" id="conflict-refresh">刷新</button>
+    </div>
+  </dialog>
+
+  <script>
+    window.ATLINK_BOOT = {"demo":true,"csrf":"","revision":1};
+    /*ATLINK_BOOT*/
+    const $ = (id) => document.getElementById(id);
+    const boot = window.ATLINK_BOOT || { demo: true, csrf: "", revision: 1 };
+    const LIVE = boot.demo !== true;
+    const STATUS = {
+      uninstalled: "未安装", need_login: "需登录", closed: "已关闭", connecting: "连接中",
+      online: "在线", running: "运行中", waiting: "等待确认", reconnecting: "重新连接中",
+      paused: "已暂停", rebind: "需重新确认", error: "异常", starting: "正在启动",
+      stopped: "已停止", blocked: "暂不可用", failed: "异常"
+    };
+    const CATALOG = [
+      { id: "codex", label: "Codex" }, { id: "claude", label: "Claude Code" },
+      { id: "grok", label: "Grok" }, { id: "agy", label: "agy" },
+      { id: "gemini", label: "Gemini" }, { id: "opencode", label: "OpenCode" },
+      { id: "pi", label: "Pi" }, { id: "deepseek", label: "DeepSeek" },
+      { id: "qoder", label: "Qoder" }, { id: "minimax", label: "MiniMax" },
+      { id: "kimi", label: "Kimi" }
+    ];
+    const LONG_CN = "/Users/demo/项目/很长的中文文件夹名称用于检查换行是否正常/工作区";
+    const WIN_PATH = "C:\\Users\\demo\\Documents\\工作 文件\\项目";
+    let scene = "eleven";
+    let revision = boot.revision || 1;
+    let pickingFor = "";
+    let browsePath = "";
+    let selectedJobKey = "";
+    let state = emptyState();
+
+    function emptyState() {
+      return {
+        computer: "书房的电脑",
+        account: "a***@example.com",
+        paused: false,
+        firstRun: true,
+        mode: "resident",
+        assistants: [],
+        instances: []
+      };
+    }
+    function sceneAssistants(name) {
+      if (name === "none") return [];
+      return CATALOG.map((item, index) => {
+        const enabled = name !== "none" && index < 3;
+        let status = enabled ? "online" : "closed";
+        if (name === "partial" && item.id === "claude") status = "need_login";
+        if (name === "partial" && item.id === "grok") status = "error";
+        if (name === "partial" && item.id === "codex") status = "paused";
+        return {
+          adapterId: item.id,
+          instanceKey: "",
+          label: item.label,
+          enabled,
+          folder: enabled ? (index === 1 ? WIN_PATH : LONG_CN) : "",
+          history: item.id === "claude" || item.id === "grok",
+          files: true,
+          tasks: item.id === "codex" || item.id === "claude",
+          status,
+          generation: 1,
+          actualState: status
+        };
+      });
+    }
+    function loadScene(name) {
+      scene = name;
+      state = emptyState();
+      state.assistants = sceneAssistants(name);
+      state.firstRun = name !== "partial";
+      render();
+    }
+    function assistantById(id) {
+      return state.assistants.find((item) => item.adapterId === id || item.instanceKey === id);
+    }
+    function labelFor(adapterId) {
+      return (CATALOG.find((item) => item.id === adapterId) || {}).label || adapterId || "助手";
+    }
+    function mapStatus(item) {
+      if (item.paused) return "paused";
+      return item.actualState || (item.online ? "online" : "closed");
+    }
+    function showView(name) {
+      for (const button of document.querySelectorAll("nav.tabs button")) {
+        button.classList.toggle("on", button.dataset.view === name);
+      }
+      $("view-setup").classList.toggle("on", state.firstRun && name === "home");
+      for (const panel of document.querySelectorAll("section.view")) {
+        if (panel.id === "view-setup") continue;
+        panel.classList.toggle("on", panel.dataset.panel === name);
+      }
+      if (state.firstRun && name === "home") $("view-home").classList.add("on");
+    }
+    function renderAssistants() {
+      $("agents-empty").hidden = state.assistants.length > 0;
+      $("assistants").replaceChildren(...state.assistants.map((item) => {
+        const row = document.createElement("article");
+        row.className = "assistant";
+        row.dataset.adapterId = item.adapterId;
+        if (item.instanceKey) row.dataset.instanceKey = item.instanceKey;
+        const head = document.createElement("header");
+        const title = document.createElement("h3");
+        title.textContent = item.label;
+        const toggle = document.createElement("input");
+        toggle.type = "checkbox";
+        toggle.checked = item.enabled;
+        toggle.setAttribute("aria-label", "启用 " + item.label);
+        toggle.onchange = () => { item.enabled = toggle.checked; render(); };
+        head.append(title, toggle);
+        const status = document.createElement("p");
+        status.className = "status" + (item.status === "error" || item.status === "need_login" ? " bad" : "");
+        status.textContent = (STATUS[item.status] || item.status)
+          + (item.actualState ? " · " + item.actualState : "")
+          + (item.generation ? " · 代次 " + item.generation : "");
+        const path = document.createElement("p");
+        path.className = "path";
+        path.textContent = item.folder || "还没有授权文件夹";
+        const caps = document.createElement("p");
+        caps.className = "note";
+        caps.textContent = item.lastFailure || [
+          item.history ? "可读取历史" : "历史能力未知",
+          item.files ? "可接收附件" : "附件能力未知",
+          item.tasks ? "可运行任务" : "任务能力未知"
+        ].join(" · ");
+        const actions = document.createElement("div");
+        actions.className = "actions";
+        const pick = document.createElement("button");
+        pick.type = "button";
+        pick.className = "pick";
+        pick.textContent = "选择文件夹";
+        pick.onclick = () => openPicker(item.instanceKey || item.adapterId);
+        actions.append(pick);
+        if (LIVE && item.instanceKey) {
+          const pause = document.createElement("button");
+          pause.type = "button";
+          pause.className = "ghost";
+          pause.textContent = item.paused ? "恢复这个助手" : "暂停这个助手";
+          pause.onclick = () => control(item.paused ? "start" : "pause", item.instanceKey);
+          actions.append(pause);
+        }
+        row.append(head, status, path, caps, actions);
+        return row;
+      }));
+    }
+    function renderFiles() {
+      $("file-grants").replaceChildren(...state.assistants.filter((item) => item.enabled).map((item) => {
+        const p = document.createElement("p");
+        p.className = "path";
+        p.textContent = item.label + " · " + (item.folder || "还没有授权文件夹");
+        return p;
+      }));
+    }
+    function renderStatus() {
+      const enabled = state.assistants.filter((item) => item.enabled);
+      $("status-summary").textContent = state.paused
+        ? "已全部暂停。恢复前不会接新工作。"
+        : ("已打开 " + enabled.length + " 个助手。进程在不代表已经在线。");
+      $("status-list").replaceChildren(...state.assistants.map((item) => {
+        const li = document.createElement("li");
+        li.textContent = item.label + " · " + (STATUS[item.status] || item.status);
+        return li;
+      }));
+    }
+    function render() {
+      $("computer-line").textContent = state.computer + " · 账号 " + state.account + " · " + (state.paused ? "已暂停" : (LIVE ? (state.online ? "在线" : "未在线") : "演示中"));
+      $("demo-banner").hidden = LIVE;
+      $("demo-scenes").hidden = LIVE;
+      $("live-banner").hidden = !LIVE;
+      if (LIVE) $("live-banner").textContent = "正在显示这台电脑上的真实服务状态。进程在不代表已经在线。";
+      $("account-line").textContent = "当前账号 " + state.account + "。这里只显示脱敏后的标识。";
+      $("mode-resident").classList.toggle("on", state.mode === "resident");
+      $("mode-once").classList.toggle("on", state.mode === "once");
+      $("mode-resident").setAttribute("aria-checked", state.mode === "resident" ? "true" : "false");
+      $("mode-once").setAttribute("aria-checked", state.mode === "once" ? "true" : "false");
+      $("mode-detail").textContent = state.mode === "resident"
+        ? "后台持续运行会在你确认后才安装。开放范围只包括你勾选的助手和各自授权的文件夹。退出请用管理页或托盘里的退出，不要只关网页。"
+        : "仅本次运行不会安装后台服务。关掉窗口后手机将无法继续使用这台电脑上的助手。";
+      renderAssistants();
+      renderFiles();
+      renderStatus();
+      renderTaskTargets();
+      showView(document.querySelector("nav.tabs button.on")?.dataset.view || "home");
+    }
+    function demoTree(path) {
+      const windows = path.includes("\\") || /^[A-Za-z]:/.test(path);
+      if (windows) {
+        if (path === "C:\\Users\\demo" || path === "C:\\Users\\demo\\") {
+          return { path: "C:\\Users\\demo", parent: "C:\\Users", dirs: ["Documents", "Desktop"] };
+        }
+        if (path.indexOf("Documents") >= 0) {
+          return { path: WIN_PATH, parent: "C:\\Users\\demo\\Documents", dirs: ["草稿"] };
+        }
+        return { path: "C:\\Users\\demo\\Documents", parent: "C:\\Users\\demo", dirs: ["工作 文件"] };
+      }
+      if (!path || path === "/Users/demo") {
+        return { path: "/Users/demo", parent: "/Users", dirs: ["项目", "Downloads"] };
+      }
+      if (path.indexOf("很长的中文") >= 0) {
+        return { path: LONG_CN, parent: "/Users/demo/项目/很长的中文文件夹名称用于检查换行是否正常", dirs: ["资料"] };
+      }
+      return { path: "/Users/demo/项目", parent: "/Users/demo", dirs: ["很长的中文文件夹名称用于检查换行是否正常"] };
+    }
+    function setBrowseError(text) {
+      $("browse-error").textContent = text || "";
+      $("browse-error").hidden = !text;
+    }
+    async function loadDirs(path) {
+      setBrowseError("");
+      let data;
+      if (LIVE) {
+        const query = path ? ("?path=" + encodeURIComponent(path)) : "";
+        const res = await fetch("/dirs" + query);
+        data = await res.json();
+        if (!data.ok) { setBrowseError("这个文件夹现在不可用。"); return; }
+      } else {
+        data = demoTree(path || (pickingFor && assistantById(pickingFor)?.folder) || "/Users/demo");
+      }
+      browsePath = data.path;
+      $("browse-path").textContent = data.path;
+      $("browse-up").disabled = !data.parent;
+      $("browse-up").onclick = () => data.parent && loadDirs(data.parent);
+      $("browse-dirs").replaceChildren(...data.dirs.map((name) => {
+        const button = document.createElement("button");
+        button.className = "ghost";
+        button.type = "button";
+        button.textContent = name;
+        button.onclick = () => {
+          const sep = data.path.includes("\\") ? "\\" : "/";
+          loadDirs(data.path.replace(/[\\/]$/, "") + sep + name);
+        };
+        return button;
+      }));
+    }
+    function openPicker(adapterId) {
+      pickingFor = adapterId;
+      $("picker").hidden = false;
+      loadDirs(assistantById(adapterId)?.folder || "");
+    }
+    function askRefresh() {
+      $("conflict").showModal();
+    }
+    function writeHeaders() {
+      return {
+        "X-ATLink-CSRF": boot.csrf || "",
+        "X-ATLink-Revision": String(revision),
+        "X-ATLink-Operation-Id": "op-" + Date.now() + "-" + Math.random().toString(16).slice(2)
+      };
+    }
+    async function writeDemo() {
+      if (!LIVE) return true;
+      return true;
+    }
+    async function control(op, instanceKey) {
+      if (!LIVE) {
+        if (op === "pause") { state.paused = !instanceKey; }
+        if (op === "start") { state.paused = false; }
+        render();
+        return true;
+      }
+      let url = "/control?op=" + encodeURIComponent(op);
+      if (instanceKey) url += "&instanceKey=" + encodeURIComponent(instanceKey);
+      if (op === "update") url += "&action=check";
+      const res = await fetch(url, { method: "POST", headers: writeHeaders() });
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 409) { askRefresh(); return false; }
+      if (data.revision) revision = data.revision;
+      if (!res.ok || data.ok === false) {
+        $("live-banner").hidden = false;
+        $("live-banner").textContent = data.error || "这次操作没有完成。";
+        return false;
+      }
+      if (op === "update") showUpdate(data.result || data);
+      else await loadLive();
+      return true;
+    }
+    function showUpdate(result) {
+      const installed = result.installed === true;
+      const available = result.available === true;
+      if (installed) {
+        $("update-line").textContent = "检查结果异常：校验未完成时不能显示已经安装。";
+        return;
+      }
+      $("update-line").textContent = available
+        ? ("发现可用版本 " + (result.version || "") + "。安装前需要你确认，当前检查不会自动替换程序。")
+        : ("没有可安装的更新。" + (result.reason ? " 原因：" + result.reason : "") + (result.notes ? " " + result.notes : ""));
+    }
+    async function loadLive() {
+      const res = await fetch("/snapshot");
+      if (res.status === 401 || res.status === 403) {
+        $("computer-line").textContent = "请从本机 ATLink 打开管理页。";
+        return;
+      }
+      const snap = await res.json();
+      revision = snap.revision || revision;
+      state.computer = snap.computer || "这台电脑";
+      state.account = snap.account || "尚未绑定";
+      state.paused = !!snap.paused;
+      state.online = !!snap.online;
+      state.actualState = snap.actualState;
+      state.generation = snap.generation;
+      const projects = snap.projects || {};
+      const instances = Array.isArray(snap.instances) ? snap.instances : [];
+      state.instances = instances;
+      const discovered = Array.isArray(snap.agents) ? snap.agents : [];
+      const rows = [];
+      for (const item of instances) {
+        const adapterId = item.adapterId || "";
+        rows.push({
+          adapterId,
+          instanceKey: item.instanceKey || "",
+          label: labelFor(adapterId) + (item.instanceKey ? " · " + item.instanceKey : ""),
+          enabled: item.enabled !== false,
+          folder: projects[item.instanceKey] || projects[""] || "",
+          history: false, files: true, tasks: true,
+          status: mapStatus(item),
+          actualState: item.actualState,
+          generation: item.generation,
+          paused: !!item.paused,
+          lastFailure: item.lastFailure || item.blocked || ""
+        });
+      }
+      for (const agent of discovered) {
+        if (rows.some((item) => item.adapterId === agent.id)) continue;
+        rows.push({
+          adapterId: agent.id, instanceKey: "", label: agent.label || labelFor(agent.id),
+          enabled: false, folder: "", history: false, files: true, tasks: false,
+          status: "closed", actualState: "closed", generation: snap.generation || 1, paused: false
+        });
+      }
+      state.assistants = rows;
+      state.firstRun = instances.length === 0 && !snap.bound && sessionStorage.getItem("atlink-mode") == null;
+      render();
+    }
+    function renderTaskTargets() {
+      const keys = state.assistants.filter((item) => item.instanceKey);
+      $("task-instances").replaceChildren(...keys.map((item) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = selectedJobKey === item.instanceKey ? "primary" : "ghost";
+        button.textContent = item.label;
+        button.onclick = () => { selectedJobKey = item.instanceKey; loadJobs(); };
+        return button;
+      }));
+      $("task-need-key").hidden = !(LIVE && keys.length > 1 && !selectedJobKey);
+    }
+    async function loadJobs() {
+      $("task-list").replaceChildren();
+      if (!LIVE) { $("task-status").textContent = "演示模式不读取真实任务。"; return; }
+      const keys = state.assistants.filter((item) => item.instanceKey);
+      if (keys.length > 1 && !selectedJobKey) {
+        $("task-status").textContent = "多个助手同时存在，请先选定一个。";
+        return;
+      }
+      const target = keys.find((item) => item.instanceKey === selectedJobKey) || keys[0];
+      if (!target) { $("task-status").textContent = "还没有可查看任务的助手。"; return; }
+      selectedJobKey = target.instanceKey;
+      const url = "/jobs/list?instanceKey=" + encodeURIComponent(target.instanceKey);
+      const res = await fetch(url, { method: "POST", headers: writeHeaders() });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) { $("task-status").textContent = data.error || "现在读不到任务。"; return; }
+      const tasks = data.tasks || [];
+      $("task-status").textContent = tasks.length ? ("共 " + tasks.length + " 个任务") : "这个助手还没有定时任务。";
+      $("task-list").replaceChildren(...tasks.map((task) => jobRow(task, target)));
+    }
+    function jobRow(task, target) {
+      const li = document.createElement("li");
+      li.textContent = (task.title || task.id) + " · " + (task.phase || "");
+      const enable = document.createElement("button");
+      enable.type = "button";
+      enable.className = "ghost";
+      enable.textContent = "启用";
+      enable.onclick = () => jobWrite("enable", task, target);
+      const pause = document.createElement("button");
+      pause.type = "button";
+      pause.className = "ghost";
+      pause.textContent = "暂停";
+      pause.onclick = () => jobWrite("pause", task, target);
+      li.append(enable, pause);
+      return li;
+    }
+    async function jobWrite(action, task, target) {
+      const url = "/jobs/" + action + "/" + encodeURIComponent(task.id) + "/" + encodeURIComponent(task.revision)
+        + "?instanceKey=" + encodeURIComponent(target.instanceKey);
+      const res = await fetch(url, { method: "POST", headers: writeHeaders() });
+      if (res.status === 409) { askRefresh(); return; }
+      await loadJobs();
+    }
+    document.querySelectorAll("nav.tabs button").forEach((button) => {
+      button.onclick = () => showView(button.dataset.view);
+    });
+    document.querySelectorAll("[data-mode]").forEach((button) => {
+      button.onclick = () => { state.mode = button.dataset.mode; render(); };
+    });
+    document.querySelectorAll("[data-scene]").forEach((button) => {
+      button.onclick = () => loadScene(button.dataset.scene);
+    });
+    $("confirm-mode").onclick = async () => {
+      sessionStorage.setItem("atlink-mode", state.mode);
+      state.firstRun = false;
+      render();
+    };
+    $("pause-all").onclick = async () => {
+      if (LIVE) { await control("pause"); return; }
+      state.paused = true;
+      state.assistants.forEach((item) => { if (item.enabled) item.status = "paused"; });
+      render();
+    };
+    $("resume-all").onclick = async () => {
+      if (LIVE) { await control("start"); return; }
+      state.paused = false;
+      render();
+    };
+    $("quit-service").onclick = async () => {
+      if (!LIVE) { $("live-banner").hidden = false; $("live-banner").textContent = "演示模式不会退出真实服务。"; return; }
+      if (!confirm("退出后这台电脑会停止全部助手。下次需要重新打开。")) return;
+      await control("quit");
+    };
+    $("browse-cancel").onclick = () => { $("picker").hidden = true; };
+    $("browse-use").onclick = () => {
+      const item = assistantById(pickingFor);
+      if (item) item.folder = browsePath;
+      $("picker").hidden = true;
+      render();
+    };
+    $("simulate-conflict").onclick = () => askRefresh();
+    $("conflict-refresh").onclick = () => location.reload();
+    $("check-update").onclick = async () => {
+      if (!LIVE) { $("update-line").textContent = "演示结果：当前已是可展示的页面版本，没有可安装的更新。"; return; }
+      await control("update");
+    };
+    $("open-confirm").onclick = () => { $("bind-code").textContent = "请从本机确认流程打开确认页。确认码不会放进地址栏。"; };
+    $("unbind").onclick = () => { $("account-line").textContent = "解除这台电脑需要你再次确认。这里不会改动真实账号。"; };
+    $("uninstall").onclick = () => {
+      $("account-line").textContent = "卸载会移除启动项和程序，默认保留本机数据。现在没有删除用户数据。";
+    };
+    document.querySelector('nav.tabs button[data-view="tasks"]').addEventListener("click", () => loadJobs());
+    if (LIVE) loadLive();
+    else loadScene("eleven");
+  </script>
+</body>
+</html>

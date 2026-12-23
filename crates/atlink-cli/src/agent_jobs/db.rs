@@ -28,6 +28,8 @@ pub(super) struct Task {
     pub next: Option<i64>,
     pub epoch: i64,
     pub version: i64,
+    #[serde(default)]
+    pub run: String,
 }
 impl Task {
     pub fn limit(&self) -> u32 {
@@ -129,6 +131,7 @@ pub(super) fn control(
             next: None,
             epoch: 0,
             version: 0,
+            run: String::new(),
         };
         save(db, k, &t).map_err(|_| BUSY)?;
         return Ok(json!({"task":t.summary(false)}));

@@ -1,13 +1,33 @@
 // `@artec/atlink` npm 外壳启动器自测：校验四平台映射与真实 Rust `atlink` 二进制透传。
 
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { resolveBinaryPath, resolvePlatformTarget } from "../cli.mjs";
+import {
+  launcherEnv,
+  resolveBinaryPath,
+  resolveInstalledProgram,
+  resolveLaunchBinary,
+  resolvePlatformTarget,
+} from "../cli.mjs";
+import {
+  PRODUCTION_TRUST_ROOT,
+  evaluateOffer,
+  verifyManifest,
+} from "../update-verify.mjs";
 
 const SELF_DIR = dirname(fileURLToPath(import.meta.url));
 
@@ -61,4 +81,231 @@ test("launcher invokes compiled Rust atlink binary transparently via ATLINK_BIN_
   } finally {
     rmSync(linkDir, { recursive: true, force: true });
   }
+});
+
+function debugBinary() {
+  const repoRoot = resolve(SELF_DIR, "../../../..");
+  const exe = process.platform === "win32" ? "atlink.exe" : "atlink";
+  const binPath = join(repoRoot, "target", "debug", exe);
+  assert.ok(existsSync(binPath), `请先编译 atlink-cli 二进制：${binPath}`);
+  return binPath;
+}
+
+function isolatedRoot(tag) {
+  const base = process.platform === "win32" ? tmpdir() : "/tmp";
+  const root = mkdtempSync(join(base, `atw02-${tag}-`));
+  const state = join(root, "状态 目录");
+  mkdirSync(state, { recursive: true });
+  return { root, state };
+}
+
+function writeInstall(state, programPath) {
+  const runtime = join(state, "runtime");
+  mkdirSync(runtime, { recursive: true });
+  writeFileSync(
+    join(runtime, "install.json"),
+    JSON.stringify({
+      launcherPath: programPath,
+      programPath,
+      serviceCwd: state,
+    }),
+  );
+}
+
+function runBin(binPath, args, env, timeoutMs = 5000) {
+  return new Promise((resolveRun, rejectRun) => {
+    const child = spawn(binPath, args, { env });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk) => {
+      stdout += chunk;
+    });
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk;
+    });
+    const timer = setTimeout(() => {
+      child.kill("SIGTERM");
+      rejectRun(new Error(`timeout: ${stderr || stdout}`));
+    }, timeoutMs);
+    child.on("error", rejectRun);
+    child.on("exit", (status) => {
+      clearTimeout(timer);
+      resolveRun({ status, stdout, stderr });
+    });
+  });
+}
+
+function isolatedEnv(state, extra = {}) {
+  return {
+    ...process.env,
+    HOME: state,
+    USERPROFILE: state,
+    ATLINK_STATE_DIR: state,
+    ATLINK_BIN_PATH: "",
+    ATLINK_NO_BROWSER: "1",
+    PATH: "",
+    ...extra,
+  };
+}
+
+test("GUI login without PATH still locates config root and fills system PATH", () => {
+  const env = launcherEnv({ HOME: "/Users/demo", PATH: "" }, "darwin");
+  assert.equal(env.PATH, "/usr/bin:/bin:/usr/sbin:/sbin");
+  assert.equal(
+    resolveLaunchBinary(["service", "status"], {
+      HOME: "/Users/demo",
+      ATLINK_STATE_DIR: "/tmp/atw02-gui-state",
+      ATLINK_BIN_PATH: debugBinary(),
+      PATH: "",
+    }),
+    debugBinary(),
+  );
+});
+
+test("installed launcher wins after npx cache is cleared", () => {
+  const { root, state } = isolatedRoot("cache");
+  try {
+    const binPath = debugBinary();
+    writeInstall(state, binPath);
+    const env = isolatedEnv(state);
+    assert.equal(resolveInstalledProgram(env).path, binPath);
+    assert.equal(resolveLaunchBinary(["service", "status"], env), binPath);
+    const cliPath = resolve(SELF_DIR, "../cli.mjs");
+    const out = spawnSync(process.execPath, [cliPath, "service", "status"], {
+      env: launcherEnv(env),
+      encoding: "utf8",
+    });
+    assert.equal(out.status, 0, out.stderr);
+    assert.match(out.stdout, /installed\s+:\s+yes/);
+    assert.match(out.stdout, /状态 目录/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("moved installed binary reports repair instead of falling back silently", () => {
+  const { root, state } = isolatedRoot("moved");
+  try {
+    writeInstall(state, join(state, "missing-atlink"));
+    const env = isolatedEnv(state);
+    assert.equal(resolveInstalledProgram(env).missing, true);
+    assert.throws(() => resolveLaunchBinary(["open"], env), /重新定位稳定入口/);
+    const cliPath = resolve(SELF_DIR, "../cli.mjs");
+    const out = spawnSync(process.execPath, [cliPath, "open"], {
+      env: launcherEnv(env),
+      encoding: "utf8",
+    });
+    assert.equal(out.status, 1);
+    assert.match(out.stderr, /重新定位稳定入口/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("open wakes installed service over IPC and old npx cannot start a second writer", async () => {
+  if (process.platform === "win32") {
+    return;
+  }
+  const { root, state } = isolatedRoot("ipc");
+  const sock = join(state, "runtime", "control.sock");
+  mkdirSync(join(state, "runtime"), { recursive: true });
+  const server = createServer((socket) => {
+    let buf = "";
+    socket.on("data", (chunk) => {
+      buf += chunk.toString("utf8");
+      if (!buf.includes("\n")) {
+        return;
+      }
+      socket.end(
+        `${JSON.stringify({
+          ok: true,
+          protocol: "atlink-control/0",
+          revision: 1,
+          generation: 1,
+          status: "completed",
+          result: {
+            managementUrl: "http://127.0.0.1:9527/",
+            pairingToken: "ipc-only-not-for-url",
+            pairingTransport: "ipc",
+          },
+        })}\n`,
+      );
+    });
+  });
+  await new Promise((resolveListen, rejectListen) => {
+    server.once("error", rejectListen);
+    server.listen(sock, resolveListen);
+  });
+  try {
+    const binPath = debugBinary();
+    const env = isolatedEnv(state, { ATLINK_BIN_PATH: binPath });
+    const opened = await runBin(binPath, ["open"], launcherEnv(env));
+    assert.equal(opened.status, 0, `${opened.stderr}\n${opened.stdout}`);
+    assert.match(opened.stdout, /http:\/\/127\.0\.0\.1:9527\//);
+    assert.doesNotMatch(opened.stdout, /pairingToken|ipc-only/);
+
+    const oldNpx = await runBin(binPath, ["run", "--", "claude"], launcherEnv(env));
+    assert.equal(oldNpx.status, 1);
+    assert.match(oldNpx.stderr, /第二个账本写者/);
+  } finally {
+    server.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("held service lock blocks old CLI writer without takeover", async () => {
+  if (process.platform === "win32") {
+    return;
+  }
+  const { root, state } = isolatedRoot("lock");
+  mkdirSync(join(state, "runtime"), { recursive: true });
+  const lockPath = join(state, "runtime", "service.lock");
+  writeFileSync(lockPath, "");
+  const holder = spawn(
+    "python3",
+    [
+      "-c",
+      "import fcntl,os,sys,time\nfd=os.open(sys.argv[1], os.O_RDWR)\nfcntl.flock(fd, fcntl.LOCK_EX)\nprint('held', flush=True)\ntime.sleep(8)\n",
+      lockPath,
+    ],
+    { stdio: ["ignore", "pipe", "pipe"] },
+  );
+  try {
+    await new Promise((resolveHeld, rejectHeld) => {
+      holder.stdout.once("data", resolveHeld);
+      holder.once("error", rejectHeld);
+      holder.once("exit", (code) => {
+        rejectHeld(new Error(`lock holder exited: ${code}`));
+      });
+    });
+    const binPath = debugBinary();
+    const env = isolatedEnv(state, { ATLINK_BIN_PATH: binPath });
+    const run = spawnSync(binPath, ["run", "--state-dir", state, "--", "claude"], {
+      env: launcherEnv(env),
+      encoding: "utf8",
+      timeout: 5000,
+    });
+    assert.equal(run.status, 1);
+    assert.match(run.stderr, /第二个账本写者/);
+  } finally {
+    holder.kill("SIGTERM");
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("production trust root stays empty and same-url digest is not independent trust", () => {
+  assert.equal(PRODUCTION_TRUST_ROOT.purpose, "production");
+  assert.deepEqual(PRODUCTION_TRUST_ROOT.keys, []);
+  const pkg = JSON.parse(readFileSync(resolve(SELF_DIR, "../package.json"), "utf8"));
+  assert.deepEqual(pkg.files, ["cli.mjs", "update-verify.mjs"]);
+  const rejected = evaluateOffer({
+    manifest: { schema: "atlink.update.v1" },
+    trustRoot: PRODUCTION_TRUST_ROOT,
+    registry: {},
+    launcherVersion: "0.2.1",
+    storageVersion: 1,
+    currentVersion: "0.2.1",
+  });
+  assert.equal(rejected.offer, false);
+  assert.throws(() => verifyManifest({ schema: "nope" }, PRODUCTION_TRUST_ROOT));
 });

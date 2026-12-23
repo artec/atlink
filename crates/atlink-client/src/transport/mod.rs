@@ -27,13 +27,15 @@ use atlink_core::{
     crypto::sign_permission_request,
     filter_outbound_permission_options, sha256_hex_lower, split_into_chunks,
     wire::{
-        CAP_DELIVERY_FINALIZED, CAP_FRAME_CHUNK, CAP_PROJECTS_LIST, ClientSoftwareInfo,
-        DeliveryAckParams, EndpointDiscoveryRequest, EndpointDiscoveryResponse,
-        JSONRPC_INVALID_PARAMS, JSONRPC_METHOD_NOT_FOUND, LifecycleReadyParams,
-        META_APPROVAL_KEY_ID, META_APPROVAL_SIG, META_EXPIRES_AT_MS, META_HOST_SIG_BASE64,
-        META_SUMMARY_SHA256, METHOD_DELIVERY_ACK, METHOD_FRAME_CHUNK, METHOD_LIFECYCLE_READY,
+        CAP_DELIVERY_FINALIZED, CAP_FRAME_CHUNK, CAP_MAINTENANCE_DRAIN, CAP_PROJECTS_LIST,
+        ClientSoftwareInfo, DeliveryAckParams, DrainState, EndpointDiscoveryRequest,
+        EndpointDiscoveryResponse, JSONRPC_INVALID_PARAMS, JSONRPC_METHOD_NOT_FOUND,
+        LifecycleDrainParams, LifecycleDrainResult, LifecycleReadyParams, META_APPROVAL_KEY_ID,
+        META_APPROVAL_SIG, META_EXPIRES_AT_MS, META_HOST_SIG_BASE64, META_SUMMARY_SHA256,
+        METHOD_DELIVERY_ACK, METHOD_FRAME_CHUNK, METHOD_LIFECYCLE_DRAIN, METHOD_LIFECYCLE_READY,
         METHOD_PERMISSION_RESOLVED, METHOD_PROJECTS_LIST, METHOD_SESSIONS_LIST,
         METHOD_TURN_FINALIZED, PermissionResolvedParams, TurnFinalizedParams,
+        drain_generation_accepts,
     },
 };
 use serde_json::{Map, Value, json};
@@ -175,6 +177,7 @@ pub struct ReverseDialRunner {
     config: ReverseDialConfig,
     shutdown: Arc<AtomicBool>,
     online: Option<Arc<AtomicBool>>,
+    drain: Option<Arc<AtomicBool>>,
     local_perm_rx: Option<Receiver<LocalPermissionCommand>>,
     test_heartbeat_hook: Option<HeartbeatHook>,
 }
@@ -186,6 +189,7 @@ impl ReverseDialRunner {
             config,
             shutdown,
             online: None,
+            drain: None,
             local_perm_rx: None,
             test_heartbeat_hook: None,
         }
@@ -194,6 +198,12 @@ impl ReverseDialRunner {
     /// 绑定在线状态标志：`lifecycle/ready` 发出后置 `true`，断连或退出时自动重置为 `false`。
     pub fn with_online_flag(mut self, online: Arc<AtomicBool>) -> Self {
         self.online = Some(online);
+        self
+    }
+
+    /// 绑定排空协商标志：双方声明 `cn.at/maintenance.drain` 后置 `true`，断连时重置。
+    pub fn with_drain_flag(mut self, drain: Arc<AtomicBool>) -> Self {
+        self.drain = Some(drain);
         self
     }
 
@@ -355,6 +365,7 @@ impl ReverseDialRunner {
             &self.config,
             &self.shutdown,
             self.online.as_deref(),
+            self.drain.as_deref(),
             self.local_perm_rx.as_ref(),
         );
         session.run_strict_lifecycle(failures)
@@ -375,6 +386,7 @@ struct ActiveWsSession<'a> {
     config: &'a ReverseDialConfig,
     shutdown: &'a Arc<AtomicBool>,
     online: Option<&'a AtomicBool>,
+    drain: Option<&'a AtomicBool>,
     local_perm_rx: Option<&'a Receiver<LocalPermissionCommand>>,
     reassembler: ChunkReassembler,
     perm_sf: PermissionSingleFlight,
@@ -385,6 +397,9 @@ struct ActiveWsSession<'a> {
     control: control::Control,
     activity: Option<activity::ActivityPump>,
     chunking_negotiated: bool,
+    drain_negotiated: bool,
+    draining: bool,
+    drain_generation: u64,
 }
 
 impl<'a> ActiveWsSession<'a> {
@@ -401,6 +416,7 @@ impl<'a> ActiveWsSession<'a> {
         config: &'a ReverseDialConfig,
         shutdown: &'a Arc<AtomicBool>,
         online: Option<&'a AtomicBool>,
+        drain: Option<&'a AtomicBool>,
         local_perm_rx: Option<&'a Receiver<LocalPermissionCommand>>,
     ) -> Self {
         Self {
@@ -417,6 +433,7 @@ impl<'a> ActiveWsSession<'a> {
             config,
             shutdown,
             online,
+            drain,
             local_perm_rx,
             reassembler: ChunkReassembler::new(
                 atlink_core::wire::max_reassembled_bytes_for_frame_limit(
@@ -431,6 +448,9 @@ impl<'a> ActiveWsSession<'a> {
             control: Default::default(),
             activity: None,
             chunking_negotiated: false,
+            drain_negotiated: false,
+            draining: false,
+            drain_generation: 0,
         }
     }
 
@@ -441,7 +461,10 @@ impl<'a> ActiveWsSession<'a> {
     /// 4. 汇报活跃会话（禁向 Hub 重灌历史）；
     /// 5. 发送 `_cn.at/lifecycle/ready` 后开放新投递。
     fn run_strict_lifecycle(&mut self, failures: &mut u32) -> Result<(), ClientError> {
-        let _online_guard = OnlineGuard(self.online);
+        let _session_guard = SessionGuard {
+            online: self.online,
+            drain: self.drain,
+        };
         self.await_and_handle_initialize()?;
         self.resubmit_pending_finalized_before_ready()?;
         self.send_lifecycle_ready()?;
@@ -486,6 +509,10 @@ impl<'a> ActiveWsSession<'a> {
                     result,
                     self.config.scrubber.path_mapper().has_projects(),
                 );
+                self.drain_negotiated = drain_caps_negotiated(&peer, &enriched);
+                if let Some(flag) = self.drain {
+                    flag.store(self.drain_negotiated, Ordering::Release);
+                }
                 self.prepare_activity(recipient, &mut enriched)?;
                 self.configure_control(&peer, &mut enriched);
                 self.send_json_frame(&JsonRpcFrame::success(id, enriched))?;
@@ -537,13 +564,21 @@ impl<'a> ActiveWsSession<'a> {
             return self.handle_response_or_control(frame);
         }
         match frame.method.as_deref().unwrap_or("") {
-            PREPARE_FOLLOWUP => self.handle_control(frame),
+            PREPARE_FOLLOWUP => {
+                if let Some(id) = frame.id.clone()
+                    && self.reject_if_draining(id)?
+                {
+                    return Ok(());
+                }
+                self.handle_control(frame)
+            }
             method if atlink_core::wire::ext::scoped_method(method) => self.handle_control(frame),
             "session/new" => self.handle_session_create(frame),
             "session/load" | "session/resume" => self.handle_session_load_or_resume(frame),
             "session/prompt" => self.handle_session_prompt(frame),
             METHOD_PROJECTS_LIST => self.handle_projects_list(frame),
             METHOD_SESSIONS_LIST => self.handle_sessions_list(frame),
+            METHOD_LIFECYCLE_DRAIN => self.handle_lifecycle_drain(frame),
             "session/cancel" => {
                 if let Some(sid) = frame
                     .params
@@ -559,8 +594,68 @@ impl<'a> ActiveWsSession<'a> {
         }
     }
 
+    fn handle_lifecycle_drain(&mut self, frame: JsonRpcFrame) -> Result<(), ClientError> {
+        let Some(id) = frame.id else { return Ok(()) };
+        if !self.drain_negotiated {
+            return self.send_json_frame(&JsonRpcFrame::error(
+                Some(id),
+                JSONRPC_METHOD_NOT_FOUND,
+                "drain_unsupported",
+            ));
+        }
+        let params: LifecycleDrainParams = match frame.params {
+            Some(value) => serde_json::from_value(value).unwrap_or(LifecycleDrainParams {
+                drain_id: String::new(),
+                generation: 0,
+                deadline_ms: 0,
+                reason: String::new(),
+            }),
+            None => LifecycleDrainParams {
+                drain_id: String::new(),
+                generation: 0,
+                deadline_ms: 0,
+                reason: String::new(),
+            },
+        };
+        if !params.valid() {
+            return self.send_json_frame(&JsonRpcFrame::error(
+                Some(id),
+                JSONRPC_INVALID_PARAMS,
+                "invalid_drain",
+            ));
+        }
+        if !drain_generation_accepts(self.drain_generation, params.generation) {
+            return self.send_json_frame(&JsonRpcFrame::error(
+                Some(id),
+                JSONRPC_INVALID_PARAMS,
+                "stale_drain_generation",
+            ));
+        }
+        self.draining = true;
+        self.drain_generation = params.generation;
+        let in_flight = self.ledger.known_in_flight_deliveries()?.len() as u32;
+        let result = LifecycleDrainResult {
+            drain_id: params.drain_id.clone(),
+            generation: params.generation,
+            state: DrainState::Draining,
+            in_flight_deliveries: in_flight,
+        };
+        self.send_json_frame(&JsonRpcFrame::success(id, serde_json::to_value(&result)?))
+    }
+
+    fn reject_if_draining(&mut self, id: JsonRpcId) -> Result<bool, ClientError> {
+        if !self.draining {
+            return Ok(false);
+        }
+        self.send_json_frame(&JsonRpcFrame::error(Some(id), 409, "drain_in_progress"))?;
+        Ok(true)
+    }
+
     fn handle_session_create(&mut self, frame: JsonRpcFrame) -> Result<(), ClientError> {
         let Some(id) = frame.id else { return Ok(()) };
+        if self.reject_if_draining(id.clone())? {
+            return Ok(());
+        }
         let mut params = frame.params.unwrap_or_else(|| json!({}));
         if let Err(err) = rewrite_virtual_cwd(&mut params, &self.config.scrubber) {
             return self.send_json_frame(&JsonRpcFrame::error(
@@ -589,6 +684,9 @@ impl<'a> ActiveWsSession<'a> {
 
     fn handle_session_load_or_resume(&mut self, frame: JsonRpcFrame) -> Result<(), ClientError> {
         let Some(id) = frame.id else { return Ok(()) };
+        if self.reject_if_draining(id.clone())? {
+            return Ok(());
+        }
         let method = frame.method.unwrap_or_default();
         let mut params = frame.params.unwrap_or_else(|| json!({}));
         let Some(target) = params["sessionId"]
@@ -714,6 +812,9 @@ impl<'a> ActiveWsSession<'a> {
                 "invalid_prompt_identity",
             ));
         };
+        if self.reject_if_draining(id.clone())? {
+            return Ok(());
+        }
         let active_running = self.worker.active_turn.load(Ordering::Acquire);
         let followup = params["_meta"].get(CAP_BRIEFINGS_FOLLOWUP).is_some();
         if followup && !self.control.followup {
@@ -1189,6 +1290,19 @@ impl<'a> ActiveWsSession<'a> {
     }
 }
 
+fn drain_caps_negotiated(peer: &Value, agent: &Value) -> bool {
+    let empty = Map::new();
+    let client_meta = peer
+        .pointer("/clientCapabilities/_meta")
+        .and_then(Value::as_object)
+        .unwrap_or(&empty);
+    let agent_meta = agent
+        .pointer("/agentCapabilities/_meta")
+        .and_then(Value::as_object)
+        .unwrap_or(&empty);
+    atlink_core::wire::maintenance_drain_negotiated(client_meta, agent_meta)
+}
+
 fn attach_atlink_agent_meta(mut init_result: Value, has_projects: bool) -> Value {
     let Some(obj) = init_result.as_object_mut() else {
         return init_result;
@@ -1204,6 +1318,7 @@ fn attach_atlink_agent_meta(mut init_result: Value, has_projects: bool) -> Value
             // 仅注入由 atlink-client 自身实现的扩展能力，不替底层 Agent 伪造 session.resume / sessions.list
             meta_obj.insert(CAP_DELIVERY_FINALIZED.to_string(), Value::Bool(true));
             meta_obj.insert(CAP_FRAME_CHUNK.to_string(), Value::Bool(true));
+            meta_obj.insert(CAP_MAINTENANCE_DRAIN.to_string(), Value::Bool(true));
             if has_projects {
                 meta_obj.insert(CAP_PROJECTS_LIST.to_string(), Value::Bool(true));
             }
@@ -1319,11 +1434,17 @@ fn sleep_shutdown_interruptible(total_ms: u64, shutdown: &AtomicBool) {
 }
 
 /// RAII 守卫：确保 WS 会话无论正常退出还是异常中断都将在线标志复位为 `false`。
-struct OnlineGuard<'a>(Option<&'a AtomicBool>);
+struct SessionGuard<'a> {
+    online: Option<&'a AtomicBool>,
+    drain: Option<&'a AtomicBool>,
+}
 
-impl Drop for OnlineGuard<'_> {
+impl Drop for SessionGuard<'_> {
     fn drop(&mut self) {
-        if let Some(flag) = self.0 {
+        if let Some(flag) = self.online {
+            flag.store(false, Ordering::Release);
+        }
+        if let Some(flag) = self.drain {
             flag.store(false, Ordering::Release);
         }
     }

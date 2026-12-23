@@ -1,116 +1,41 @@
 //! 给普通用户的一键连接：找出本机已安装的助手，绑定后直接启动。
 
+use crate::registry::{self, DetectSpec};
 use std::env;
 use std::path::{Path, PathBuf};
 
 /// 一个可被自动发现的本机助手。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FoundAgent {
+    pub id: &'static str,
     pub label: &'static str,
     pub command: String,
     pub args: Vec<String>,
 }
 
-struct Candidate {
-    label: &'static str,
-    command: &'static str,
-    args: &'static [&'static str],
-}
-
-const CANDIDATES: &[Candidate] = &[
-    Candidate {
-        label: "Codex",
-        command: "codex",
-        args: &["app-server"],
-    },
-    Candidate {
-        label: "Codex",
-        command: "codex-acp",
-        args: &[],
-    },
-    Candidate {
-        label: "Claude Code",
-        command: "claude",
-        args: &[],
-    },
-    Candidate {
-        label: "Claude Code",
-        command: "claude-agent-acp",
-        args: &[],
-    },
-    Candidate {
-        label: "Grok",
-        command: "grok",
-        args: &["--no-auto-update", "agent", "stdio"],
-    },
-    Candidate {
-        label: "OpenCode",
-        command: "opencode",
-        args: &["acp"],
-    },
-    Candidate {
-        label: "Pi",
-        command: "pi",
-        args: &["--mode", "rpc"],
-    },
-    Candidate {
-        label: "Pi",
-        command: "pi-acp",
-        args: &[],
-    },
-    Candidate {
-        label: "Gemini",
-        command: "gemini",
-        args: &["--acp"],
-    },
-    Candidate {
-        label: "agy",
-        command: "agy",
-        args: &["acp"],
-    },
-    Candidate {
-        label: "Kimi",
-        command: "kimi",
-        args: &["acp"],
-    },
-    Candidate {
-        label: "MiniMax",
-        command: "mcode",
-        args: &["acp"],
-    },
-    Candidate {
-        label: "DeepSeek",
-        command: "dsh",
-        args: &["acp"],
-    },
-    Candidate {
-        label: "Copilot",
-        command: "copilot",
-        args: &["--acp", "--stdio"],
-    },
-    Candidate {
-        label: "Qoder",
-        command: "qodercli",
-        args: &["--acp"],
-    },
-];
-
 /// 在给定目录列表里查找已安装的助手。目录通常来自 `PATH`。
 pub fn detect_agents(path_dirs: &[PathBuf]) -> Vec<FoundAgent> {
-    CANDIDATES
-        .iter()
-        .filter(|item| {
-            command_exists(item.command, path_dirs)
-                && !(item.command == "claude-agent-acp" && command_exists("claude", path_dirs))
-                && !(item.command == "codex-acp" && command_exists("codex", path_dirs))
-                && !(item.command == "pi-acp" && command_exists("pi", path_dirs))
-        })
-        .map(|item| FoundAgent {
-            label: item.label,
-            command: item.command.to_string(),
-            args: item.args.iter().map(|arg| (*arg).to_string()).collect(),
-        })
+    registry::detect_specs()
+        .into_iter()
+        .filter(|item| visible(item, path_dirs))
+        .map(found_from_spec)
         .collect()
+}
+
+fn visible(item: &DetectSpec, path_dirs: &[PathBuf]) -> bool {
+    command_exists(item.command, path_dirs)
+        && item
+            .hidden_when_present
+            .is_none_or(|native| !command_exists(native, path_dirs))
+}
+
+fn found_from_spec(item: DetectSpec) -> FoundAgent {
+    FoundAgent {
+        id: item.id,
+        label: item.label,
+        command: item.command.to_string(),
+        args: item.args.iter().map(|arg| (*arg).to_string()).collect(),
+    }
 }
 
 /// 读取当前进程的 `PATH` 并查找助手。

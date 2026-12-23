@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, createPrivateKey, sign as signEd25519 } from "node:crypto";
 import {
   chmodSync,
   copyFileSync,
@@ -11,6 +11,18 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
+import {
+  LAUNCHER_PACK_FILES,
+  MAIN_PACKAGE,
+  PLATFORM_PACKAGES,
+  RELEASE_PACKAGES,
+  evaluateOffer,
+  evaluatePublisherRelease,
+  sha256Hex,
+  signingBytes,
+  tarballFilename,
+  verifyManifest,
+} from "../npm/@artec/atlink/update-verify.mjs";
 
 const root = resolve(import.meta.dir, "..");
 const registry = "https://registry.npmjs.org/";
@@ -226,7 +238,7 @@ function stagePackages(version: string, stage: string) {
   }
   const launcher = join(stage, main);
   mkdirSync(launcher);
-  for (const f of ["package.json", "cli.mjs", "README.md"])
+  for (const f of ["package.json", "cli.mjs", "README.md", "update-verify.mjs"])
     copyFileSync("npm/" + main + "/" + f, join(launcher, f));
   chmodSync(join(launcher, "cli.mjs"), 0o755);
   const actual = run(
@@ -259,7 +271,7 @@ function buildPackages(version: string, out: string, stage: string) {
     const file = filename(name, version);
     const files =
       name === main
-        ? ["package.json", "cli.mjs", "README.md"]
+        ? LAUNCHER_PACK_FILES
         : [
             "package.json",
             name.includes("win32") ? "bin/atlink.exe" : "bin/atlink",
@@ -458,6 +470,156 @@ async function publish(out: string, version: string, resume: boolean) {
   console.log("✓ 五个 npm 包均已核验", version);
 }
 
+const TEST_KEY_PATH = join(root, "scripts/fixtures/atlink-update-test-keys.json");
+const TEST_KEY_LABEL = "TEST-ONLY-NOT-FOR-PRODUCTION";
+
+type TestKeyFile = {
+  label: string;
+  purpose: string;
+  keys: Array<{
+    role: string;
+    keyId: string;
+    seedHex: string;
+    publicKeyHex: string;
+  }>;
+};
+
+export function loadTestUpdateKeys(): TestKeyFile {
+  const data = JSON.parse(read(TEST_KEY_PATH)) as TestKeyFile;
+  if (data.label !== TEST_KEY_LABEL || data.purpose !== "test")
+    throw Error("只允许加载标明 TEST-ONLY-NOT-FOR-PRODUCTION 的更新测试密钥");
+  if (!data.keys?.some((key) => key.role === "test-signer" && key.seedHex))
+    throw Error("测试密钥夹具缺少 test-signer");
+  return data;
+}
+
+export function testTrustRoot() {
+  const data = loadTestUpdateKeys();
+  return {
+    purpose: "test" as const,
+    label: data.label,
+    keys: data.keys.map((key) => ({
+      keyId: key.keyId,
+      alg: "ed25519",
+      publicKeyHex: key.publicKeyHex,
+    })),
+  };
+}
+
+function testPrivateKey(seedHex: string) {
+  const seed = Buffer.from(seedHex, "hex");
+  if (seed.length !== 32) throw Error("测试种子长度异常");
+  const prefix = Buffer.from("302e020100300506032b657004220420", "hex");
+  return createPrivateKey({
+    key: Buffer.concat([prefix, seed]),
+    format: "der",
+    type: "pkcs8",
+  });
+}
+
+function packageManifestEntry(name: string, version: string, bytes: Uint8Array) {
+  const platform = PLATFORM_PACKAGES.find((item) => item.name === name);
+  return {
+    name,
+    role: name === MAIN_PACKAGE ? "launcher" : "platform",
+    platform: platform?.platform ?? null,
+    arch: platform?.arch ?? null,
+    locator: {
+      type: "npm-tarball",
+      package: name,
+      version,
+      file: tarballFilename(name, version),
+    },
+    size: bytes.length,
+    digest: { alg: "sha256", hex: sha256Hex(bytes) },
+  };
+}
+
+export function buildUnsignedManifest(input: {
+  version: string;
+  packages: Record<string, Uint8Array>;
+  releaseNotes: string;
+  minLauncherVersion?: string;
+  storage?: { min: number; max: number };
+  sequence?: number;
+  signedAt?: string;
+  yank?: {
+    yankedVersions: string[];
+    revokedVersions: string[];
+    revokedKeyIds: string[];
+  };
+}) {
+  for (const name of RELEASE_PACKAGES)
+    if (!input.packages[name]?.length) throw Error("缺少打包产物 " + name);
+  const signer = loadTestUpdateKeys().keys.find((key) => key.role === "test-signer")!;
+  return {
+    schema: "atlink.update.v1",
+    version: input.version,
+    channel: "stable",
+    sequence: input.sequence ?? 1,
+    minLauncherVersion: input.minLauncherVersion ?? "0.2.1",
+    storage: input.storage ?? { min: 1, max: 1 },
+    releaseNotes: input.releaseNotes,
+    packages: RELEASE_PACKAGES.map((name) =>
+      packageManifestEntry(name, input.version, input.packages[name]),
+    ),
+    yank: input.yank ?? {
+      yankedVersions: [],
+      revokedVersions: [],
+      revokedKeyIds: [],
+    },
+    signedAt: input.signedAt ?? "2026-12-23T00:00:00.000Z",
+    keyId: signer.keyId,
+  };
+}
+
+export function signManifestWithTestKey(unsigned: Record<string, unknown>) {
+  const signer = loadTestUpdateKeys().keys.find((key) => key.role === "test-signer");
+  if (!signer) throw Error("缺少测试签名钥匙");
+  if (unsigned.keyId !== signer.keyId)
+    throw Error("W18 只允许使用测试签名钥匙，禁止接触生产私钥");
+  const signature = signEd25519(
+    null,
+    signingBytes(unsigned),
+    testPrivateKey(signer.seedHex),
+  );
+  return {
+    ...unsigned,
+    signature: { alg: "ed25519", value: Buffer.from(signature).toString("base64") },
+  };
+}
+
+export function readPackedBytes(out: string, version: string) {
+  const packed: Record<string, Buffer> = {};
+  for (const name of names) {
+    const path = join(out, filename(name, version));
+    if (!existsSync(path)) throw Error("缺少离线候选包 " + name);
+    packed[name] = readFileSync(path);
+  }
+  return packed;
+}
+
+export function writeTestSignedManifest(
+  out: string,
+  version: string,
+  notes = "TEST-ONLY offline candidate; not a production release.",
+) {
+  const unsigned = buildUnsignedManifest({
+    version,
+    packages: readPackedBytes(out, version),
+    releaseNotes: notes,
+  });
+  const signed = signManifestWithTestKey(unsigned);
+  verifyManifest(signed, testTrustRoot(), { allowTestTrustRoot: true });
+  writeFileSync(
+    join(out, "update-manifest.test.json"),
+    JSON.stringify(signed, null, 2) + "\n",
+  );
+  return signed;
+}
+
+export { evaluateOffer, evaluatePublisherRelease, verifyManifest };
+
 function ensureLogin() {
   const result = spawnSync("npm", ["whoami", registryFlag], {
     encoding: "utf8",
@@ -483,14 +645,14 @@ async function mainCommand() {
   const [action, arg, ...extra] = Bun.argv.slice(2);
   const resume = action === "publish" && arg === "--resume";
   if (
-    !["bump", "pack", "publish"].includes(action) ||
+    !["bump", "pack", "publish", "manifest"].includes(action) ||
     extra.length ||
     (action === "bump" && !arg) ||
-    (action === "pack" && arg) ||
+    ((action === "pack" || action === "manifest") && arg) ||
     arg === "--help"
   ) {
     console.log(
-      "bun run bump patch|minor|major|X.Y.Z\nbun run pack:npm\nbun run release [X.Y.Z|patch|minor|major|--resume|--status]",
+      "bun run bump patch|minor|major|X.Y.Z\nbun run pack:npm\nbun scripts/release.ts manifest\nbun run release [X.Y.Z|patch|minor|major|--resume|--status]",
     );
     if (arg !== "--help") process.exitCode = 1;
     return;
@@ -525,7 +687,13 @@ async function mainCommand() {
   syncVersion(root, version);
   if (action === "bump") return;
   const out = join(root, "dist/npm", version);
+  if (action === "manifest") {
+    writeTestSignedManifest(out, version);
+    console.log("已写入测试签名清单", join(out, "update-manifest.test.json"));
+    return;
+  }
   if (!resume) pack(version, out);
+  if (action === "pack") writeTestSignedManifest(out, version);
   console.log("产物目录", out);
   if (action === "publish") {
     try {

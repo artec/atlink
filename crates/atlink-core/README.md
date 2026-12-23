@@ -33,7 +33,7 @@ Allowed dependencies are `base64 0.22`, `ring 0.17`, `serde`, `serde_json`, `sha
 | `delivery` | `DeliveryRecord`, `DispatchWritePermit`, `HubLeaseTracker`, `evaluate_local_delivery_ack`, `FinalTextAccumulator`, `ProgressStepRing`, `RoomTurnFinalizer`, `SerialTurnCancelGuard`. |
 | `scrub` | `OutboundScrubber`, `VirtualPathMapper`, `HostOs`, `DetailLevel`, path validation helpers. |
 | `error` | `CoreError`, `ErrorDisposition`, HTTP/WebSocket error classification, `RedactedSecret`, `RedactedBytes`. |
-| `wire` | JSON-RPC 2.0 frames, capability negotiation, `ClientConfig`, `DomainFence`, `ChunkReassembler`/`split_into_chunks`, `McpTokenRegistry`, relay quota evaluation, and `wire::ext` optional extensions (activity, followups, schedules, away, memory, skills, connectors, attachments). |
+| `wire` | JSON-RPC 2.0 frames, capability negotiation, `ClientConfig`, `DomainFence`, `ChunkReassembler`/`split_into_chunks`, `McpTokenRegistry`, relay quota evaluation, optional device registry/maintenance drain, and `wire::ext` optional extensions (activity, followups, schedules, away, memory, skills, connectors, attachments). |
 
 The public surface is defined in [`src/lib.rs`](src/lib.rs); module-level rustdoc describes each subsystem in detail.
 

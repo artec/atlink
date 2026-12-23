@@ -3,6 +3,7 @@
 pub mod backend;
 pub mod bind;
 pub mod error;
+pub mod registry;
 pub mod storage;
 pub mod transport;
 
@@ -16,9 +17,18 @@ pub use bind::{
     perform_device_bind, render_qr_terminal,
 };
 pub use error::ClientError;
+pub use registry::{
+    BoundDeviceOutcome, RegistryClientOptions, add_device_assistant,
+    finish_bind_with_optional_registry, perform_device_bind_with_registry, probe_hub_capabilities,
+    recover_device_assistant, register_device_after_bind, resume_pending_registry,
+    revoke_device_assistant, unbind_registered_device, worker_assistant_materials,
+};
 pub use storage::{
-    BoundIdentity, IDENTITY_FILE_NAME, LEDGER_FILE_NAME, LocalLedger, atomic_write_0600,
-    ensure_secure_dir_0700, generate_random_hex_id,
+    BoundIdentity, DEVICE_DIR_NAME, DEVICE_REGISTRATION_FILE_NAME, DeviceRegistrationRecord,
+    IDENTITY_FILE_NAME, INSTANCE_ENABLEMENT_FILE_NAME, INSTANCES_DIR_NAME, InstanceEnablement,
+    LEDGER_FILE_NAME, LocalLedger, REGISTRY_INTENT_FILE_NAME, RegistryIntent, RegistryIntentKind,
+    atomic_write_0600, device_dir, ensure_secure_dir_0700, generate_random_hex_id, instance_dir,
+    instance_may_accept_work, instances_dir, load_worker_identity,
 };
 pub use transport::worker::WorkerHeartbeat;
 pub use transport::{

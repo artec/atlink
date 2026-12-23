@@ -1,7 +1,20 @@
 use super::*;
 use jiff::{Timestamp, ToSpan, tz::TimeZone};
+pub(super) const DUE_GRACE_MS: i64 = 90_000;
+
 pub(super) fn now() -> i64 {
     Timestamp::now().as_millisecond()
+}
+
+/// 错过的周期默认跳过：超过宽限，或后续周期也已到期。
+pub(super) fn missed(rule: &ScheduleTimeRule, due: i64, now: i64) -> bool {
+    if due > now {
+        return false;
+    }
+    if now.saturating_sub(due) > DUE_GRACE_MS {
+        return true;
+    }
+    next(rule, due).is_some_and(|later| later <= now)
 }
 pub(super) fn next(rule: &ScheduleTimeRule, after: i64) -> Option<i64> {
     if !rule.valid() {
@@ -118,4 +131,19 @@ fn calendar() {
         ),
         Some(t("2026-03-09T06:30:00Z"))
     );
+    let hourly = FixedInterval {
+        anchor_ms: 0,
+        every_ms: 3_600_000,
+    };
+    assert!(!missed(&hourly, 3_600_000, 3_600_000 + 2_000));
+    assert!(missed(&hourly, 3_600_000, 3_600_000 + 3_600_000));
+    assert!(missed(
+        &Daily {
+            hour: 9,
+            minute: 0,
+            timezone: "Asia/Shanghai".into()
+        },
+        3_600_000,
+        3_600_000 + DUE_GRACE_MS + 1
+    ));
 }

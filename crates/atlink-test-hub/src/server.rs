@@ -101,6 +101,11 @@ pub struct HubSharedState {
     pub next_ticket_seq: u64,
     pub auto_dispatch_on_ready: bool,
     pub auto_permission_responder: Option<PermissionResponder>,
+    /// 默认关闭，表现为不支持 `cn.at/device.registry` 的老 Hub。
+    pub device_registry_enabled: bool,
+    /// 登记写操作提交成功后丢弃下一次 HTTP 回包，模拟回包丢失。
+    pub drop_next_registry_response: bool,
+    pub next_registry_seq: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -166,6 +171,9 @@ impl TestHub {
             next_ticket_seq: 1,
             auto_dispatch_on_ready: true,
             auto_permission_responder: None,
+            device_registry_enabled: false,
+            drop_next_registry_response: false,
+            next_registry_seq: 1,
         }));
 
         let shutdown = Arc::new(AtomicBool::new(false));
@@ -240,6 +248,34 @@ impl TestHub {
         evaluate_relay_dispatch(guard.relay_policy, ctx)
     }
 
+    /// 打开或关闭可选设备登记能力。关闭时新路径返回 404，客户端应保持单助手。
+    pub fn set_device_registry_enabled(&self, enabled: bool) {
+        self.state.lock().unwrap().device_registry_enabled = enabled;
+    }
+
+    /// 下一次登记写操作在提交后丢弃回包。
+    pub fn drop_next_registry_response(&self) {
+        self.state.lock().unwrap().drop_next_registry_response = true;
+    }
+
+    pub fn registry_device_count(&self) -> i64 {
+        self.state
+            .lock()
+            .unwrap()
+            .store
+            .count_devices()
+            .unwrap_or(0)
+    }
+
+    pub fn registry_active_assistant_count(&self) -> i64 {
+        self.state
+            .lock()
+            .unwrap()
+            .store
+            .count_active_instances()
+            .unwrap_or(0)
+    }
+
     /// 模拟 Hub 立即崩溃停止（保留磁盘 `hub.sqlite`，可随后用同一 `db_path` 重启）。
     pub fn stop(mut self) {
         self.shutdown.store(true, Ordering::Release);
@@ -274,7 +310,7 @@ fn spawn_http_accept_loop(
             match listener.accept() {
                 Ok((stream, _)) => {
                     let st = Arc::clone(&state);
-                    thread::spawn(move || handle_http_connection(stream, st));
+                    thread::spawn(move || handle_http_connection(blocking_stream(stream), st));
                 }
                 Err(ref e) if e.kind() == ErrorKind::WouldBlock => {
                     thread::sleep(Duration::from_millis(10));
@@ -294,17 +330,50 @@ fn handle_http_connection(mut stream: TcpStream, state: Arc<Mutex<HubSharedState
         .split_once('?')
         .map_or((path_and_query.as_str(), ""), |(p, q)| (p, q));
 
-    let (status, json_body) = match (method.as_str(), path) {
-        ("POST", "/link/v0/device/authorize") => handle_device_authorize(&state, &body),
-        ("POST", "/link/v0/device/token") => handle_device_token(&state, &body),
-        ("POST", "/link/v0/endpoint") => handle_discovery(&state, &headers, &body),
-        ("POST", "/mcp/v0") => handle_mcp_call(&state, &headers, &body),
-        ("GET", p) if p.starts_with("/rooms/") && p.ends_with("/sync") => {
-            handle_room_sync(&state, p, query, &headers)
+    let (status, json_body) = if method == "POST" {
+        if let Some(resp) = crate::registry::handle_registry_http(&state, path, &headers, &body) {
+            resp
+        } else {
+            match path {
+                "/link/v0/device/authorize" => handle_device_authorize(&state, &body),
+                "/link/v0/device/token" => handle_device_token(&state, &body),
+                "/link/v0/endpoint" => handle_discovery(&state, &headers, &body),
+                "/mcp/v0" => handle_mcp_call(&state, &headers, &body),
+                _ => (404, json!({ "error": "not_found" })),
+            }
         }
-        _ => (404, json!({ "error": "not_found" })),
+    } else {
+        match (method.as_str(), path) {
+            ("GET", p) if p.starts_with("/rooms/") && p.ends_with("/sync") => {
+                handle_room_sync(&state, p, query, &headers)
+            }
+            _ => (404, json!({ "error": "not_found" })),
+        }
     };
+    if should_drop_registry_response(&state, path, status) {
+        return;
+    }
     write_http_json(&mut stream, status, &json_body);
+}
+
+fn should_drop_registry_response(
+    state: &Arc<Mutex<HubSharedState>>,
+    path: &str,
+    status: u16,
+) -> bool {
+    if status != 200 || !path.starts_with("/link/v0/device/registry/") {
+        return false;
+    }
+    if path.ends_with("/challenge") || path.ends_with("/status") {
+        return false;
+    }
+    let mut guard = state.lock().unwrap();
+    if guard.drop_next_registry_response {
+        guard.drop_next_registry_response = false;
+        true
+    } else {
+        false
+    }
 }
 
 fn handle_device_authorize(state: &Arc<Mutex<HubSharedState>>, body: &str) -> (u16, Value) {
@@ -505,7 +574,7 @@ fn spawn_ws_accept_loop(
                 Ok((stream, _)) => {
                     let st = Arc::clone(&state);
                     let sd = Arc::clone(&shutdown);
-                    thread::spawn(move || handle_ws_client(stream, st, sd));
+                    thread::spawn(move || handle_ws_client(blocking_stream(stream), st, sd));
                 }
                 Err(ref e) if e.kind() == ErrorKind::WouldBlock => {
                     thread::sleep(Duration::from_millis(10));
@@ -1129,6 +1198,12 @@ fn extract_bearer_token(headers: &HashMap<String, String>) -> Option<&str> {
         .filter(|s| !s.is_empty())
 }
 
+/// macOS 上 `accept` 得到的套接字会继承监听端的非阻塞标志。读请求前必须改回阻塞，否则会在请求字节到达前得到 WouldBlock，对端看到连接被掐断。
+fn blocking_stream(stream: TcpStream) -> TcpStream {
+    let _ = stream.set_nonblocking(false);
+    stream
+}
+
 fn read_http_request(
     stream: &mut TcpStream,
 ) -> Result<(String, String, HashMap<String, String>, String), std::io::Error> {
@@ -1176,6 +1251,9 @@ fn write_http_json(stream: &mut TcpStream, status: u16, body: &Value) {
         401 => "Unauthorized",
         403 => "Forbidden",
         404 => "Not Found",
+        409 => "Conflict",
+        410 => "Gone",
+        429 => "Too Many Requests",
         _ => "Error",
     };
     let payload = body.to_string();

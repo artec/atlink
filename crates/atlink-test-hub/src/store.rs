@@ -1,11 +1,26 @@
 //! Hub 侧 SQLite 持久化账本（支持真实进程/实例重启演练、写前落盘崩溃窗口注入与房间历史落库）。
 
+use atlink_core::sha256_hex_lower;
 use atlink_core::{
     DeliveryAckStatus, DeliveryRecord, DeliveryState, DispatchWritePermit, ReconcileDecision,
     UnknownOutcomeReason,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const BOOTSTRAP_TTL_MS: u64 = 24 * 60 * 60 * 1000;
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+pub fn hash_device_token(token: &str) -> String {
+    sha256_hex_lower(token.as_bytes())
+}
 
 /// 写前落盘崩溃点注入开关（对应规范 §10 门禁 1 三行矩阵）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,7 +77,9 @@ impl HubStore {
                  agent_token TEXT NOT NULL,
                  revoked INTEGER NOT NULL DEFAULT 0,
                  last_ledger_id TEXT,
-                 last_active_lease_epoch INTEGER NOT NULL DEFAULT 0
+                 last_active_lease_epoch INTEGER NOT NULL DEFAULT 0,
+                 bootstrap_consumed INTEGER NOT NULL DEFAULT 0,
+                 bootstrap_expires_at_ms INTEGER NOT NULL DEFAULT 0
              );
              CREATE TABLE IF NOT EXISTS deliveries (
                  delivery_id TEXT PRIMARY KEY,
@@ -84,6 +101,40 @@ impl HubStore {
                  stop_reason TEXT NOT NULL,
                  final_text TEXT NOT NULL,
                  truncated INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS devices (
+                 device_id TEXT PRIMARY KEY,
+                 owner_id TEXT NOT NULL,
+                 device_pub_hex TEXT NOT NULL,
+                 device_token_hash TEXT NOT NULL,
+                 add_assistants INTEGER NOT NULL,
+                 unbound INTEGER NOT NULL DEFAULT 0,
+                 registration_blocked INTEGER NOT NULL DEFAULT 0,
+                 first_agent_id TEXT NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS device_instances (
+                 device_id TEXT NOT NULL,
+                 instance_key TEXT NOT NULL,
+                 agent_id TEXT NOT NULL,
+                 host_pub_hex TEXT NOT NULL,
+                 ledger_id TEXT NOT NULL,
+                 instance_id TEXT NOT NULL,
+                 idempotency_key TEXT NOT NULL,
+                 fingerprint TEXT NOT NULL,
+                 revoked INTEGER NOT NULL DEFAULT 0,
+                 PRIMARY KEY (device_id, instance_key)
+             );
+             CREATE TABLE IF NOT EXISTS registry_challenges (
+                 challenge TEXT PRIMARY KEY,
+                 purpose TEXT NOT NULL,
+                 device_id TEXT,
+                 expires_at_ms INTEGER NOT NULL,
+                 used INTEGER NOT NULL DEFAULT 0
+             );
+             CREATE TABLE IF NOT EXISTS registry_idempotency (
+                 idempotency_key TEXT PRIMARY KEY,
+                 fingerprint TEXT NOT NULL,
+                 response_json TEXT NOT NULL
              );",
         )?;
         Ok(Self { conn })
@@ -97,13 +148,59 @@ impl HubStore {
         agent_token: &str,
     ) -> Result<(), rusqlite::Error> {
         self.conn.execute(
-            "INSERT INTO agents (agent_id, owner_id, agent_token, revoked)
-             VALUES (?1, ?2, ?3, 0)
+            "INSERT INTO agents (agent_id, owner_id, agent_token, revoked,
+                                 bootstrap_consumed, bootstrap_expires_at_ms)
+             VALUES (?1, ?2, ?3, 0, 0, ?4)
              ON CONFLICT(agent_id) DO UPDATE SET
                owner_id = excluded.owner_id,
                agent_token = excluded.agent_token,
                revoked = 0",
+            params![
+                agent_id,
+                owner_id,
+                agent_token,
+                (now_ms() + BOOTSTRAP_TTL_MS) as i64
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn insert_assistant_agent(
+        &mut self,
+        agent_id: &str,
+        owner_id: &str,
+        agent_token: &str,
+    ) -> Result<(), rusqlite::Error> {
+        self.conn.execute(
+            "INSERT INTO agents (agent_id, owner_id, agent_token, revoked,
+                                 bootstrap_consumed, bootstrap_expires_at_ms)
+             VALUES (?1, ?2, ?3, 0, 1, 0)
+             ON CONFLICT(agent_id) DO UPDATE SET
+               owner_id = excluded.owner_id,
+               agent_token = excluded.agent_token,
+               revoked = 0,
+               bootstrap_consumed = 1",
             params![agent_id, owner_id, agent_token],
+        )?;
+        Ok(())
+    }
+
+    pub fn agent_may_bootstrap_register(&self, agent_id: &str) -> Result<bool, rusqlite::Error> {
+        let row: Option<(i64, i64)> = self
+            .conn
+            .query_row(
+                "SELECT bootstrap_consumed, bootstrap_expires_at_ms FROM agents WHERE agent_id = ?1",
+                params![agent_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        Ok(row.is_some_and(|(consumed, expires)| consumed == 0 && now_ms() <= expires as u64))
+    }
+
+    pub fn consume_register_bootstrap(&mut self, agent_id: &str) -> Result<(), rusqlite::Error> {
+        self.conn.execute(
+            "UPDATE agents SET bootstrap_consumed = 1 WHERE agent_id = ?1",
+            params![agent_id],
         )?;
         Ok(())
     }
@@ -115,6 +212,31 @@ impl HubStore {
             params![agent_id],
         )?;
         Ok(())
+    }
+
+    /// 读取当前 `agentToken`，仅供测试 Hub 幂等回放。
+    pub fn lookup_agent_token(&self, agent_id: &str) -> Result<Option<String>, rusqlite::Error> {
+        self.conn
+            .query_row(
+                "SELECT agent_token FROM agents WHERE agent_id = ?1",
+                params![agent_id],
+                |row| row.get(0),
+            )
+            .optional()
+    }
+
+    /// 按 `agentId` 读取主人与吊销状态。
+    pub fn lookup_agent_by_id(
+        &self,
+        agent_id: &str,
+    ) -> Result<Option<(String, String, bool)>, rusqlite::Error> {
+        self.conn
+            .query_row(
+                "SELECT agent_id, owner_id, revoked FROM agents WHERE agent_id = ?1",
+                params![agent_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get::<_, i64>(2)? != 0)),
+            )
+            .optional()
     }
 
     /// 校验发现端点 Bearer `agentToken`，返回 `(agent_id, owner_id, revoked)`。
@@ -478,4 +600,362 @@ impl HubStore {
         )?;
         Ok(())
     }
+
+    pub fn insert_challenge(
+        &mut self,
+        challenge: &str,
+        purpose: &str,
+        device_id: Option<&str>,
+        expires_at_ms: u64,
+    ) -> Result<(), rusqlite::Error> {
+        self.conn.execute(
+            "INSERT INTO registry_challenges (challenge, purpose, device_id, expires_at_ms, used)
+             VALUES (?1, ?2, ?3, ?4, 0)",
+            params![challenge, purpose, device_id, expires_at_ms as i64],
+        )?;
+        Ok(())
+    }
+
+    pub fn consume_challenge(
+        &mut self,
+        challenge: &str,
+        purpose: &str,
+        device_id: Option<&str>,
+        expires_at_ms: u64,
+        now_ms: u64,
+    ) -> Result<Result<(), &'static str>, rusqlite::Error> {
+        let row: Option<(String, Option<String>, i64, i64)> = self
+            .conn
+            .query_row(
+                "SELECT purpose, device_id, expires_at_ms, used FROM registry_challenges WHERE challenge = ?1",
+                params![challenge],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?;
+        let Some((stored_purpose, stored_device, expires, used)) = row else {
+            return Ok(Err("invalid_request"));
+        };
+        if used != 0 {
+            return Ok(Err("challenge_replayed"));
+        }
+        if stored_purpose != purpose {
+            return Ok(Err("invalid_request"));
+        }
+        if stored_device.as_deref() != device_id {
+            return Ok(Err("invalid_request"));
+        }
+        if expires_at_ms != expires as u64 {
+            return Ok(Err("invalid_request"));
+        }
+        if now_ms > expires as u64 {
+            return Ok(Err("challenge_expired"));
+        }
+        self.conn.execute(
+            "UPDATE registry_challenges SET used = 1 WHERE challenge = ?1",
+            params![challenge],
+        )?;
+        Ok(Ok(()))
+    }
+
+    pub fn lookup_idempotency(
+        &self,
+        key: &str,
+    ) -> Result<Option<(String, String)>, rusqlite::Error> {
+        self.conn
+            .query_row(
+                "SELECT fingerprint, response_json FROM registry_idempotency WHERE idempotency_key = ?1",
+                params![key],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+    }
+
+    pub fn save_idempotency(
+        &mut self,
+        key: &str,
+        fingerprint: &str,
+        response_json: &str,
+    ) -> Result<(), rusqlite::Error> {
+        self.conn.execute(
+            "INSERT INTO registry_idempotency (idempotency_key, fingerprint, response_json)
+             VALUES (?1, ?2, ?3)",
+            params![key, fingerprint, response_json],
+        )?;
+        Ok(())
+    }
+
+    pub fn lookup_device_by_token(
+        &self,
+        token: &str,
+    ) -> Result<Option<DeviceRow>, rusqlite::Error> {
+        self.conn
+            .query_row(
+                "SELECT device_id, owner_id, device_pub_hex, device_token_hash, add_assistants, unbound,
+                        registration_blocked, first_agent_id
+                 FROM devices WHERE device_token_hash = ?1",
+                params![hash_device_token(token)],
+                device_row,
+            )
+            .optional()
+    }
+
+    pub fn lookup_device(&self, device_id: &str) -> Result<Option<DeviceRow>, rusqlite::Error> {
+        self.conn
+            .query_row(
+                "SELECT device_id, owner_id, device_pub_hex, device_token_hash, add_assistants, unbound,
+                        registration_blocked, first_agent_id
+                 FROM devices WHERE device_id = ?1",
+                params![device_id],
+                device_row,
+            )
+            .optional()
+    }
+
+    pub fn lookup_device_by_first_agent(
+        &self,
+        agent_id: &str,
+    ) -> Result<Option<DeviceRow>, rusqlite::Error> {
+        self.conn
+            .query_row(
+                "SELECT device_id, owner_id, device_pub_hex, device_token_hash, add_assistants, unbound,
+                        registration_blocked, first_agent_id
+                 FROM devices WHERE first_agent_id = ?1",
+                params![agent_id],
+                device_row,
+            )
+            .optional()
+    }
+
+    pub fn insert_device(&mut self, row: &DeviceRow) -> Result<(), rusqlite::Error> {
+        self.conn.execute(
+            "INSERT INTO devices (device_id, owner_id, device_pub_hex, device_token_hash, add_assistants,
+                                  unbound, registration_blocked, first_agent_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                row.device_id,
+                row.owner_id,
+                row.device_pub_hex,
+                row.device_token_hash,
+                row.add_assistants as i64,
+                row.unbound as i64,
+                row.registration_blocked as i64,
+                row.first_agent_id
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn lookup_instance(
+        &self,
+        device_id: &str,
+        instance_key: &str,
+    ) -> Result<Option<InstanceRow>, rusqlite::Error> {
+        self.conn
+            .query_row(
+                "SELECT device_id, instance_key, agent_id, host_pub_hex, ledger_id, instance_id,
+                        idempotency_key, fingerprint, revoked
+                 FROM device_instances WHERE device_id = ?1 AND instance_key = ?2",
+                params![device_id, instance_key],
+                instance_row,
+            )
+            .optional()
+    }
+
+    pub fn lookup_instance_by_agent(
+        &self,
+        agent_id: &str,
+    ) -> Result<Option<InstanceRow>, rusqlite::Error> {
+        self.conn
+            .query_row(
+                "SELECT device_id, instance_key, agent_id, host_pub_hex, ledger_id, instance_id,
+                        idempotency_key, fingerprint, revoked
+                 FROM device_instances WHERE agent_id = ?1",
+                params![agent_id],
+                instance_row,
+            )
+            .optional()
+    }
+
+    pub fn insert_instance(&mut self, row: &InstanceRow) -> Result<(), rusqlite::Error> {
+        self.conn.execute(
+            "INSERT INTO device_instances (device_id, instance_key, agent_id, host_pub_hex, ledger_id,
+                                           instance_id, idempotency_key, fingerprint, revoked)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                row.device_id,
+                row.instance_key,
+                row.agent_id,
+                row.host_pub_hex,
+                row.ledger_id,
+                row.instance_id,
+                row.idempotency_key,
+                row.fingerprint,
+                row.revoked as i64
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn count_devices(&self) -> Result<i64, rusqlite::Error> {
+        self.conn
+            .query_row("SELECT COUNT(*) FROM devices WHERE unbound = 0", [], |r| {
+                r.get(0)
+            })
+    }
+
+    pub fn count_devices_for_owner(&self, owner_id: &str) -> Result<i64, rusqlite::Error> {
+        self.conn.query_row(
+            "SELECT COUNT(*) FROM devices WHERE unbound = 0 AND owner_id = ?1",
+            params![owner_id],
+            |r| r.get(0),
+        )
+    }
+
+    pub fn count_active_instances(&self) -> Result<i64, rusqlite::Error> {
+        self.conn.query_row(
+            "SELECT COUNT(*) FROM device_instances WHERE revoked = 0",
+            [],
+            |r| r.get(0),
+        )
+    }
+
+    pub fn count_active_instances_for_device(
+        &self,
+        device_id: &str,
+    ) -> Result<i64, rusqlite::Error> {
+        self.conn.query_row(
+            "SELECT COUNT(*) FROM device_instances WHERE revoked = 0 AND device_id = ?1",
+            params![device_id],
+            |r| r.get(0),
+        )
+    }
+
+    pub fn rotate_device_token_hash(
+        &mut self,
+        device_id: &str,
+        token_hash: &str,
+    ) -> Result<(), rusqlite::Error> {
+        self.conn.execute(
+            "UPDATE devices SET device_token_hash = ?2 WHERE device_id = ?1",
+            params![device_id, token_hash],
+        )?;
+        Ok(())
+    }
+
+    pub fn count_instances_for_key(&self, instance_key: &str) -> Result<i64, rusqlite::Error> {
+        self.conn.query_row(
+            "SELECT COUNT(*) FROM device_instances WHERE instance_key = ?1",
+            params![instance_key],
+            |r| r.get(0),
+        )
+    }
+
+    pub fn revoke_instance_agent(&mut self, agent_id: &str) -> Result<(), rusqlite::Error> {
+        self.conn.execute(
+            "UPDATE device_instances SET revoked = 1 WHERE agent_id = ?1",
+            params![agent_id],
+        )?;
+        self.revoke_agent(agent_id)
+    }
+
+    pub fn unbind_device(&mut self, device_id: &str) -> Result<(), rusqlite::Error> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "UPDATE devices SET registration_blocked = 1, unbound = 1, device_token_hash = '' WHERE device_id = ?1",
+            params![device_id],
+        )?;
+        let mut stmt = tx.prepare("SELECT agent_id FROM device_instances WHERE device_id = ?1")?;
+        let ids: Vec<String> = stmt
+            .query_map(params![device_id], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        drop(stmt);
+        tx.execute(
+            "UPDATE device_instances SET revoked = 1 WHERE device_id = ?1",
+            params![device_id],
+        )?;
+        for agent_id in ids {
+            tx.execute(
+                "UPDATE agents SET revoked = 1 WHERE agent_id = ?1",
+                params![agent_id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn rotate_agent_token(
+        &mut self,
+        agent_id: &str,
+        owner_id: &str,
+        new_token: &str,
+    ) -> Result<(), rusqlite::Error> {
+        self.upsert_agent(agent_id, owner_id, new_token)
+    }
+
+    pub fn list_device_assistants(
+        &self,
+        device_id: &str,
+    ) -> Result<Vec<(String, String, bool)>, rusqlite::Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT instance_key, agent_id, revoked FROM device_instances WHERE device_id = ?1",
+        )?;
+        let rows = stmt.query_map(params![device_id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? != 0))
+        })?;
+        rows.collect()
+    }
+}
+
+/// 测试 Hub 上的设备登记行。
+#[derive(Debug, Clone)]
+pub struct DeviceRow {
+    pub device_id: String,
+    pub owner_id: String,
+    pub device_pub_hex: String,
+    pub device_token_hash: String,
+    pub add_assistants: bool,
+    pub unbound: bool,
+    pub registration_blocked: bool,
+    pub first_agent_id: String,
+}
+
+/// 测试 Hub 上的实例关联行。
+#[derive(Debug, Clone)]
+pub struct InstanceRow {
+    pub device_id: String,
+    pub instance_key: String,
+    pub agent_id: String,
+    pub host_pub_hex: String,
+    pub ledger_id: String,
+    pub instance_id: String,
+    pub idempotency_key: String,
+    pub fingerprint: String,
+    pub revoked: bool,
+}
+
+fn device_row(row: &rusqlite::Row<'_>) -> Result<DeviceRow, rusqlite::Error> {
+    Ok(DeviceRow {
+        device_id: row.get(0)?,
+        owner_id: row.get(1)?,
+        device_pub_hex: row.get(2)?,
+        device_token_hash: row.get(3)?,
+        add_assistants: row.get::<_, i64>(4)? != 0,
+        unbound: row.get::<_, i64>(5)? != 0,
+        registration_blocked: row.get::<_, i64>(6)? != 0,
+        first_agent_id: row.get(7)?,
+    })
+}
+
+fn instance_row(row: &rusqlite::Row<'_>) -> Result<InstanceRow, rusqlite::Error> {
+    Ok(InstanceRow {
+        device_id: row.get(0)?,
+        instance_key: row.get(1)?,
+        agent_id: row.get(2)?,
+        host_pub_hex: row.get(3)?,
+        ledger_id: row.get(4)?,
+        instance_id: row.get(5)?,
+        idempotency_key: row.get(6)?,
+        fingerprint: row.get(7)?,
+        revoked: row.get::<_, i64>(8)? != 0,
+    })
 }

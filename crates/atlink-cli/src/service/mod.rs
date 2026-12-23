@@ -1,0 +1,40 @@
+//! 常驻服务：主进程持锁、循环 IPC，并按实例监督工作进程。
+//!
+//! 在线只来自该实例工作进程写出的 lifecycle/ready 事件，不把“已启动”当成在线。
+//! 无设备登记时保持 W04 单助手路径。本模块不安装真实 LaunchAgent。
+
+mod cli;
+mod host;
+mod ledger;
+mod pause;
+mod spec;
+mod status;
+mod supervise;
+mod worker;
+
+pub use cli::{PreparedRun, prepare_run, run_cli, run_main, run_worker_cli};
+pub use host::{ServiceHost, ServiceOptions};
+pub use ledger::LedgerLock;
+pub use spec::WorkerSpec;
+pub use status::{WorkerStatus, read_worker_status};
+
+/// 连接页只有在实际 ready 之后才能显示在线。
+pub fn panel_online_phase(lifecycle_ready: bool) -> &'static str {
+    if lifecycle_ready {
+        "running"
+    } else {
+        "connecting"
+    }
+}
+
+pub const USER_QUIT_FILE: &str = "user-quit";
+pub const WORKER_STATUS_FILE: &str = "worker-status.json";
+pub const WORKER_SPEC_FILE: &str = "worker-spec.json";
+pub const INSTANCE_PAUSE_FILE: &str = "instance-pause.json";
+pub const LEDGER_LOCK_FILE: &str = "ledger.lock";
+pub const LEGACY_SLOT_KEY: &str = "";
+pub const MAX_CONCURRENT_WORKERS: usize = 8;
+pub const MAX_START_FAILURES: u32 = 5;
+
+#[cfg(test)]
+mod tests;

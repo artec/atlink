@@ -16,7 +16,19 @@ import {
   verifyPublished,
   publishInOrder,
   submitOnce,
+  buildUnsignedManifest,
+  signManifestWithTestKey,
+  testTrustRoot,
+  evaluateOffer,
+  evaluatePublisherRelease,
+  writeTestSignedManifest,
+  loadTestUpdateKeys,
 } from "./release";
+import {
+  PRODUCTION_TRUST_ROOT,
+  RELEASE_PACKAGES,
+  sha256Hex,
+} from "../npm/@artec/atlink/update-verify.mjs";
 
 const main = "@artec/atlink";
 const root = join(import.meta.dir, "..");
@@ -197,4 +209,206 @@ test("受理后等待十分钟仍未公开，不能放行", async () => {
     ),
   ).rejects.toThrow("仍未确认");
   expect(duration).toBe(600000);
+});
+
+const NEXT = "0.2.2";
+const mockBytes = () =>
+  Object.fromEntries(names.map((name) => [name, Buffer.from("tarball-" + name)]));
+const publishedRegistry = (
+  bytes: Record<string, Buffer>,
+  extra: Record<string, { status: string; bytes?: Buffer; reportedDigest?: string }> = {},
+) =>
+  Object.fromEntries(
+    names.map((name) => [
+      name,
+      extra[name] ?? { status: "published", bytes: bytes[name] },
+    ]),
+  );
+const signedCandidate = (bytes: Record<string, Buffer>, version = NEXT) =>
+  signManifestWithTestKey(
+    buildUnsignedManifest({
+      version,
+      packages: bytes,
+      releaseNotes: "W18 mock candidate",
+    }),
+  );
+const offerInput = (
+  manifest: unknown,
+  registry: Record<string, { status: string; bytes?: Buffer; reportedDigest?: string }>,
+) => ({
+  manifest,
+  registry,
+  trustRoot: testTrustRoot(),
+  allowTestTrustRoot: true,
+  launcherVersion: "0.2.1",
+  storageVersion: 1,
+  currentVersion: "0.2.1",
+});
+
+test("测试密钥夹具标明非生产，生产信任根为空则关闭", () => {
+  const keys = loadTestUpdateKeys();
+  expect(keys.label).toBe("TEST-ONLY-NOT-FOR-PRODUCTION");
+  expect(PRODUCTION_TRUST_ROOT.keys).toEqual([]);
+  const bytes = mockBytes();
+  const manifest = signedCandidate(bytes);
+  expect(
+    evaluateOffer({
+      ...offerInput(manifest, publishedRegistry(bytes)),
+      trustRoot: PRODUCTION_TRUST_ROOT,
+      allowTestTrustRoot: false,
+    }).offer,
+  ).toBe(false);
+  expect(
+    evaluateOffer({
+      ...offerInput(manifest, publishedRegistry(bytes)),
+      allowTestTrustRoot: false,
+    }).reason,
+  ).toBe("test-trust-root-rejected");
+});
+
+test("五包齐全且签名、摘要匹配时才提供新版本", () => {
+  const bytes = mockBytes();
+  const manifest = signedCandidate(bytes);
+  expect(manifest.packages.map((entry: { name: string }) => entry.name)).toEqual(
+    RELEASE_PACKAGES,
+  );
+  expect(
+    evaluatePublisherRelease(offerInput(manifest, publishedRegistry(bytes))),
+  ).toEqual({
+    offer: true,
+    version: NEXT,
+    reason: "complete",
+  });
+  expect(evaluateOffer(offerInput(manifest, publishedRegistry(bytes))).offer).toBe(
+    true,
+  );
+});
+
+test("四个平台包缺一不可对外提供新版本", () => {
+  const bytes = mockBytes();
+  const registry = publishedRegistry(bytes, {
+    [names[2]]: { status: "missing" },
+  });
+  expect(
+    evaluatePublisherRelease(offerInput(signedCandidate(bytes), registry)),
+  ).toMatchObject({
+    offer: false,
+    reason: "missing-platform-package",
+  });
+});
+
+test("公开内容与签名清单不一致时不提供新版本", () => {
+  const bytes = mockBytes();
+  const registry = publishedRegistry(bytes, {
+    [names[0]]: {
+      status: "published",
+      bytes: Buffer.from("tampered-" + names[0]),
+      reportedDigest: sha256Hex(bytes[names[0]]),
+    },
+  });
+  expect(
+    evaluatePublisherRelease(offerInput(signedCandidate(bytes), registry)),
+  ).toMatchObject({
+    offer: false,
+    reason: "content-mismatch",
+  });
+});
+
+test("平台包已暂存但未公开时不提供新版本", () => {
+  const bytes = mockBytes();
+  const registry = publishedRegistry(bytes, {
+    [names[1]]: { status: "staged", bytes: bytes[names[1]] },
+  });
+  expect(
+    evaluatePublisherRelease(offerInput(signedCandidate(bytes), registry)),
+  ).toMatchObject({
+    offer: false,
+    reason: "staged-unpublished",
+  });
+});
+
+test("主包未确认公开时不提供新版本", () => {
+  const bytes = mockBytes();
+  const registry = publishedRegistry(bytes, {
+    [main]: { status: "staged", bytes: bytes[main] },
+  });
+  expect(
+    evaluatePublisherRelease(offerInput(signedCandidate(bytes), registry)),
+  ).toMatchObject({
+    offer: false,
+    reason: "main-unconfirmed",
+  });
+});
+
+test("下载地址同源摘要不能代替内置信任根或本地字节校验", () => {
+  const bytes = mockBytes();
+  const manifest = signedCandidate(bytes);
+  const registry = publishedRegistry(bytes);
+  for (const name of names)
+    registry[name].reportedDigest = manifest.packages.find(
+      (entry: { name: string }) => entry.name === name,
+    ).digest.hex;
+  registry[names[3]].bytes = Buffer.from("other-bytes");
+  expect(evaluatePublisherRelease(offerInput(manifest, registry)).reason).toBe(
+    "content-mismatch",
+  );
+  const forged = { ...manifest, signature: { alg: "ed25519", value: "A".repeat(88) } };
+  expect(evaluateOffer(offerInput(forged, publishedRegistry(bytes))).offer).toBe(false);
+});
+
+test("同序号缺少已记录摘要时不提供新版本", () => {
+  const bytes = mockBytes();
+  const manifest = signedCandidate(bytes);
+  const input = offerInput(manifest, publishedRegistry(bytes));
+  expect(
+    evaluateOffer({ ...input, trustedSequence: manifest.sequence }).reason,
+  ).toBe("sequence-replay");
+});
+
+test("撤版或吊销后的清单不得提供该版本", () => {
+  const bytes = mockBytes();
+  const yanked = signManifestWithTestKey(
+    buildUnsignedManifest({
+      version: NEXT,
+      packages: bytes,
+      releaseNotes: "yanked",
+      yank: {
+        yankedVersions: [NEXT],
+        revokedVersions: [],
+        revokedKeyIds: [],
+      },
+    }),
+  );
+  expect(
+    evaluatePublisherRelease(offerInput(yanked, publishedRegistry(bytes))).reason,
+  ).toBe("yanked");
+});
+
+test("离线候选清单只使用测试密钥并可写回临时目录", () => {
+  const dir = mkdtempSync(join(tmpdir(), "atlink-manifest-"));
+  try {
+    const bytes = mockBytes();
+    for (const name of names)
+      writeFileSync(
+        join(dir, name.slice(1).replace("/", "-") + "-" + NEXT + ".tgz"),
+        bytes[name],
+      );
+    const signed = writeTestSignedManifest(dir, NEXT);
+    expect(signed.keyId).toBe(loadTestUpdateKeys().keys[0].keyId);
+    expect(read(join(dir, "update-manifest.test.json"))).toContain(
+      "TEST-ONLY offline candidate",
+    );
+    expect(
+      evaluatePublisherRelease(offerInput(signed, publishedRegistry(bytes))).offer,
+    ).toBe(true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("主包 files 白名单包含离线校验辅助文件", () => {
+  const pkg = JSON.parse(read(join(root, "npm", main, "package.json")));
+  expect(pkg.files).toEqual(["cli.mjs", "update-verify.mjs"]);
+  expect(pkg.version).toBe("0.2.1");
+  expect(Object.values(pkg.optionalDependencies)).toEqual(Array(4).fill("0.2.1"));
 });

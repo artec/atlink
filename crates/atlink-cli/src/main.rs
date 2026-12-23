@@ -1,6 +1,6 @@
 //! ATLink 通用外部 Agent 反向拨号桥接 CLI（对应 `@artec/atlink`）。
 
-use atlink_cli::StdioAcpBackend;
+use atlink_cli::{ConstructRequest, construct_backend};
 use atlink_client::{
     BindOptions, BoundIdentity, LocalLedger, ReverseDialConfig, ReverseDialRunner,
     TerminalBindInteraction, bind_independent_owner_key, perform_device_bind,
@@ -21,9 +21,17 @@ mod panel;
 const DEFAULT_HUB_URL: &str = "https://link.at.cn";
 
 fn main() -> ExitCode {
+    if let Some(code) = atlink_cli::update::dispatch_current_if_launcher() {
+        return code;
+    }
     let args: Vec<String> = env::args().skip(1).collect();
-    if args.is_empty() || args[0] == "open" {
-        return match cmd_open() {
+    if args.is_empty() || args[0] == "open" || args[0] == "--once" || args[0] == "--temporary" {
+        let open_args = if args.first().map(String::as_str) == Some("open") {
+            &args[1..]
+        } else {
+            args.as_slice()
+        };
+        return match cmd_open(open_args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(msg) => {
                 eprintln!("{msg}");
@@ -45,17 +53,20 @@ fn main() -> ExitCode {
         "connect" => cmd_connect(&args[1..]),
         "trust-key" => cmd_trust_key(&args[1..]),
         "run" => cmd_run(&args[1..]),
-        "codex-tasks" => atlink_cli::codex::tasks_cli(default_state_dir(), &args[1..]),
-        "claude-tasks" => atlink_cli::claude::tasks_cli(default_state_dir(), &args[1..]),
-        "grok-tasks" => atlink_cli::grok::tasks_cli(default_state_dir(), &args[1..]),
-        "agy-tasks" => atlink_cli::antigravity::tasks_cli(default_state_dir(), &args[1..]),
-        "gemini-tasks" => atlink_cli::gemini::tasks_cli(default_state_dir(), &args[1..]),
-        "opencode-tasks" => atlink_cli::opencode::tasks_cli(default_state_dir(), &args[1..]),
-        "pi-tasks" => atlink_cli::pi::tasks_cli(default_state_dir(), &args[1..]),
-        "deepseek-tasks" => atlink_cli::deepseek::tasks_cli(default_state_dir(), &args[1..]),
-        "qoder-tasks" => atlink_cli::qoder::tasks_cli(default_state_dir(), &args[1..]),
-        "minimax-tasks" => atlink_cli::minimax::tasks_cli(default_state_dir(), &args[1..]),
-        "kimi-tasks" => atlink_cli::kimi::tasks_cli(default_state_dir(), &args[1..]),
+        "service" => cmd_service(&args[1..]),
+        "update" => cmd_update(&args[1..]),
+        "migrate" => cmd_migrate(&args[1..]),
+        "codex-tasks" => guarded_tasks(atlink_cli::codex::tasks_cli, &args[1..]),
+        "claude-tasks" => guarded_tasks(atlink_cli::claude::tasks_cli, &args[1..]),
+        "grok-tasks" => guarded_tasks(atlink_cli::grok::tasks_cli, &args[1..]),
+        "agy-tasks" => guarded_tasks(atlink_cli::antigravity::tasks_cli, &args[1..]),
+        "gemini-tasks" => guarded_tasks(atlink_cli::gemini::tasks_cli, &args[1..]),
+        "opencode-tasks" => guarded_tasks(atlink_cli::opencode::tasks_cli, &args[1..]),
+        "pi-tasks" => guarded_tasks(atlink_cli::pi::tasks_cli, &args[1..]),
+        "deepseek-tasks" => guarded_tasks(atlink_cli::deepseek::tasks_cli, &args[1..]),
+        "qoder-tasks" => guarded_tasks(atlink_cli::qoder::tasks_cli, &args[1..]),
+        "minimax-tasks" => guarded_tasks(atlink_cli::minimax::tasks_cli, &args[1..]),
+        "kimi-tasks" => guarded_tasks(atlink_cli::kimi::tasks_cli, &args[1..]),
         "status" => cmd_status(&args[1..]),
         other => Err(format!(
             "未知子命令 `{other}`，请运行 `atlink --help` 查看用法"
@@ -81,33 +92,41 @@ fn print_help() {
            atlink trust-key --aal2 --pub-key <hex> --sig <b64> [--state-dir <dir>]\n\
            atlink run [--state-dir <dir>] [--project <id>=<dir>]... [--detail summary|detailed] \\\n\
                       [--strict-zero-hub-tcb] [--conflict reject|takeover] -- <agent-cmd> [args...]\n\
-           atlink codex-tasks list | enable <id> | pause <id> [--state-dir <dir>]\n\
-           atlink claude-tasks list | enable <id> | pause <id> [--state-dir <dir>]\n\
-           atlink grok-tasks list | enable <id> | pause <id> [--state-dir <dir>]\n\
-           atlink agy-tasks list | enable <id> | pause <id> [--state-dir <dir>]\n\
-           atlink gemini-tasks list | enable <id> | pause <id> [--state-dir <dir>]\n\
-           atlink opencode-tasks list | enable <id> | pause <id> [--state-dir <dir>]\n\
-           atlink pi-tasks list | enable <id> | pause <id> [--state-dir <dir>]\n\
-           atlink deepseek-tasks list | enable <id> | pause <id> [--state-dir <dir>]\n\
-           atlink qoder-tasks list | enable <id> | pause <id> [--state-dir <dir>]\n\
-           atlink minimax-tasks list | enable <id> | pause <id> [--state-dir <dir>]\n\
-           atlink kimi-tasks list | enable <id> | pause <id> [--state-dir <dir>]\n\
+           atlink codex-tasks list | enable <id> | pause <id> [--state-dir <dir>] [--instance-key <key>]\n\
+           atlink claude-tasks list | enable <id> | pause <id> [--state-dir <dir>] [--instance-key <key>]\n\
+           atlink grok-tasks list | enable <id> | pause <id> [--state-dir <dir>] [--instance-key <key>]\n\
+           atlink agy-tasks list | enable <id> | pause <id> [--state-dir <dir>] [--instance-key <key>]\n\
+           atlink gemini-tasks list | enable <id> | pause <id> [--state-dir <dir>] [--instance-key <key>]\n\
+           atlink opencode-tasks list | enable <id> | pause <id> [--state-dir <dir>] [--instance-key <key>]\n\
+           atlink pi-tasks list | enable <id> | pause <id> [--state-dir <dir>] [--instance-key <key>]\n\
+           atlink deepseek-tasks list | enable <id> | pause <id> [--state-dir <dir>] [--instance-key <key>]\n\
+           atlink qoder-tasks list | enable <id> | pause <id> [--state-dir <dir>] [--instance-key <key>]\n\
+           atlink minimax-tasks list | enable <id> | pause <id> [--state-dir <dir>] [--instance-key <key>]\n\
+           atlink kimi-tasks list | enable <id> | pause <id> [--state-dir <dir>] [--instance-key <key>]\n\
            atlink status [--state-dir <dir>]\n\
+           atlink open [--once]\n\
+           atlink service status|locate|wake|run|start|stop|restart|install|uninstall|update [--state-dir <dir>]\n\
+           atlink update [--check] [--yes] [--recover] [--state-dir <dir>]\n\
+           atlink migrate [preview|apply|resume] [--state-dir <dir>] [--confirm-adapter <id>]\n\
            atlink --version | --help",
         env!("CARGO_PKG_VERSION")
     );
 }
 
 fn default_state_dir() -> PathBuf {
-    if let Ok(dir) = env::var("ATLINK_STATE_DIR")
-        && !dir.trim().is_empty()
-    {
-        return PathBuf::from(dir);
-    }
-    env::var("HOME")
-        .or_else(|_| env::var("USERPROFILE"))
-        .map(|h| PathBuf::from(h).join(".atlink"))
-        .unwrap_or_else(|_| PathBuf::from(".atlink"))
+    atlink_cli::runtime::user_config_root()
+}
+
+fn guard_writer(state_dir: &std::path::Path) -> Result<(), String> {
+    atlink_cli::runtime::reject_if_writer_conflict(state_dir)
+}
+
+fn guarded_tasks(
+    run: fn(PathBuf, &[String]) -> Result<(), String>,
+    args: &[String],
+) -> Result<(), String> {
+    guard_writer(&default_state_dir())?;
+    run(default_state_dir(), args)
 }
 
 fn current_host_os() -> HostOs {
@@ -164,6 +183,7 @@ fn cmd_bind(args: &[String]) -> Result<(), String> {
         i += 1;
     }
 
+    guard_writer(&state_dir)?;
     let opts = BindOptions {
         hub_url,
         state_dir,
@@ -180,7 +200,76 @@ fn cmd_bind(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn cmd_open() -> Result<(), String> {
+fn cmd_service(args: &[String]) -> Result<(), String> {
+    let (root, rest) = split_service_root(args)?;
+    if rest.first().map(String::as_str) == Some("run") {
+        return cmd_service_run(&root, &rest[1..]);
+    }
+    if rest.first().map(String::as_str) == Some("update") {
+        return atlink_cli::update::run_cli(&rest[1..], root);
+    }
+    atlink_cli::runtime::run_service_cli(args, default_state_dir())
+}
+
+fn cmd_update(args: &[String]) -> Result<(), String> {
+    atlink_cli::update::run_cli(args, default_state_dir())
+}
+
+fn cmd_migrate(args: &[String]) -> Result<(), String> {
+    atlink_cli::migrate::run_cli(args, default_state_dir())
+}
+
+fn split_service_root(args: &[String]) -> Result<(PathBuf, Vec<String>), String> {
+    let mut root = default_state_dir();
+    let mut rest = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--state-dir" {
+            i += 1;
+            let value = args
+                .get(i)
+                .ok_or_else(|| "参数 --state-dir 缺少取值".to_string())?;
+            root = PathBuf::from(value);
+        } else {
+            rest.push(args[i].clone());
+        }
+        i += 1;
+    }
+    Ok((root, rest))
+}
+
+fn cmd_service_run(root: &std::path::Path, args: &[String]) -> Result<(), String> {
+    let prepared = atlink_cli::service::prepare_run(root, args)?;
+    if !prepared.skip_panel {
+        start_resident_panel(prepared.host.auth(), root)?;
+    }
+    prepared.host.serve_until_quit().map_err(|e| e.to_string())
+}
+
+fn start_resident_panel(
+    auth: atlink_cli::control::ManagementAuth,
+    root: &std::path::Path,
+) -> Result<(), String> {
+    let listener = panel::bind_resident_listener()?;
+    let panel = Arc::new(panel::Panel::new());
+    let gate = Arc::new(panel::ResidentGate::with_auth_and_root(
+        auth,
+        root.to_path_buf(),
+    ));
+    std::thread::spawn(move || {
+        let _ = panel::serve_resident_panel_on(listener, panel, gate);
+    });
+    Ok(())
+}
+
+fn cmd_open(args: &[String]) -> Result<(), String> {
+    let once = atlink_cli::runtime::wants_once(args)?;
+    let state_dir = default_state_dir();
+    if !once && let Some(wake) = atlink_cli::runtime::try_wake_installed(&state_dir)? {
+        atlink_cli::runtime::present_management_wake(&wake);
+        return Ok(());
+    }
+    guard_writer(&state_dir)?;
     let panel = Arc::new(panel::Panel::new());
     panel::serve_panel(panel)
 }
@@ -206,20 +295,8 @@ fn panel_connect(panel: Arc<panel::Panel>) -> Result<(), String> {
         .find(|item| item.label == agent_label)
         .ok_or_else(|| "请先选择要连接的助手。".to_string())?;
     let state_dir = default_state_dir();
-    panel.state.lock().expect("panel state").task_agent = match agent.command.as_str() {
-        "codex" => Some(panel::TaskAgent::Codex),
-        "claude" => Some(panel::TaskAgent::Claude),
-        "grok" => Some(panel::TaskAgent::Grok),
-        "agy" => Some(panel::TaskAgent::Antigravity),
-        "gemini" => Some(panel::TaskAgent::Gemini),
-        "opencode" => Some(panel::TaskAgent::OpenCode),
-        "pi" => Some(panel::TaskAgent::Pi),
-        "dsh" => Some(panel::TaskAgent::DeepSeek),
-        "qodercli" => Some(panel::TaskAgent::Qoder),
-        "mcode" => Some(panel::TaskAgent::MiniMax),
-        "kimi" => Some(panel::TaskAgent::Kimi),
-        _ => None,
-    };
+    panel.state.lock().expect("panel state").task_agent =
+        panel_task_agent(atlink_cli::registry::dedicated_for_command(&agent.command));
     let still_bound = BoundIdentity::load_from_dir(&state_dir)
         .ok()
         .and_then(|identity| identity.require_agent_token().ok().map(|_| ()))
@@ -238,7 +315,6 @@ fn panel_connect(panel: Arc<panel::Panel>) -> Result<(), String> {
         let mut ui = panel::PanelBindInteraction::new(Arc::clone(&panel));
         perform_device_bind(&opts, &mut ui).map_err(|e| e.to_string())?;
     }
-    panel.set_phase("running", "已经连上。请回到助手列表，在左侧点这台电脑。");
     let run_args = [
         "--project".into(),
         format!("default={project}"),
@@ -247,16 +323,43 @@ fn panel_connect(panel: Arc<panel::Panel>) -> Result<(), String> {
     ];
     let mut run_args = run_args.to_vec();
     run_args.extend(agent.args);
-    match cmd_run(&run_args) {
+    match run_panel_bridge(Arc::clone(&panel), &run_args) {
         Ok(()) => Ok(()),
         Err(err) if err.contains("token_revoked") => {
             panel.set_phase("binding", "这台电脑之前的连接已经失效，请重新确认。");
             bind_for_panel(Arc::clone(&panel), &state_dir)?;
-            panel.set_phase("running", "已经连上。请回到助手列表，在左侧点这台电脑。");
-            cmd_run(&run_args)
+            run_panel_bridge(panel, &run_args)
         }
         Err(_) => Err("连接没有成功，请再点一次「连接」。".into()),
     }
+}
+
+fn run_panel_bridge(panel: Arc<panel::Panel>, run_args: &[String]) -> Result<(), String> {
+    panel.set_phase(
+        atlink_cli::service::panel_online_phase(false),
+        "正在连接，请稍候。",
+    );
+    let online = Arc::new(AtomicBool::new(false));
+    let done = Arc::new(AtomicBool::new(false));
+    spawn_online_watch(Arc::clone(&panel), Arc::clone(&online), Arc::clone(&done));
+    let result = cmd_run_with_online(run_args, Some(Arc::clone(&online)));
+    done.store(true, std::sync::atomic::Ordering::Release);
+    result
+}
+
+fn spawn_online_watch(panel: Arc<panel::Panel>, online: Arc<AtomicBool>, done: Arc<AtomicBool>) {
+    std::thread::spawn(move || {
+        while !done.load(std::sync::atomic::Ordering::Acquire) {
+            if online.load(std::sync::atomic::Ordering::Acquire) {
+                panel.set_phase(
+                    atlink_cli::service::panel_online_phase(true),
+                    "已经连上。请回到助手列表，在左侧点这台电脑。",
+                );
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        }
+    });
 }
 
 fn bind_for_panel(panel: Arc<panel::Panel>, state_dir: &std::path::Path) -> Result<(), String> {
@@ -284,6 +387,7 @@ fn cmd_connect(args: &[String]) -> Result<(), String> {
     if !args.is_empty() {
         return Err("connect 不需要额外参数。请在项目文件夹里直接运行 atlink connect".into());
     }
+    guard_writer(&default_state_dir())?;
     let agents = atlink_cli::detect_agents_on_path();
     let agent = choose_agent(&agents)?;
     let state_dir = default_state_dir();
@@ -378,7 +482,12 @@ fn cmd_trust_key(args: &[String]) -> Result<(), String> {
 }
 
 fn cmd_run(args: &[String]) -> Result<(), String> {
+    cmd_run_with_online(args, None)
+}
+
+fn cmd_run_with_online(args: &[String], online: Option<Arc<AtomicBool>>) -> Result<(), String> {
     let parsed = parse_run_args(args)?;
+    guard_writer(&parsed.state_dir)?;
     let home = env::var("HOME").or_else(|_| env::var("USERPROFILE")).ok();
     let mut mapper =
         VirtualPathMapper::new(current_host_os(), home.as_deref()).map_err(|e| e.to_string())?;
@@ -396,150 +505,18 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     };
     cfg.allow_loopback = parsed.allow_loopback;
 
-    let backend: Box<dyn atlink_client::AgentBackend> = if parsed.agent_cmd == "codex"
-        && (parsed.agent_args == ["app-server"] || parsed.agent_args == ["app-server", "proxy"])
-    {
-        Box::new(
-            atlink_cli::codex::CodexBackend::new(
-                &parsed.agent_cmd,
-                &parsed.agent_args,
-                &parsed.projects,
-                !parsed.strict_zero_hub_tcb,
-            )
-            .and_then(|b| b.with_state(cfg.state_dir.clone(), cfg.scrubber.clone()))
-            .map_err(|e| e.to_string())?,
-        )
-    } else if parsed.agent_cmd == "claude" && parsed.agent_args.is_empty() {
-        Box::new(
-            atlink_cli::claude::ClaudeBackend::new(&parsed.projects, !parsed.strict_zero_hub_tcb)
-                .and_then(|b| b.with_state(cfg.state_dir.clone(), cfg.scrubber.clone()))
-                .map_err(|e| e.to_string())?,
-        )
-    } else if parsed.agent_cmd == "grok"
-        && (parsed.agent_args == ["--no-auto-update", "agent", "stdio"]
-            || parsed.agent_args == ["agent", "stdio"])
-    {
-        Box::new(
-            atlink_cli::grok::GrokBackend::new(
-                &parsed.agent_cmd,
-                &parsed.agent_args,
-                &parsed.projects,
-                !parsed.strict_zero_hub_tcb,
-            )
-            .and_then(|b| b.with_state(cfg.state_dir.clone(), cfg.scrubber.clone()))
-            .map_err(|e| e.to_string())?,
-        )
-    } else if parsed.agent_cmd == "agy"
-        && (parsed.agent_args == ["acp"]
-            || parsed.agent_args == ["acp", "--sandbox"]
-            || parsed.agent_args == ["acp", "--process-per-session"])
-    {
-        Box::new(
-            atlink_cli::antigravity::AntigravityBackend::new(
-                &parsed.agent_cmd,
-                &parsed.agent_args,
-                &parsed.projects,
-                !parsed.strict_zero_hub_tcb,
-            )
-            .and_then(|b| b.with_state(cfg.state_dir.clone(), cfg.scrubber.clone()))
-            .map_err(|e| e.to_string())?,
-        )
-    } else if parsed.agent_cmd == "gemini"
-        && (parsed.agent_args == ["--acp"]
-            || parsed.agent_args == ["--acp", "--sandbox"]
-            || parsed.agent_args == ["--acp", "-s"])
-    {
-        Box::new(
-            atlink_cli::gemini::GeminiBackend::new(
-                &parsed.agent_cmd,
-                &parsed.agent_args,
-                &parsed.projects,
-                !parsed.strict_zero_hub_tcb,
-            )
-            .and_then(|b| b.with_state(cfg.state_dir.clone(), cfg.scrubber.clone()))
-            .map_err(|e| e.to_string())?,
-        )
-    } else if parsed.agent_cmd == "opencode"
-        && (parsed.agent_args == ["acp"] || parsed.agent_args == ["--print-logs", "acp"])
-    {
-        Box::new(
-            atlink_cli::opencode::OpenCodeBackend::new(
-                &parsed.agent_cmd,
-                &parsed.agent_args,
-                &parsed.projects,
-                !parsed.strict_zero_hub_tcb,
-            )
-            .and_then(|b| b.with_state(cfg.state_dir.clone(), cfg.scrubber.clone()))
-            .map_err(|e| e.to_string())?,
-        )
-    } else if parsed.agent_cmd == "pi"
-        && (parsed.agent_args == ["--mode", "rpc"] || parsed.agent_args.is_empty())
-    {
-        Box::new(
-            atlink_cli::pi::PiBackend::new(
-                &parsed.agent_cmd,
-                &parsed.agent_args,
-                &parsed.projects,
-                !parsed.strict_zero_hub_tcb,
-            )
-            .and_then(|b| b.with_state(cfg.state_dir.clone(), cfg.scrubber.clone()))
-            .map_err(|e| e.to_string())?,
-        )
-    } else if parsed.agent_cmd == "dsh"
-        && (parsed.agent_args == ["acp"] || parsed.agent_args == ["--profile", "acp"])
-    {
-        Box::new(
-            atlink_cli::deepseek::DeepSeekBackend::new(
-                &parsed.agent_cmd,
-                &parsed.agent_args,
-                &parsed.projects,
-                !parsed.strict_zero_hub_tcb,
-            )
-            .and_then(|b| b.with_state(cfg.state_dir.clone(), cfg.scrubber.clone()))
-            .map_err(|e| e.to_string())?,
-        )
-    } else if parsed.agent_cmd == "qodercli"
-        && (parsed.agent_args == ["--acp"] || parsed.agent_args == ["acp"])
-    {
-        Box::new(
-            atlink_cli::qoder::QoderBackend::new(
-                &parsed.agent_cmd,
-                &parsed.agent_args,
-                &parsed.projects,
-                !parsed.strict_zero_hub_tcb,
-            )
-            .and_then(|b| b.with_state(cfg.state_dir.clone(), cfg.scrubber.clone()))
-            .map_err(|e| e.to_string())?,
-        )
-    } else if parsed.agent_cmd == "mcode" && parsed.agent_args == ["acp"] {
-        Box::new(
-            atlink_cli::minimax::MiniMaxBackend::new(
-                &parsed.agent_cmd,
-                &parsed.agent_args,
-                &parsed.projects,
-                !parsed.strict_zero_hub_tcb,
-            )
-            .and_then(|b| b.with_state(cfg.state_dir.clone(), cfg.scrubber.clone()))
-            .map_err(|e| e.to_string())?,
-        )
-    } else if parsed.agent_cmd == "kimi" && parsed.agent_args == ["acp"] {
-        Box::new(
-            atlink_cli::kimi::KimiBackend::new(
-                &parsed.agent_cmd,
-                &parsed.agent_args,
-                &parsed.projects,
-                !parsed.strict_zero_hub_tcb,
-            )
-            .and_then(|b| b.with_state(cfg.state_dir.clone(), cfg.scrubber.clone()))
-            .map_err(|e| e.to_string())?,
-        )
-    } else {
-        Box::new(
-            StdioAcpBackend::spawn(&parsed.agent_cmd, &parsed.agent_args, true)
-                .map_err(|e| e.to_string())?,
-        )
-    };
+    let backend = construct_backend(ConstructRequest {
+        command: &parsed.agent_cmd,
+        args: &parsed.agent_args,
+        projects: &parsed.projects,
+        state_dir: cfg.state_dir.clone(),
+        scrubber: cfg.scrubber.clone(),
+        history: !parsed.strict_zero_hub_tcb,
+    })?;
     let mut runner = ReverseDialRunner::new(cfg, Arc::new(AtomicBool::new(false)));
+    if let Some(flag) = online {
+        runner = runner.with_online_flag(flag);
+    }
     runner.run(backend).map_err(|e| e.to_string())
 }
 
@@ -644,6 +621,22 @@ fn cmd_status(args: &[String]) -> Result<(), String> {
     println!("pendingFinalizedCount  : {pending_fin}");
     println!("anchoredKeysCount      : {}", id.keyring.len());
     Ok(())
+}
+
+fn panel_task_agent(id: Option<atlink_cli::DedicatedId>) -> Option<panel::TaskAgent> {
+    Some(match id? {
+        atlink_cli::DedicatedId::Codex => panel::TaskAgent::Codex,
+        atlink_cli::DedicatedId::Claude => panel::TaskAgent::Claude,
+        atlink_cli::DedicatedId::Grok => panel::TaskAgent::Grok,
+        atlink_cli::DedicatedId::Antigravity => panel::TaskAgent::Antigravity,
+        atlink_cli::DedicatedId::Gemini => panel::TaskAgent::Gemini,
+        atlink_cli::DedicatedId::OpenCode => panel::TaskAgent::OpenCode,
+        atlink_cli::DedicatedId::Pi => panel::TaskAgent::Pi,
+        atlink_cli::DedicatedId::DeepSeek => panel::TaskAgent::DeepSeek,
+        atlink_cli::DedicatedId::Qoder => panel::TaskAgent::Qoder,
+        atlink_cli::DedicatedId::MiniMax => panel::TaskAgent::MiniMax,
+        atlink_cli::DedicatedId::Kimi => panel::TaskAgent::Kimi,
+    })
 }
 
 fn next_flag_val(args: &[String], idx: &mut usize, flag: &str) -> Result<String, String> {

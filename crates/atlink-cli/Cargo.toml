@@ -25,6 +25,25 @@ atlink-client = { path = "../atlink-client" }
 atlink-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tar = "0.4"
+flate2 = "1"
+url.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 tungstenite.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.52", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_Security",
+  "Win32_Security_Authorization",
+  "Win32_Storage_FileSystem",
+  "Win32_System_IO",
+  "Win32_System_JobObjects",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Pipes",
+  "Win32_System_Threading",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+] }

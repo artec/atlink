@@ -1,0 +1,23 @@
+{
+  "label": "TEST-ONLY-NOT-FOR-PRODUCTION",
+  "purpose": "test",
+  "warning": "ATLink W18 offline test keys. Not production signing keys. Do not publish packages or manifests signed with these keys. Production private keys must never enter this repository.",
+  "alg": "ed25519",
+  "seedDerivation": "sha256(utf8(label))",
+  "keys": [
+    {
+      "role": "test-signer",
+      "keyId": "ed25519:9e259de5563bad9c69c6d29995a11b01",
+      "seedLabel": "ATLINK-W18-TEST-ONLY-NOT-FOR-PRODUCTION-KEY-1",
+      "seedHex": "b6161bde84d56669281079e2cc63fabca132a6d169659c1058c9da7d2e8369c6",
+      "publicKeyHex": "6152b51c64578b4409d91b4b44686aa7c5c47920e74d18de0dc3658ed2978011"
+    },
+    {
+      "role": "test-other",
+      "keyId": "ed25519:df8a9908a6f5c3020e2fb4949ea0f8b9",
+      "seedLabel": "ATLINK-W18-TEST-ONLY-NOT-FOR-PRODUCTION-KEY-2",
+      "seedHex": "3558083c8e5d9a1e6519cbb5fc8c9e9bbde0dbea9718949e8a3037b3555835d3",
+      "publicKeyHex": "c2b1a4d24cd02d6edce0e0d9626e93f7e2dbf84ed16f53f7b13bd7786a811e7c"
+    }
+  ]
+}

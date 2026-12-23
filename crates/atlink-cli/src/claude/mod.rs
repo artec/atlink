@@ -43,6 +43,18 @@ fn completed(message: &Value) -> bool {
         Some("end_turn" | "stop_sequence")
     )
 }
+fn claude_home() -> Result<PathBuf> {
+    std::env::var_os("CLAUDE_CONFIG_DIR")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .or_else(|| std::env::var_os("USERPROFILE"))
+                .map(|d| PathBuf::from(d).join(".claude"))
+        })
+        .filter(|p| p.is_absolute())
+        .ok_or_else(error)
+}
+
 fn canonical(dir: &str) -> Result<String> {
     let path = Path::new(dir);
     if !path.is_absolute() || !path.is_dir() {
@@ -126,6 +138,15 @@ pub struct ClaudeBackend {
 }
 impl ClaudeBackend {
     pub fn new(projects: &[(String, String)], history: bool) -> Result<Self> {
+        Self::with_program("claude", projects, history)
+    }
+
+    /// 使用已保存的程序路径启动。绝对路径不依赖 GUI 进程的 PATH。
+    pub fn with_program(
+        program: &str,
+        projects: &[(String, String)],
+        history: bool,
+    ) -> Result<Self> {
         let mut paths = HashMap::new();
         for (id, path) in projects {
             if paths.insert(id.clone(), canonical(path)?).is_some() {
@@ -135,28 +156,23 @@ impl ClaudeBackend {
         if paths.is_empty() {
             return Err(error());
         }
+        let program = if program.trim().is_empty() {
+            "claude".into()
+        } else {
+            program.to_string()
+        };
         Ok(Self {
             cfg: Arc::new(Config {
                 jobs: None,
                 deliveries: None,
-                program: "claude".into(),
-                home: std::env::var_os("CLAUDE_CONFIG_DIR")
-                    .map(PathBuf::from)
-                    .or_else(|| {
-                        std::env::var_os("HOME")
-                            .or_else(|| std::env::var_os("USERPROFILE"))
-                            .map(|d| PathBuf::from(d).join(".claude"))
-                    })
-                    .filter(|p| p.is_absolute())
-                    .ok_or_else(error)?,
+                program,
+                home: claude_home()?,
                 projects: paths,
                 history,
                 empty: Mutex::default(),
             }),
-
             routes: HashMap::new(),
             selected: HashMap::new(),
-
             cancel: Arc::default(),
         })
     }
@@ -350,6 +366,7 @@ impl Config {
                 self.jobs.as_ref().ok_or_else(error)?,
                 &offer,
                 delivery.as_deref().ok_or_else(error)?,
+                cwd,
                 p,
             )?
         } else {

@@ -167,3 +167,5 @@ ATLink 是一种面向个人电脑与远端协作平台之间的通用 Agent 连
 [动态发布、收件身份与回执](activity-v0.md)
 
 [按需读取会话问答与第三方 Agent 接入示例](session-history-v0.md)
+
+[设备登记与维护排空](device-registry-v0.md)

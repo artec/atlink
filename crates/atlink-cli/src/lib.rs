@@ -2,9 +2,17 @@
 
 mod agent_jobs;
 pub mod connect;
+pub mod control;
+pub mod migrate;
+pub mod platform;
+pub mod registry;
+pub mod runtime;
+pub mod service;
 pub mod stdio_acp;
+pub mod update;
 
 pub use connect::{FoundAgent, command_on_path, detect_agents, detect_agents_on_path};
+pub use registry::{ConstructRequest, DedicatedId, RunBackend, construct_backend};
 pub use stdio_acp::StdioAcpBackend;
 mod acp_simple;
 pub mod antigravity;

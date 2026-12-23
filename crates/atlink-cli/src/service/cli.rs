@@ -1,0 +1,286 @@
+//! `atlink service run|start|stop|worker` 入口。不安装系统启动项。
+
+use super::host::{ServiceHost, ServiceOptions, save_spec_from_cli};
+use super::spec::WorkerSpec;
+use super::worker::{parse_worker_args, run_worker};
+use crate::control::contract::{ControlOp, ControlRequest};
+use crate::control::ipc::IpcClient;
+use crate::runtime::layout_for;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+pub fn run_cli(args: &[String], default_root: PathBuf) -> Result<(), String> {
+    let (root, rest) = split_state_dir(args, default_root)?;
+    let Some(op) = rest.first().map(String::as_str) else {
+        return Err(service_usage());
+    };
+    match op {
+        "run" => run_main(&root, &rest[1..]),
+        "start" => start_detached(&root, &rest[1..]),
+        "stop" => stop_service(&root),
+        "worker" => run_worker_cli(&rest[1..], root),
+        other => Err(format!(
+            "未知 service 子命令 `{other}`。{}",
+            service_usage()
+        )),
+    }
+}
+
+pub fn run_main(root: &Path, args: &[String]) -> Result<(), String> {
+    let prepared = prepare_run(root, args)?;
+    prepared.host.serve_until_quit().map_err(|e| e.to_string())
+}
+
+pub struct PreparedRun {
+    pub host: ServiceHost,
+    pub skip_panel: bool,
+}
+
+pub fn prepare_run(root: &Path, args: &[String]) -> Result<PreparedRun, String> {
+    ignore_hup();
+    persist_cli_spec(root, args)?;
+    let skip_panel = skip_panel(args) || ServiceHost::skip_panel_requested();
+    let host =
+        ServiceHost::start(ServiceOptions::new(root.to_path_buf())).map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    if !skip_panel {
+        let _ = crate::platform::windows::spawn_tray_process();
+    }
+    Ok(PreparedRun { host, skip_panel })
+}
+
+pub fn run_worker_cli(args: &[String], default_root: PathBuf) -> Result<(), String> {
+    let launch = parse_worker_args(args, default_root)?;
+    run_worker(launch)
+}
+
+fn persist_cli_spec(root: &Path, args: &[String]) -> Result<(), String> {
+    if let Some(spec) = spec_from_args(args)? {
+        save_spec_from_cli(root, &spec).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn spec_from_args(args: &[String]) -> Result<Option<WorkerSpec>, String> {
+    let mut project = None;
+    let mut allow_loopback = false;
+    let mut instance_key = String::new();
+    let mut adapter_id = String::new();
+    let mut i = 0;
+    let mut cmd: Option<&[String]> = None;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--" => {
+                cmd = Some(&args[i + 1..]);
+                break;
+            }
+            "--project" => {
+                i += 1;
+                project = args.get(i).cloned();
+            }
+            "--instance-key" => {
+                i += 1;
+                instance_key = args.get(i).cloned().unwrap_or_default();
+            }
+            "--adapter-id" => {
+                i += 1;
+                adapter_id = args.get(i).cloned().unwrap_or_default();
+            }
+            "--allow-loopback" | "--no-panel" => {
+                if args[i] == "--allow-loopback" {
+                    allow_loopback = true;
+                }
+            }
+            other if other.starts_with("--") => {
+                return Err(format!("未知参数：{other}"));
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    let Some(raw) = project else {
+        return Ok(None);
+    };
+    let (id, dir) = raw
+        .split_once('=')
+        .ok_or_else(|| "--project 格式须为 <projectId>=<hostDir>".to_string())?;
+    let cmd = cmd
+        .filter(|items| !items.is_empty())
+        .ok_or_else(|| "常驻运行需要 `-- <agent-cmd> [args...]`".to_string())?;
+    Ok(Some(WorkerSpec {
+        project_id: id.into(),
+        project_dir: dir.into(),
+        command: resolve_program(&cmd[0]),
+        args: cmd[1..].to_vec(),
+        allow_loopback,
+        instance_key,
+        adapter_id,
+    }))
+}
+
+fn skip_panel(args: &[String]) -> bool {
+    args.iter().any(|item| item == "--no-panel")
+}
+
+fn resolve_program(command: &str) -> String {
+    let path = Path::new(command);
+    if path.is_absolute() {
+        return command.to_string();
+    }
+    if let Some(found) = find_on_path(command) {
+        return found;
+    }
+    command.to_string()
+}
+
+fn find_on_path(name: &str) -> Option<String> {
+    let path = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path) {
+        let candidate = dir.join(name);
+        if candidate.is_file() {
+            return Some(candidate.to_string_lossy().into_owned());
+        }
+    }
+    None
+}
+
+fn start_detached(root: &Path, args: &[String]) -> Result<(), String> {
+    persist_cli_spec(root, args)?;
+    if ipc_hello_ok(root) {
+        return Ok(());
+    }
+    let layout = layout_for(root);
+    let mut cmd = Command::new(&layout.program_path);
+    cmd.arg("service")
+        .arg("run")
+        .arg("--state-dir")
+        .arg(root)
+        .args(args)
+        .current_dir(&layout.service_cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    detach_from_terminal(&mut cmd);
+    cmd.spawn().map_err(|e| format!("无法启动常驻服务：{e}"))?;
+    wait_for_ipc(root)
+}
+
+fn stop_service(root: &Path) -> Result<(), String> {
+    if !ipc_hello_ok(root) {
+        return Ok(());
+    }
+    let snap = ipc_call(root, ControlOp::Snapshot, None, None)?;
+    let rev = snap.revision;
+    let resp = ipc_call(root, ControlOp::Quit, Some(rev), Some("cli-stop"))?;
+    if resp.ok {
+        Ok(())
+    } else {
+        Err(format!(
+            "停止服务失败：{}",
+            resp.error.unwrap_or_else(|| "unknown".into())
+        ))
+    }
+}
+
+fn wait_for_ipc(root: &Path) -> Result<(), String> {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(5) {
+        if ipc_hello_ok(root) {
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(40));
+    }
+    Err("常驻服务启动后仍无法连接本机 IPC。".into())
+}
+
+fn ipc_hello_ok(root: &Path) -> bool {
+    ipc_call(root, ControlOp::Hello, None, None)
+        .map(|resp| resp.ok)
+        .unwrap_or(false)
+}
+
+fn ipc_call(
+    root: &Path,
+    op: ControlOp,
+    revision: Option<u64>,
+    operation_id: Option<&str>,
+) -> Result<crate::control::ControlResponse, String> {
+    let mut req = ControlRequest::new(op, ipc_root(root));
+    req.expected_revision = revision;
+    req.operation_id = operation_id.map(str::to_string);
+    IpcClient::call(root, &req).map_err(|e| e.to_string())
+}
+
+fn ipc_root(root: &Path) -> String {
+    root.canonicalize()
+        .unwrap_or_else(|_| root.to_path_buf())
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn split_state_dir(
+    args: &[String],
+    default_root: PathBuf,
+) -> Result<(PathBuf, Vec<String>), String> {
+    let mut root = default_root;
+    let mut rest = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--state-dir" {
+            i += 1;
+            let value = args
+                .get(i)
+                .ok_or_else(|| "参数 --state-dir 缺少取值".to_string())?;
+            root = PathBuf::from(value);
+        } else {
+            rest.push(args[i].clone());
+        }
+        i += 1;
+    }
+    Ok((root, rest))
+}
+
+fn service_usage() -> String {
+    "用法：atlink service status|locate|wake|run|start|stop [--state-dir <dir>]".into()
+}
+
+#[cfg(unix)]
+fn ignore_hup() {
+    unsafe extern "C" {
+        fn signal(sig: i32, handler: usize) -> usize;
+    }
+    unsafe {
+        signal(1, 1);
+    }
+}
+
+#[cfg(not(unix))]
+fn ignore_hup() {}
+
+#[cfg(unix)]
+fn detach_from_terminal(cmd: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    unsafe {
+        cmd.pre_exec(|| {
+            unsafe extern "C" {
+                fn setsid() -> i32;
+            }
+            if setsid() < 0 {
+                Err(std::io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
+        });
+    }
+}
+
+#[cfg(windows)]
+fn detach_from_terminal(cmd: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    cmd.creation_flags(crate::platform::windows::hidden_spawn_flags());
+}
+
+#[cfg(not(any(unix, windows)))]
+fn detach_from_terminal(_cmd: &mut Command) {}

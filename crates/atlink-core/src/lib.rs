@@ -44,11 +44,11 @@ pub use trust::{
     filter_outbound_permission_options, is_forbidden_allow_always,
 };
 pub use wire::{
-    AcpPermissionOutcome, AcpPermissionResponse, AgentCapabilities, ChunkReassembler,
-    ClientCapabilities, ClientConfig, DEFAULT_MAX_FRAME_BYTES, DomainFence, FrameChunk,
-    JsonRpcError, JsonRpcFrame, JsonRpcId, MAX_CHUNKS_PER_FRAME, MAX_CONCURRENT_REASSEMBLY_SLOTS,
-    McpAuthError, McpCallRequest, McpTokenRegistry, McpTokenState, NegotiatedCapabilities,
-    PROTOCOL_VERSION, RelayDecision, RelayDispatchContext, RelayQuotaPolicy, RelayQuotaReason,
-    SessionMetadata, VirtualProjectInfo, evaluate_relay_dispatch, negotiate_capabilities,
-    split_into_chunks,
+    AcpPermissionOutcome, AcpPermissionResponse, AgentCapabilities, AssistantCardinality,
+    CAP_DEVICE_REGISTRY, CAP_MAINTENANCE_DRAIN, ChunkReassembler, ClientCapabilities, ClientConfig,
+    DEFAULT_MAX_FRAME_BYTES, DomainFence, FrameChunk, JsonRpcError, JsonRpcFrame, JsonRpcId,
+    MAX_CHUNKS_PER_FRAME, MAX_CONCURRENT_REASSEMBLY_SLOTS, McpAuthError, McpCallRequest,
+    McpTokenRegistry, McpTokenState, NegotiatedCapabilities, PROTOCOL_VERSION, RelayDecision,
+    RelayDispatchContext, RelayQuotaPolicy, RelayQuotaReason, SessionMetadata, VirtualProjectInfo,
+    assistant_cardinality, evaluate_relay_dispatch, negotiate_capabilities, split_into_chunks,
 };

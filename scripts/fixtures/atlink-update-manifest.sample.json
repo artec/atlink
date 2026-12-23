@@ -1,0 +1,110 @@
+{
+  "schema": "atlink.update.v1",
+  "version": "0.2.1",
+  "channel": "stable",
+  "sequence": 1,
+  "minLauncherVersion": "0.2.1",
+  "storage": {
+    "min": 1,
+    "max": 1
+  },
+  "releaseNotes": "FORMAT SAMPLE ONLY. Bytes are mock fixtures, not 0.2.1 or 0.3.0 measurements. TEST-SIGNED. Not for production.",
+  "packages": [
+    {
+      "name": "@artec/atlink-darwin-arm64",
+      "role": "platform",
+      "platform": "darwin",
+      "arch": "arm64",
+      "locator": {
+        "type": "npm-tarball",
+        "package": "@artec/atlink-darwin-arm64",
+        "version": "0.2.1",
+        "file": "artec-atlink-darwin-arm64-0.2.1.tgz"
+      },
+      "size": 63,
+      "digest": {
+        "alg": "sha256",
+        "hex": "84c9613ad90ca9be6b249901d8cfa777edb5f8db744a021aa3524d6ace41df19"
+      }
+    },
+    {
+      "name": "@artec/atlink-darwin-x64",
+      "role": "platform",
+      "platform": "darwin",
+      "arch": "x64",
+      "locator": {
+        "type": "npm-tarball",
+        "package": "@artec/atlink-darwin-x64",
+        "version": "0.2.1",
+        "file": "artec-atlink-darwin-x64-0.2.1.tgz"
+      },
+      "size": 61,
+      "digest": {
+        "alg": "sha256",
+        "hex": "ab0a795e8af40592fd7b5c79bd984b4107cd6e5b56547330ff9c68b63d98b0de"
+      }
+    },
+    {
+      "name": "@artec/atlink-linux-x64",
+      "role": "platform",
+      "platform": "linux",
+      "arch": "x64",
+      "locator": {
+        "type": "npm-tarball",
+        "package": "@artec/atlink-linux-x64",
+        "version": "0.2.1",
+        "file": "artec-atlink-linux-x64-0.2.1.tgz"
+      },
+      "size": 60,
+      "digest": {
+        "alg": "sha256",
+        "hex": "2cafe08f041c8118f5278a986c6e60bc880e12894f16b05965a9a83e567a61c9"
+      }
+    },
+    {
+      "name": "@artec/atlink-win32-x64",
+      "role": "platform",
+      "platform": "win32",
+      "arch": "x64",
+      "locator": {
+        "type": "npm-tarball",
+        "package": "@artec/atlink-win32-x64",
+        "version": "0.2.1",
+        "file": "artec-atlink-win32-x64-0.2.1.tgz"
+      },
+      "size": 60,
+      "digest": {
+        "alg": "sha256",
+        "hex": "f8ac29d4aba16fe32a3118281bf0fd5459769c74d4f693c8f860df65a1795f95"
+      }
+    },
+    {
+      "name": "@artec/atlink",
+      "role": "launcher",
+      "platform": null,
+      "arch": null,
+      "locator": {
+        "type": "npm-tarball",
+        "package": "@artec/atlink",
+        "version": "0.2.1",
+        "file": "artec-atlink-0.2.1.tgz"
+      },
+      "size": 50,
+      "digest": {
+        "alg": "sha256",
+        "hex": "3dec4224fb8221f6ed9441d2827c4f5aa1bd35e6f25facc79015ffe5c639501a"
+      }
+    }
+  ],
+  "yank": {
+    "yankedVersions": [],
+    "revokedVersions": [],
+    "revokedKeyIds": []
+  },
+  "signedAt": "2026-12-23T00:00:00.000Z",
+  "keyId": "ed25519:9e259de5563bad9c69c6d29995a11b01",
+  "signature": {
+    "alg": "ed25519",
+    "value": "LvcYYjCrRI8qqIZkfTh5uYT5cNqbUovmgHAA7UBNLX0kXWcEyM/wWu6q7hSJeYC1LDD5HxRPZnIC3vqwjlJgDA=="
+  }
+}

@@ -33,7 +33,7 @@ ATLink v0 的严格无 I/O（Sans-I/O）Rust 协议核心库。
 | `delivery` | `DeliveryRecord`、`DispatchWritePermit`、`HubLeaseTracker`、本机 ACK 评估函数、`FinalTextAccumulator`、`ProgressStepRing`、`RoomTurnFinalizer`、`SerialTurnCancelGuard`。 |
 | `scrub` | `OutboundScrubber`、`VirtualPathMapper`、`HostOs`、`DetailLevel` 与路径校验辅助函数。 |
 | `error` | `CoreError`、`ErrorDisposition`、HTTP/WebSocket 错误三分类、`RedactedSecret`、`RedactedBytes`。 |
-| `wire` | JSON-RPC 2.0 帧、能力协商、`ClientConfig`、`DomainFence`、`ChunkReassembler`/`split_into_chunks`、`McpTokenRegistry`、接力配额评估，以及 `wire::ext` 可选扩展（activity、followup、schedules、away、memory、skills、connectors、attachments）。 |
+| `wire` | JSON-RPC 2.0 帧、能力协商、`ClientConfig`、`DomainFence`、`ChunkReassembler`/`split_into_chunks`、`McpTokenRegistry`、接力配额评估、可选设备登记与维护排空，以及 `wire::ext` 可选扩展（activity、followup、schedules、away、memory、skills、connectors、attachments）。 |
 
 公开导出面见 [`src/lib.rs`](src/lib.rs)；各子系统的详细说明见模块级 rustdoc。
 
