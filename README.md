@@ -57,7 +57,7 @@ After confirmation, you do not need to go back and click a second time.
 
 When the connect page says it is connected, click **Open my.at.cn**.
 
-Click this computer on the left, then chat with the assistant you selected.
+In the default view, open **Assistants**, then click this computer to chat with the assistant you selected. If you switched to classic chat, click this computer on the left.
 
 Do not click **Connect a new computer**. That page is only for finding a computer that has not been confirmed yet.
 
@@ -68,7 +68,7 @@ Do steps 1 to 4 again. A computer that is already confirmed, and has not been re
 ### If it did not work
 
 - If the page says the connection failed, click **Connect** again.
-- If this computer is not on the left, check that the Terminal window is still open, and that you signed in with the same account used for confirmation.
+- If this computer is not under Assistants, check that the Terminal window is still open, and that you signed in with the same account used for confirmation.
 - If this computer was connected to another account before, remove it from that account first, then connect again.
 
 The Chinese guide is also available in [docs/connect-my.md](docs/connect-my.md).
