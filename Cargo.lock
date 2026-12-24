@@ -14,6 +14,7 @@ version = "0.2.1"
 dependencies = [
  "atlink-client",
  "atlink-core",
+ "atlink-test-hub",
  "base64 0.22.1",
  "flate2",
  "jiff",

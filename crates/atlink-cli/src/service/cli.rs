@@ -21,6 +21,8 @@ pub fn run_cli(args: &[String], default_root: PathBuf) -> Result<(), String> {
         "start" => start_detached(&root, &rest[1..]),
         "stop" => stop_service(&root),
         "worker" => run_worker_cli(&rest[1..], root),
+        "enable" => enable_cli(&root, &rest[1..]),
+        "disable" => disable_cli(&root, &rest[1..]),
         other => Err(format!(
             "未知 service 子命令 `{other}`。{}",
             service_usage()
@@ -118,6 +120,106 @@ fn spec_from_args(args: &[String]) -> Result<Option<WorkerSpec>, String> {
         instance_key,
         adapter_id,
     }))
+}
+
+fn enable_cli(root: &Path, args: &[String]) -> Result<(), String> {
+    let parsed = parse_enable_args(args)?;
+    if ipc_hello_ok(root) {
+        return configure_via_ipc(root, &parsed, true);
+    }
+    super::assistants::enable_assistant(
+        root,
+        &parsed.adapter_id,
+        &parsed.project_id,
+        &parsed.project_dir,
+        parsed.allow_loopback,
+    )?;
+    Ok(())
+}
+
+fn disable_cli(root: &Path, args: &[String]) -> Result<(), String> {
+    let adapter_id = args
+        .windows(2)
+        .find(|pair| pair[0] == "--adapter-id")
+        .map(|pair| pair[1].clone())
+        .ok_or_else(|| "需要 --adapter-id".to_string())?;
+    if ipc_hello_ok(root) {
+        return configure_via_ipc(
+            root,
+            &EnableArgs {
+                adapter_id,
+                project_id: "default".into(),
+                project_dir: String::new(),
+                allow_loopback: false,
+            },
+            false,
+        );
+    }
+    super::assistants::disable_assistant(root, &adapter_id)
+}
+
+struct EnableArgs {
+    adapter_id: String,
+    project_id: String,
+    project_dir: String,
+    allow_loopback: bool,
+}
+
+fn parse_enable_args(args: &[String]) -> Result<EnableArgs, String> {
+    let mut adapter_id = String::new();
+    let mut project_id = "default".to_string();
+    let mut project_dir = String::new();
+    let mut allow_loopback = false;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--adapter-id" => {
+                i += 1;
+                adapter_id = args.get(i).cloned().unwrap_or_default();
+            }
+            "--project" => {
+                i += 1;
+                let raw = args.get(i).cloned().unwrap_or_default();
+                let (id, dir) = raw
+                    .split_once('=')
+                    .ok_or_else(|| "--project 格式须为 <projectId>=<hostDir>".to_string())?;
+                project_id = id.into();
+                project_dir = dir.into();
+            }
+            "--allow-loopback" => allow_loopback = true,
+            other => return Err(format!("未知参数：{other}")),
+        }
+        i += 1;
+    }
+    if adapter_id.is_empty() || project_dir.is_empty() {
+        return Err("enable 需要 --adapter-id 与 --project <id>=<dir>".into());
+    }
+    Ok(EnableArgs {
+        adapter_id,
+        project_id,
+        project_dir,
+        allow_loopback,
+    })
+}
+
+fn configure_via_ipc(root: &Path, parsed: &EnableArgs, enabled: bool) -> Result<(), String> {
+    let snap = ipc_call(root, ControlOp::Snapshot, None, None)?;
+    let mut req = ControlRequest::new(ControlOp::Configure, ipc_root(root));
+    req.operation_id = Some(format!("cli-configure-{}", parsed.adapter_id));
+    req.expected_revision = Some(snap.revision);
+    req.payload = serde_json::json!({
+        "adapterId": parsed.adapter_id,
+        "enabled": enabled,
+        "projectId": parsed.project_id,
+        "projectDir": parsed.project_dir,
+        "allowLoopback": parsed.allow_loopback,
+    });
+    let resp = IpcClient::call(root, &req).map_err(|err| err.to_string())?;
+    if resp.ok {
+        Ok(())
+    } else {
+        Err(resp.error.unwrap_or_else(|| "configure_failed".into()))
+    }
 }
 
 fn skip_panel(args: &[String]) -> bool {

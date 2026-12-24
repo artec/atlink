@@ -145,6 +145,7 @@ impl ServiceHost {
                 &req.payload,
             ),
             ControlOp::PlatformInstall => self.platform_install(req),
+            ControlOp::Configure => self.configure_assistant(req),
             ControlOp::OperationStatus => self.operation_status(req),
         }
     }
@@ -214,6 +215,61 @@ impl ServiceHost {
                 }),
             ),
             Err(err) => ControlResponse::err(self.config.revision, self.generation, err.code),
+        }
+    }
+
+    fn configure_assistant(&mut self, req: &ControlRequest) -> ControlResponse {
+        let adapter_id = req
+            .payload
+            .get("adapterId")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let enabled = req
+            .payload
+            .get("enabled")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        let project_id = req
+            .payload
+            .get("projectId")
+            .and_then(|v| v.as_str())
+            .unwrap_or("default");
+        let project_dir = req
+            .payload
+            .get("projectDir")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let allow_loopback = req
+            .payload
+            .get("allowLoopback")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let result = if enabled {
+            super::assistants::enable_assistant(
+                &self.root,
+                adapter_id,
+                project_id,
+                project_dir,
+                allow_loopback,
+            )
+            .map(|_| ())
+        } else {
+            super::assistants::disable_assistant(&self.root, adapter_id)
+        };
+        match result {
+            Ok(()) => {
+                self.reload_slots();
+                if self.config.desired_state == "running" && !self.config.paused {
+                    self.ensure_workers();
+                }
+                match self.persist() {
+                    Ok(()) => self.snapshot(),
+                    Err(err) => {
+                        ControlResponse::err(self.config.revision, self.generation, err.code)
+                    }
+                }
+            }
+            Err(err) => ControlResponse::err(self.config.revision, self.generation, &err),
         }
     }
 

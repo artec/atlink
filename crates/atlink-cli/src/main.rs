@@ -3,7 +3,7 @@
 use atlink_cli::{ConstructRequest, construct_backend};
 use atlink_client::{
     BindOptions, BoundIdentity, LocalLedger, ReverseDialConfig, ReverseDialRunner,
-    TerminalBindInteraction, bind_independent_owner_key, perform_device_bind,
+    TerminalBindInteraction, bind_independent_owner_key,
 };
 use atlink_core::{
     ConflictPolicy, DetailLevel, Ed25519PublicKey, Ed25519Signature, HostOs, OutboundScrubber,
@@ -185,17 +185,16 @@ fn cmd_bind(args: &[String]) -> Result<(), String> {
 
     guard_writer(&state_dir)?;
     let opts = BindOptions {
-        hub_url,
+        hub_url: hub_url.clone(),
         state_dir,
         machine_label,
         software: software_info(),
-        allow_loopback,
+        allow_loopback: atlink_cli::bind::bind_allow_loopback(&hub_url, allow_loopback),
         max_poll_attempts: 120,
         poll_interval_override_ms: None,
     };
     let mut ui = TerminalBindInteraction;
-    let id = perform_device_bind(&opts, &mut ui).map_err(|e| e.to_string())?;
-    let _ = id;
+    atlink_cli::bind::bind_and_register(&opts, &mut ui, None)?;
     println!("这台电脑已连接。");
     Ok(())
 }
@@ -308,12 +307,15 @@ fn panel_connect(panel: Arc<panel::Panel>) -> Result<(), String> {
             state_dir: state_dir.clone(),
             machine_label: panel_machine_label(agent.label),
             software: software_info(),
-            allow_loopback: false,
+            allow_loopback: atlink_cli::bind::bind_allow_loopback(
+                &env::var("ATLINK_HUB_URL").unwrap_or_else(|_| DEFAULT_HUB_URL.to_string()),
+                false,
+            ),
             max_poll_attempts: 120,
             poll_interval_override_ms: None,
         };
         let mut ui = panel::PanelBindInteraction::new(Arc::clone(&panel));
-        perform_device_bind(&opts, &mut ui).map_err(|e| e.to_string())?;
+        atlink_cli::bind::bind_and_register(&opts, &mut ui, Some(agent.id))?;
     }
     let run_args = [
         "--project".into(),
@@ -374,12 +376,19 @@ fn bind_for_panel(panel: Arc<panel::Panel>, state_dir: &std::path::Path) -> Resu
         state_dir: state_dir.to_path_buf(),
         machine_label: panel_machine_label(&agent_label),
         software: software_info(),
-        allow_loopback: false,
+        allow_loopback: atlink_cli::bind::bind_allow_loopback(
+            &env::var("ATLINK_HUB_URL").unwrap_or_else(|_| DEFAULT_HUB_URL.to_string()),
+            false,
+        ),
         max_poll_attempts: 120,
         poll_interval_override_ms: None,
     };
     let mut ui = panel::PanelBindInteraction::new(panel);
-    perform_device_bind(&opts, &mut ui).map_err(|e| e.to_string())?;
+    let adapter = atlink_cli::detect_agents_on_path()
+        .into_iter()
+        .find(|item| item.label == agent_label)
+        .map(|item| item.id);
+    atlink_cli::bind::bind_and_register(&opts, &mut ui, adapter)?;
     Ok(())
 }
 

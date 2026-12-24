@@ -396,7 +396,7 @@ pub fn run_service_cli(args: &[String], default_root: PathBuf) -> Result<(), Str
             Ok(())
         }
         "wake" => wake_service_cli(&root),
-        "run" | "worker" => crate::service::run_cli(args, root),
+        "run" | "worker" | "enable" | "disable" => crate::service::run_cli(args, root),
         "tray" => crate::platform::windows::run_tray_entry().map_err(|e| e.to_string()),
         "start" | "stop" => run_start_or_stop(args, &rest, root),
         "install" | "restart" | "uninstall" => run_install_family(op, args, &rest, root),

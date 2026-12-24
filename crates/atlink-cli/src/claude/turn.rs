@@ -212,6 +212,10 @@ impl Request<'_> {
                 .as_str()
                 .is_some_and(|s| !s.is_empty() && s != self.id)
             {
+                // Claude 续接时 hook 预备事件可能带另一会话号，不能据此判本轮失败。
+                if v["type"] == "system" {
+                    continue;
+                }
                 return Err(error());
             }
             match v["type"].as_str() {
@@ -321,6 +325,7 @@ p=json.loads(sys.stdin.readline())
 sid=p["session_id"]
 assert sys.argv[sys.argv.index("--resume")+1]==sid
 def send(**x): print(json.dumps(x),flush=True)
+send(type="system",subtype="hook_started",session_id="hook-other")
 send(type="control_request",request_id="a",request={"subtype":"can_use_tool","tool_name":"Write","input":{"file_path":"note.md"},"tool_use_id":"t"})
 r=json.loads(sys.stdin.readline())["response"]
 assert r["request_id"]=="a" and r["response"]=={"behavior":"allow","updatedInput":{"file_path":"note.md"}}

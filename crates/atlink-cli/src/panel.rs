@@ -1779,6 +1779,7 @@ fn parse_control_op(raw: Option<&str>) -> Result<ControlOp, (u16, String)> {
         Some("quit") => Ok(ControlOp::Quit),
         Some("update") => Ok(ControlOp::Update),
         Some("snapshot") => Ok(ControlOp::Snapshot),
+        Some("configure") => Ok(ControlOp::Configure),
         _ => Err((400, "{\"ok\":false,\"error\":\"unknown_op\"}".into())),
     }
 }
@@ -1798,6 +1799,15 @@ fn required_revision(req: &str) -> Result<u64, (u16, String)> {
 }
 
 fn control_payload(op: ControlOp, query: &str) -> serde_json::Value {
+    if op == ControlOp::Configure {
+        return serde_json::json!({
+            "adapterId": query_value(query, "adapterId").unwrap_or_default(),
+            "enabled": query_value(query, "enabled").as_deref() != Some("false"),
+            "projectId": query_value(query, "projectId").unwrap_or_else(|| "default".into()),
+            "projectDir": query_value(query, "projectDir").unwrap_or_default(),
+            "allowLoopback": query_value(query, "allowLoopback").as_deref() == Some("true"),
+        });
+    }
     if op != ControlOp::Update {
         return serde_json::Value::Null;
     }

@@ -24,6 +24,7 @@ pub enum ControlOp {
     Quit,
     Update,
     PlatformInstall,
+    Configure,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -109,6 +110,7 @@ pub fn is_write_op(op: ControlOp) -> bool {
             | ControlOp::Quit
             | ControlOp::Update
             | ControlOp::PlatformInstall
+            | ControlOp::Configure
     )
 }
 

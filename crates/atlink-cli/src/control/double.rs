@@ -128,6 +128,9 @@ impl ControlDouble {
             ControlOp::Quit => self.quit(),
             ControlOp::Update => self.update_check(req),
             ControlOp::PlatformInstall => self.platform_install(req),
+            ControlOp::Configure => {
+                ControlResponse::err(self.config.revision, self.generation, "unsupported_op")
+            }
             ControlOp::OperationStatus => self.operation_status(req),
         }
     }

@@ -388,7 +388,7 @@
         toggle.type = "checkbox";
         toggle.checked = item.enabled;
         toggle.setAttribute("aria-label", "启用 " + item.label);
-        toggle.onchange = () => { item.enabled = toggle.checked; render(); };
+        toggle.onchange = () => { void setAssistantEnabled(item, toggle.checked); };
         head.append(title, toggle);
         const status = document.createElement("p");
         status.className = "status" + (item.status === "error" || item.status === "need_login" ? " bad" : "");
@@ -532,6 +532,19 @@
     async function writeDemo() {
       if (!LIVE) return true;
       return true;
+    }
+    async function setAssistantEnabled(item, enabled) {
+      item.enabled = enabled;
+      if (!LIVE) { render(); return; }
+      if (enabled && !item.folder) { openPicker(item.adapterId); return; }
+      let url = "/control?op=configure&adapterId=" + encodeURIComponent(item.adapterId)
+        + "&enabled=" + (enabled ? "true" : "false")
+        + "&projectId=default"
+        + "&projectDir=" + encodeURIComponent(item.folder || "")
+        + "&allowLoopback=true";
+      const res = await fetch(url, { method: "POST", headers: writeHeaders() });
+      if (res.status === 409) { askRefresh(); return; }
+      await loadLive();
     }
     async function control(op, instanceKey) {
       if (!LIVE) {
@@ -703,7 +716,8 @@
       const item = assistantById(pickingFor);
       if (item) item.folder = browsePath;
       $("picker").hidden = true;
-      render();
+      if (LIVE && item) void setAssistantEnabled(item, item.enabled || true);
+      else render();
     };
     $("simulate-conflict").onclick = () => askRefresh();
     $("conflict-refresh").onclick = () => location.reload();

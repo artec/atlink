@@ -19,7 +19,7 @@ pub mod session;
 #[cfg(test)]
 pub mod test_support;
 
-pub use config::{ConfigStore, ServiceConfig};
+pub use config::{ConfigStore, InstanceConfig, ServiceConfig};
 pub use contract::{CONTROL_PROTOCOL, ControlOp, ControlRequest, ControlResponse};
 pub use double::ControlDouble;
 pub use http_auth::{AuthDecision, authorize_resident, is_public_route};

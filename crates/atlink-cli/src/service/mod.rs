@@ -3,6 +3,7 @@
 //! 在线只来自该实例工作进程写出的 lifecycle/ready 事件，不把“已启动”当成在线。
 //! 无设备登记时保持 W04 单助手路径。本模块不安装真实 LaunchAgent。
 
+mod assistants;
 mod cli;
 mod host;
 mod ledger;
@@ -12,6 +13,9 @@ mod status;
 mod supervise;
 mod worker;
 
+pub use assistants::{
+    disable_assistant, enable_assistant, enabled_instance_keys, remember_instance_adapter,
+};
 pub use cli::{PreparedRun, prepare_run, run_cli, run_main, run_worker_cli};
 pub use host::{ServiceHost, ServiceOptions};
 pub use ledger::LedgerLock;
