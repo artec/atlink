@@ -22,7 +22,7 @@ npm 包 `@artec/atlink` 是对该二进制的轻量启动器封装。
 
 ### `atlink` / `atlink open` 与 `atlink connect`
 
-不带参数运行 `atlink` 或执行 `atlink open` 会启动本机回环连接页（`http://127.0.0.1:9527/`），自动探测已安装的助手，支持选择项目文件夹、完成电脑绑定与管理本机定时任务。`atlink connect` 用于直接执行连接流程。
+不带参数运行 `atlink`（或 `npx @artec/atlink` / `atlink open`）会自动初始化稳定入口 `~/.atlink/program/launcher`、在后台拉起常驻服务（含 macOS 菜单栏托盘图标），并打开新版管理页（`http://127.0.0.1:9527/`）；服务已在运行时直接唤起管理页，停止后再次运行自动重新拉起。加上 `--once`（或 `--temporary`）则进入前台临时连接页而不安装常驻入口。`atlink connect` 用于直接执行终端连接流程。
 
 ### `atlink bind`
 

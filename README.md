@@ -28,7 +28,7 @@ Follow the steps in order.
 
 Press Command and Space, type Terminal, then press Return.
 
-### 2. Open the connect page
+### 2. Start ATLink and open the management page
 
 Copy this line into Terminal and press Return:
 
@@ -36,9 +36,9 @@ Copy this line into Terminal and press Return:
 npx @artec/atlink
 ```
 
-The browser opens **Connect a computer assistant**.
+On first run, ATLink installs its stable launcher under `~/.atlink/program/`, starts the background resident service, shows the `@` menu bar icon on macOS, and opens the management UI (`http://127.0.0.1:9527/`) in your browser.
 
-Leave this Terminal window open. Closing it disconnects the assistant.
+You can safely close the Terminal window afterward—the resident service stays running in the background. To run a one-off temporary session without installing the resident launcher, pass `--once` (`npx @artec/atlink --once`).
 
 ### 3. Choose a folder and an assistant
 

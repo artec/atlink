@@ -313,3 +313,80 @@ test("production trust root embeds valid production key and rejects invalid mani
   assert.equal(rejected.offer, false);
   assert.throws(() => verifyManifest({ schema: "nope" }, PRODUCTION_TRUST_ROOT));
 });
+
+test("bare launch installs stable launcher, starts resident service, wakes, and restarts after stop", async () => {
+  if (process.platform === "win32") {
+    return;
+  }
+  const { root, state } = isolatedRoot("bare");
+  const cliPath = resolve(SELF_DIR, "../cli.mjs");
+  const binPath = debugBinary();
+  const baseEnv = isolatedEnv(state, {
+    ATLINK_SERVICE_NO_PANEL: "1",
+    PATH: process.env.PATH || "/usr/bin:/bin",
+  });
+  const firstEnv = launcherEnv({ ...baseEnv, ATLINK_BIN_PATH: binPath });
+  const installedEnv = launcherEnv({ ...baseEnv, ATLINK_BIN_PATH: "" });
+  try {
+    // 1. 首次裸跑 `npx @artec/atlink`（无参数）：自动安装稳定入口并在后台启动常驻服务
+    const first = await runBin(process.execPath, [cliPath], firstEnv, 12000);
+    assert.equal(first.status, 0, `${first.stderr}\n${first.stdout}`);
+    assert.match(first.stdout, /http:\/\/127\.0\.0\.1:9527\//);
+    assert.doesNotMatch(first.stdout, /pairingToken|#/);
+
+    const installPath = join(state, "runtime", "install.json");
+    assert.ok(existsSync(installPath), "首次启动必须写入 runtime/install.json");
+    const install = JSON.parse(readFileSync(installPath, "utf8"));
+    assert.ok(existsSync(install.launcherPath), "稳定 launcher 必须存在");
+    assert.ok(existsSync(join(state, "program", "current")), "program/current 必须存在");
+
+    // 2. 不再提供 ATLINK_BIN_PATH，完全经已安装 launcher 查询状态、二次唤起并拒绝 --once 双写
+    const statusRunning = await runBin(
+      process.execPath,
+      [cliPath, "service", "status"],
+      installedEnv,
+      5000,
+    );
+    assert.equal(statusRunning.status, 0, statusRunning.stderr);
+    assert.match(statusRunning.stdout, /installed\s+:\s+yes/);
+    assert.match(statusRunning.stdout, /running\s+:\s+yes/);
+    assert.match(statusRunning.stdout, /ipc\s+:\s+up/);
+
+    const second = await runBin(process.execPath, [cliPath], installedEnv, 5000);
+    assert.equal(second.status, 0, `${second.stderr}\n${second.stdout}`);
+    assert.match(second.stdout, /http:\/\/127\.0\.0\.1:9527\//);
+
+    const onceConflict = await runBin(process.execPath, [cliPath, "--once"], installedEnv, 5000);
+    assert.equal(onceConflict.status, 1);
+    assert.match(onceConflict.stderr, /第二个账本写者/);
+
+    // 3. 停止常驻服务并模拟残留失效套接字后，再次裸跑应自动清理并重新拉起常驻服务
+    const stopped = await runBin(
+      process.execPath,
+      [cliPath, "service", "stop"],
+      installedEnv,
+      5000,
+    );
+    assert.equal(stopped.status, 0, stopped.stderr);
+    await new Promise((resolveWait) => setTimeout(resolveWait, 250));
+    writeFileSync(join(state, "runtime", "control.sock"), "");
+
+    const restarted = await runBin(process.execPath, [cliPath], installedEnv, 12000);
+    assert.equal(restarted.status, 0, `${restarted.stderr}\n${restarted.stdout}`);
+    assert.match(restarted.stdout, /http:\/\/127\.0\.0\.1:9527\//);
+
+    const statusRestarted = await runBin(
+      process.execPath,
+      [cliPath, "service", "status"],
+      installedEnv,
+      5000,
+    );
+    assert.equal(statusRestarted.status, 0, statusRestarted.stderr);
+    assert.match(statusRestarted.stdout, /running\s+:\s+yes/);
+    assert.match(statusRestarted.stdout, /ipc\s+:\s+up/);
+  } finally {
+    await runBin(process.execPath, [cliPath, "service", "stop"], installedEnv, 5000).catch(() => {});
+    await new Promise((resolveWait) => setTimeout(resolveWait, 200));
+    rmSync(root, { recursive: true, force: true });
+  }
+});

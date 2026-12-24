@@ -29,7 +29,10 @@ pub use cli::run_cli;
 pub use control::handle_control_update;
 pub use dispatch::dispatch_current_if_launcher;
 pub use download::refuse_unverified_run;
-pub use engine::{UpdateOutcome, UpdateRequest, apply_update, check_update, recover_update};
+pub use engine::{
+    UpdateOutcome, UpdateRequest, apply_update, check_update, ensure_stable_program_installed,
+    recover_update,
+};
 pub use error::{Result, UpdateError};
 pub use host::{IpcGate, MemoryGate, ServiceGate};
 pub use inject::FaultInject;

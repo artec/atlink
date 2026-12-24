@@ -22,7 +22,10 @@ pub fn dispatch_current_if_launcher() -> Option<ExitCode> {
     }
     match spawn_current(&program_dir) {
         Ok(code) => Some(code),
-        Err(_) => Some(ExitCode::FAILURE),
+        Err(err) => {
+            eprintln!("[atlink] {err}");
+            Some(ExitCode::FAILURE)
+        }
     }
 }
 
@@ -48,7 +51,20 @@ fn spawn_current(program_dir: &Path) -> Result<ExitCode, String> {
     let host = host_target().map_err(|e| e.to_string())?;
     let binary = resolve_current_binary(&layout, host).map_err(|e| e.to_string())?;
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let status = Command::new(&binary)
+    exec_or_run_current(&binary, &args)
+}
+
+#[cfg(unix)]
+fn exec_or_run_current(binary: &Path, args: &[String]) -> Result<ExitCode, String> {
+    use std::os::unix::process::CommandExt;
+    // Unix 直接 exec 替换当前进程镜像，避免残留一层 launcher 包装进程。
+    let err = Command::new(binary).args(args).exec();
+    Err(format!("无法启动当前版本：{err}"))
+}
+
+#[cfg(not(unix))]
+fn exec_or_run_current(binary: &Path, args: &[String]) -> Result<ExitCode, String> {
+    let status = Command::new(binary)
         .args(args)
         .status()
         .map_err(|e| format!("无法启动当前版本：{e}"))?;

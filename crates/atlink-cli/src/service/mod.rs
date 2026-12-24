@@ -18,7 +18,9 @@ pub use assistants::{
     instance_key_for_adapter, instance_key_for_adapter_including_revoked,
     remember_instance_adapter, unassigned_first_instance_key,
 };
-pub use cli::{PreparedRun, prepare_run, run_cli, run_main, run_worker_cli};
+pub use cli::{
+    PreparedRun, prepare_run, run_cli, run_main, run_worker_cli, start_detached_service,
+};
 pub use host::{ServiceHost, ServiceOptions};
 pub use ledger::LedgerLock;
 pub use spec::WorkerSpec;

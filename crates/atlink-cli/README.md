@@ -22,7 +22,7 @@ The npm package `@artec/atlink` is a small launcher around this binary.
 
 ### `atlink` / `atlink open` and `atlink connect`
 
-Running `atlink` with no arguments or `atlink open` launches the local loopback connect panel (`http://127.0.0.1:9527/`) in your browser, detects installed assistants, lets you choose a project folder, bind the computer, and manage local scheduled tasks. `atlink connect` runs the direct connect flow.
+Running `atlink` with no arguments (or `npx @artec/atlink` / `atlink open`) automatically installs the stable launcher under `~/.atlink/program/launcher`, starts the background resident service (with the macOS menu bar tray icon), and opens the management UI (`http://127.0.0.1:9527/`). When already running it wakes the existing instance; when stopped it restarts automatically. Pass `--once` (or `--temporary`) for a foreground temporary session without installing a resident launcher. `atlink connect` runs the direct terminal connect flow.
 
 ### `atlink bind`
 

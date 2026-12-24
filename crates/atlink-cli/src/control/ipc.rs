@@ -1,6 +1,6 @@
 //! 用户级本机 IPC。Unix 使用配置根下的受限套接字；Windows 使用当前用户命名管道。
 
-use super::contract::{CONTROL_PROTOCOL, ControlRequest, ControlResponse};
+use super::contract::{CONTROL_PROTOCOL, ControlOp, ControlRequest, ControlResponse};
 use super::{ControlError, Result, canonical_config_root, ensure_runtime_dir};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 pub const SOCKET_FILE_NAME: &str = "control.sock";
 const MAX_IPC_BYTES: usize = 64 * 1024;
 const IPC_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+const IPC_UPDATE_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(25);
 
 pub fn ipc_socket_path(config_root: &Path) -> Result<PathBuf> {
     let runtime = ensure_runtime_dir(config_root)?;
@@ -135,8 +136,13 @@ mod unix {
             let path = ipc_socket_path(config_root)?;
             let mut stream = UnixStream::connect(&path)
                 .map_err(|e| ControlError::new("ipc_connect", e.to_string()))?;
+            let read_timeout = if req.op == ControlOp::Update {
+                super::IPC_UPDATE_READ_TIMEOUT
+            } else {
+                super::IPC_READ_TIMEOUT
+            };
             stream
-                .set_read_timeout(Some(super::IPC_READ_TIMEOUT))
+                .set_read_timeout(Some(read_timeout))
                 .map_err(|e| ControlError::new("ipc_timeout", e.to_string()))?;
             stream
                 .set_write_timeout(Some(super::IPC_READ_TIMEOUT))

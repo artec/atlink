@@ -288,13 +288,43 @@ fn start_resident_panel(
 fn cmd_open(args: &[String]) -> Result<(), String> {
     let once = atlink_cli::runtime::wants_once(args)?;
     let state_dir = default_state_dir();
-    if !once && let Some(wake) = atlink_cli::runtime::try_wake_installed(&state_dir)? {
-        atlink_cli::runtime::present_management_wake(&wake);
-        return Ok(());
+    if once {
+        guard_writer(&state_dir)?;
+        let panel = Arc::new(panel::Panel::new());
+        return panel::serve_panel(panel);
     }
-    guard_writer(&state_dir)?;
-    let panel = Arc::new(panel::Panel::new());
-    panel::serve_panel(panel)
+    ensure_and_wake_resident(&state_dir)
+}
+
+fn ensure_and_wake_resident(state_dir: &std::path::Path) -> Result<(), String> {
+    let locate = atlink_cli::runtime::locate_service(state_dir);
+    if locate.program_missing {
+        return Err(atlink_cli::runtime::try_wake_installed(state_dir)
+            .err()
+            .unwrap_or_else(|| "已安装程序缺失，请重新定位稳定入口后再打开。".into()));
+    }
+    if locate.ipc_up {
+        match atlink_cli::runtime::try_wake_installed(state_dir) {
+            Ok(Some(wake)) => {
+                atlink_cli::runtime::present_management_wake(&wake);
+                return Ok(());
+            }
+            Ok(None) => {}
+            // 残留的失效套接字且服务锁未占用时，允许继续拉起常驻服务并覆盖陈旧套接字。
+            Err(_) if !locate.lock_held => {}
+            Err(err) => return Err(err),
+        }
+    }
+    if locate.lock_held {
+        return Err(atlink_cli::runtime::writer_conflict_message());
+    }
+    atlink_cli::update::ensure_stable_program_installed(state_dir).map_err(|e| e.to_string())?;
+    atlink_cli::service::start_detached_service(state_dir, &[])?;
+    let wake = atlink_cli::runtime::try_wake_installed(state_dir)?
+        .ok_or_else(|| "常驻服务已启动但未能获取管理页地址。".to_string())?;
+    println!("ATLink 常驻服务已启动（关闭终端后仍会在后台与菜单栏保持运行）。");
+    atlink_cli::runtime::present_management_wake(&wake);
+    Ok(())
 }
 
 fn panel_connect(panel: Arc<panel::Panel>) -> Result<(), String> {

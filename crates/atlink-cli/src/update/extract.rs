@@ -111,12 +111,36 @@ fn mark_executable(path: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn copy_into_version_dir(src: &Path, dest_dir: &Path, host: HostTarget) -> Result<PathBuf> {
+/// 原子复制可执行文件（同目录临时文件 -> 赋予 0755 -> rename），避免半写与 macOS Apple Silicon 签名缓存失效。
+pub fn copy_executable_atomic(src: &Path, dest: &Path) -> Result<()> {
     refuse_unverified_run(src)?;
-    atlink_client::ensure_secure_dir_0700(dest_dir)
-        .map_err(|e| UpdateError::new("extract", e.to_string()))?;
+    if let Some(parent) = dest.parent() {
+        atlink_client::ensure_secure_dir_0700(parent)
+            .map_err(|e| UpdateError::new("extract", e.to_string()))?;
+    }
+    let suffix = atlink_client::generate_random_hex_id(6).unwrap_or_else(|_| "tmp".into());
+    let name = dest
+        .file_name()
+        .and_then(|item| item.to_str())
+        .unwrap_or("atlink");
+    let tmp = dest.with_file_name(format!(".{name}.{suffix}.tmp"));
+    if let Err(err) = fs::copy(src, &tmp) {
+        let _ = fs::remove_file(&tmp);
+        return Err(UpdateError::new("extract", err.to_string()));
+    }
+    if let Err(err) = mark_executable(&tmp) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if let Err(err) = fs::rename(&tmp, dest) {
+        let _ = fs::remove_file(&tmp);
+        return Err(UpdateError::new("extract", err.to_string()));
+    }
+    Ok(())
+}
+
+pub fn copy_into_version_dir(src: &Path, dest_dir: &Path, host: HostTarget) -> Result<PathBuf> {
     let dest = dest_dir.join(host.binary);
-    fs::copy(src, &dest).map_err(|e| UpdateError::new("extract", e.to_string()))?;
-    mark_executable(&dest)?;
+    copy_executable_atomic(src, &dest)?;
     Ok(dest)
 }

@@ -1,6 +1,6 @@
 # ATLink 项目核心上下文
 
-> 更新日期：2026-12-24　|　当前基线：**`HEAD: f42d842`（0.3.0 发版就绪，待执行 `bun run release 0.3.0`；当前包版本 `0.2.1`）**
+> 更新日期：2026-12-24　|　当前基线：**`0.3.0` 已发布至 npmjs 与 R2 CDN；当前工作区含 `0.3.1` 修复（默认入口自动常驻化 + 在线检查更新 IPC 超时修复），待发版**
 > 独立前端库：`@artec/atlink-web` `0.1.0`（单独维护版本）
 > 协议权威规范：[spec/atlink-v0.md](../spec/atlink-v0.md)（v0）　|　扩展规范：[spec/activity-v0.md](../spec/activity-v0.md)、[spec/session-history-v0.md](../spec/session-history-v0.md)、[spec/device-registry-v0.md](../spec/device-registry-v0.md)
 > 冻结实测与审计：[spec/p0-freeze-report.md](../spec/p0-freeze-report.md)、[docs/todo/atlink-0.3.0-w22.md](../docs/todo/atlink-0.3.0-w22.md)　|　0.3.0 总计划：[docs/todo/atlink-0.3.0.md](../docs/todo/atlink-0.3.0.md)
@@ -34,20 +34,21 @@ ATLink 是艾特（Personal Agent，`my.at.cn`）与艾聊（Social Agent，`ch.
 2. **`crates/atlink-client`**：
    - 设备授权流与设备登记、动态发现、严格重连序（WS 握手 → `initialize` → 补交 `_cn.at/turn/finalized` → `_cn.at/lifecycle/ready`）、SQLite `WAL + synchronous=FULL` 账本、Worker 心跳防假活、权限单飞与过期自动撤销、回执与轮次核对，以及活动与控制泵。
 3. **`crates/atlink-cli`**：
-   - 常驻服务与控制面：`service run|install|start|stop|restart|status|uninstall|enable|disable|tray`、本机独占锁与 Unix socket / 命名管道 IPC、多助手独立子进程监督、旧版 `0.2.x` 目录迁移（`migrate`）；
+   - 默认入口与常驻服务：裸跑 `npx @artec/atlink` / `atlink open` 自动原子安装稳定入口 `~/.atlink/program/launcher` 与 `runtime/install.json`（脱离 `_npx` 缓存）、`launcher` 在 Unix 通过 `exec` 零包装进程切换至 `current` 版本、后台脱离终端拉起常驻服务（含 macOS 菜单栏托盘与 `127.0.0.1:9527` 新版管理页）并自动打开浏览器，停服或异常残留失效套接字后再次运行自动恢复；`--once` 保留前台临时模式；
+   - 控制面与迁移：`service run|install|start|stop|restart|status|uninstall|enable|disable|tray`、本机独占锁与 Unix socket / 命名管道 IPC（`ControlOp::Update` 独立 25s 读超时）、多助手独立子进程监督、旧版 `0.2.x` 目录迁移（`migrate`）；
    - 本机管理页（`127.0.0.1:9527`）：深浅色主题自适应、sticky 悬浮导航栏、实时状态轮询同步、macOS 风格开关、原生 `<dialog>` 文件夹授权与确认弹窗、当前版本与升级阶段展示；
    - macOS 原生菜单栏托盘（`macos_tray.rs`）：零额外 crate 直接调用 AppKit/Foundation，16pt 模板图标、`NSMenuDelegate` 实时状态头与暂停/恢复联动、`LaunchAgents` 登录自启开关（原子写 plist，隔离测试受 `ATLINK_PLATFORM_HOME` 保护）；
-   - 在线签名更新器（`update/`）：已嵌入正式生产 Ed25519 公钥（`ed25519:ac6c2d76d3f34edf0768c839243d4fc8`），支持 `remote.rs` 拉取签名清单与 npmjs 下载、`launcher` 目录首次自举、独立子进程升级防 IPC 自锁、隔离自检与失败自动回退；
+   - 在线签名更新器（`update/`）：已嵌入正式生产 Ed25519 公钥（`ed25519:ac6c2d76d3f34edf0768c839243d4fc8`），支持 `remote.rs` 拉取签名清单与 npmjs 下载（清单不新于当前版本时跳过 5 包冗余探测）、`launcher` 目录首次自举、独立子进程升级防 IPC 自锁、隔离自检与失败自动回退；
    - 专属适配器（共用 `agent_jobs` 调度、按需历史、附件与 `allow_loopback` 围栏透传、定时任务与简报追问）+ 通用 stdio ACP 透传：Codex、Claude Code、Grok、Antigravity（`agy`）、Gemini CLI、OpenCode、Pi、DeepSeek、Qoder、MiniMax、Kimi 共 11 个。
 4. **发布与自动化管线**：
    - `scripts/release.ts` 集成 `bun run release`（编译打包 npm 五包 → 自动递增 `sequence` → 读取本机离线私钥签发 `latest.json` → 创建/更新 GitHub Release）与 `bun run update:keygen`；
    - `.github/workflows/mirror-r2.yml` + `scripts/mirror-release-r2.sh` 在 GitHub Release 发布后自动验签、核对 npmjs 五包字节哈希并镜像 `atlink/latest.json` 至 R2 CDN（仓库 4 项 R2 Secrets/Vars 已配齐）。
 5. **审计与验证状态**：
-   - W22 独立复审（第十二轮）已完成，双仓 P0/P1/P2 代码缺陷全部清零；`atlink` 工作区测试（411 项）、`bun run test:release`（22 项）、`launcher.test.mjs`（8 项）及 `clippy` 零告警全通过。
+   - W22 独立复审（第十二轮）已完成，双仓 P0/P1/P2 代码缺陷全部清零；`atlink` 工作区测试、`bun run test:release`（22 项）、`launcher.test.mjs`（9 项，含裸启动自动安装常驻与停服/残留套接字恢复全链路回归）及 `clippy` 零告警全通过。
 
 ## 4. 下一步方向
 
-- 由负责人执行 `bun run release 0.3.0` 发布首个 0.3.0 公开版并核验 npmjs 五包与 `https://cdn.artec.net/atlink/latest.json`；
-- 0.3.0 发布后补齐 Windows x64、Linux x64、macOS Intel 真机安装/常驻/更新/卸载实测；
-- 后续按需补跑外部 Agent 0.3.0 实机长稳演练（T05/T14）及线上升级回退演练；
+- 由负责人提交当前修复并执行 `bun run release 0.3.1` 发布 `0.3.1`，同时可顺带验证首次 `0.3.0 → 0.3.1` 真机一键在线升级与 CDN 镜像同步；
+- 发布后补齐 Windows x64、Linux x64、macOS Intel 真机安装/常驻/更新/卸载实测；
+- 后续按需补跑外部 Agent 0.3.x 实机长稳演练（T05/T14）及线上升级回退演练；
 - 历史继承门禁：微信小程序真机 `wx.connectSocket` 单帧边界探针由小程序工程跟进验证。

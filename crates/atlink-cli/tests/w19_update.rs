@@ -836,3 +836,72 @@ fn online_http_manifest_and_npm_tarball_upgrade_and_tamper_rejection() {
     let _ = fs::remove_dir_all(&empty_prod.config_root);
     let _ = fs::remove_dir_all(&prod_reject_online.config_root);
 }
+
+#[test]
+fn ensure_stable_program_installed_bootstraps_and_respects_records() {
+    let root = short_root("bootstrap-stable").join("中文 配置");
+    let launcher = atlink_cli::update::ensure_stable_program_installed(&root).unwrap();
+    assert!(launcher.is_file(), "launcher 应已原子落盘");
+    let layout = ProgramLayout::open(&root.join("program")).unwrap();
+    assert_eq!(
+        layout.current_version().as_deref(),
+        Some(env!("CARGO_PKG_VERSION"))
+    );
+    let host = atlink_cli::update::host_target().unwrap();
+    assert!(
+        layout
+            .binary_path(env!("CARGO_PKG_VERSION"), host)
+            .is_file()
+    );
+    let install_json = root.join("runtime").join("install.json");
+    assert!(install_json.is_file());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&install_json).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    // 二次调用幂等
+    let again = atlink_cli::update::ensure_stable_program_installed(&root).unwrap();
+    assert_eq!(again, launcher);
+
+    // 保留已有有效自定义入口
+    let custom_root = short_root("bootstrap-custom");
+    let custom_bin = custom_root.join("custom-atlink");
+    fs::write(&custom_bin, b"custom").unwrap();
+    fs::create_dir_all(custom_root.join("runtime")).unwrap();
+    fs::write(
+        custom_root.join("runtime").join("install.json"),
+        serde_json::json!({
+            "launcherPath": custom_bin,
+            "programPath": custom_bin,
+            "serviceCwd": custom_root,
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let kept = atlink_cli::update::ensure_stable_program_installed(&custom_root).unwrap();
+    assert_eq!(kept, custom_bin);
+
+    // 已记录入口缺失时必须拒绝静默覆盖
+    let missing_root = short_root("bootstrap-missing");
+    fs::create_dir_all(missing_root.join("runtime")).unwrap();
+    fs::write(
+        missing_root.join("runtime").join("install.json"),
+        serde_json::json!({
+            "launcherPath": missing_root.join("gone-atlink"),
+            "programPath": missing_root.join("gone-atlink"),
+            "serviceCwd": missing_root,
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let err = atlink_cli::update::ensure_stable_program_installed(&missing_root).unwrap_err();
+    assert_eq!(err.code, "missing-binary");
+    assert!(err.message.contains("重新定位"));
+
+    let _ = fs::remove_dir_all(root.parent().unwrap());
+    let _ = fs::remove_dir_all(&custom_root);
+    let _ = fs::remove_dir_all(&missing_root);
+}

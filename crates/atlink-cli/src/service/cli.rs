@@ -260,25 +260,37 @@ fn find_on_path(name: &str) -> Option<String> {
     None
 }
 
+/// 在后台脱离终端拉起常驻服务并等待本机 IPC 就绪。
+pub fn start_detached_service(root: &Path, args: &[String]) -> Result<(), String> {
+    start_detached(root, args)
+}
+
 fn start_detached(root: &Path, args: &[String]) -> Result<(), String> {
+    atlink_client::ensure_secure_dir_0700(root).map_err(|e| format!("无法准备配置目录：{e}"))?;
     persist_cli_spec(root, args)?;
     if ipc_hello_ok(root) {
         return Ok(());
     }
     let layout = layout_for(root);
+    let cwd = if layout.service_cwd.is_dir() {
+        layout.service_cwd.clone()
+    } else {
+        root.to_path_buf()
+    };
     let mut cmd = Command::new(&layout.program_path);
     cmd.arg("service")
         .arg("run")
         .arg("--state-dir")
         .arg(root)
         .args(args)
-        .current_dir(&layout.service_cwd)
+        .env("ATLINK_STATE_DIR", root)
+        .current_dir(&cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     detach_from_terminal(&mut cmd);
-    cmd.spawn().map_err(|e| format!("无法启动常驻服务：{e}"))?;
-    wait_for_ipc(root)
+    let mut child = cmd.spawn().map_err(|e| format!("无法启动常驻服务：{e}"))?;
+    wait_for_ipc_with_child(root, &mut child)
 }
 
 fn stop_service(root: &Path) -> Result<(), String> {
@@ -298,11 +310,21 @@ fn stop_service(root: &Path) -> Result<(), String> {
     }
 }
 
-fn wait_for_ipc(root: &Path) -> Result<(), String> {
+fn wait_for_ipc_with_child(root: &Path, child: &mut std::process::Child) -> Result<(), String> {
     let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(5) {
+    while start.elapsed() < Duration::from_secs(8) {
         if ipc_hello_ok(root) {
             return Ok(());
+        }
+        if let Ok(Some(status)) = child.try_wait() {
+            // 若并发启动时另一进程刚接管并拉起服务，仍视为启动成功。
+            thread::sleep(Duration::from_millis(80));
+            if ipc_hello_ok(root) {
+                return Ok(());
+            }
+            return Err(format!(
+                "常驻服务启动后提前退出（{status}）。请确认 127.0.0.1:9527 未被其他进程占用后重试。"
+            ));
         }
         thread::sleep(Duration::from_millis(40));
     }

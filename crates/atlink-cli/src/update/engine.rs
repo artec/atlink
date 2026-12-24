@@ -3,7 +3,7 @@
 use super::download::{DirSource, MemorySource, PackageSource, download_verified, staging_dir};
 use super::drain::{require_drain_or_postpone, require_idle};
 use super::error::{Result, UpdateError};
-use super::extract::{copy_into_version_dir, install_verified_package};
+use super::extract::{copy_executable_atomic, copy_into_version_dir, install_verified_package};
 use super::host::{ServiceGate, view_from_gate};
 use super::inject::FaultInject;
 use super::journal::{
@@ -131,7 +131,11 @@ fn resolve_request_sources(req: &UpdateRequest) -> Result<UpdateRequest> {
             (resolved.manifest.as_ref(), resolved.remote.as_ref())
     {
         let verified = verify_manifest(manifest, &resolved.trust, resolved.allow_test_trust_root)?;
-        resolved.registry = probe_npm_release_packages(remote, &verified.version)?;
+        if super::manifest::compare_stable_version(&verified.version, &resolved.current_version)
+            .is_ok_and(|ord| ord > 0)
+        {
+            resolved.registry = probe_npm_release_packages(remote, &verified.version)?;
+        }
     }
     Ok(resolved)
 }
@@ -198,15 +202,101 @@ fn apply_after_consent(
     switch_and_accept(&resolved, gate, layout, journal)
 }
 
+/// 确保配置根下已安装稳定的常驻入口（`launcher`、当前版本目录、`current` 与 `runtime/install.json`）。
+///
+/// - 若 `runtime/install.json` 已记录有效入口，则保留已有配置，不覆盖用户自定义路径；
+/// - 若记录的入口指向本配置根的 `program_dir` 但 `current` 尚未初始化，则补齐当前版本；
+/// - 若尚未安装稳定入口（首次运行或从 0.2.x/npx 升级），则原子复制当前二进制到稳定目录，脱离 `_npx` 临时缓存。
+pub fn ensure_stable_program_installed(config_root: &Path) -> Result<PathBuf> {
+    atlink_client::ensure_secure_dir_0700(config_root)
+        .map_err(|e| UpdateError::new("bootstrap", e.to_string()))?;
+    let program_dir = program_dir_from_env(config_root);
+    if let Some(recorded) = read_recorded_install_program(config_root) {
+        if !recorded.is_file() {
+            return Err(UpdateError::new(
+                "missing-binary",
+                format!(
+                    "已安装程序不在记录路径 `{}`。请重新定位稳定入口后再打开。",
+                    recorded.display()
+                ),
+            ));
+        }
+        let canon_prog_dir = program_dir
+            .canonicalize()
+            .unwrap_or_else(|_| program_dir.clone());
+        let canon_recorded = recorded.canonicalize().unwrap_or_else(|_| recorded.clone());
+        if recorded.starts_with(&program_dir) || canon_recorded.starts_with(&canon_prog_dir) {
+            let layout = ProgramLayout::open(&program_dir)?;
+            ensure_version_entry(&layout)?;
+        }
+        return Ok(recorded);
+    }
+    install_current_exe_into_program_dir(config_root, &program_dir)
+}
+
+fn read_recorded_install_program(config_root: &Path) -> Option<PathBuf> {
+    let record_path = config_root.join("runtime").join("install.json");
+    let bytes = std::fs::read(record_path).ok()?;
+    let value: Value = serde_json::from_slice(&bytes).ok()?;
+    for key in ["launcherPath", "programPath"] {
+        if let Some(raw) = value.get(key).and_then(Value::as_str) {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                return Some(PathBuf::from(trimmed));
+            }
+        }
+    }
+    None
+}
+
+fn install_current_exe_into_program_dir(config_root: &Path, program_dir: &Path) -> Result<PathBuf> {
+    let exe = current_executable_path()?;
+    super::download::refuse_unverified_run(&exe)?;
+    let layout = ProgramLayout::open(program_dir)?;
+    let host = host_target()?;
+    let version = env!("CARGO_PKG_VERSION");
+    if !layout.binary_path(version, host).is_file() {
+        copy_into_version_dir(&exe, &layout.version_dir(version, host), host)?;
+    }
+    let launcher = super::layout::launcher_path(&layout);
+    if !launcher.is_file() {
+        copy_executable_atomic(&exe, &launcher)?;
+    }
+    if !super::layout::current_is_runnable(&layout, host) {
+        super::layout::write_pointer(&layout, super::layout::CURRENT_FILE, version)?;
+    }
+    let canonical_launcher = launcher.canonicalize().unwrap_or_else(|_| launcher.clone());
+    write_bootstrap_install_record(config_root, &canonical_launcher, true)?;
+    Ok(canonical_launcher)
+}
+
+fn ensure_version_entry(layout: &ProgramLayout) -> Result<()> {
+    let host = host_target()?;
+    if super::layout::current_is_runnable(layout, host) {
+        return Ok(());
+    }
+    let exe = current_executable_path()?;
+    super::download::refuse_unverified_run(&exe)?;
+    let version = env!("CARGO_PKG_VERSION");
+    if !layout.binary_path(version, host).is_file() {
+        copy_into_version_dir(&exe, &layout.version_dir(version, host), host)?;
+    }
+    super::layout::write_pointer(layout, super::layout::CURRENT_FILE, version)
+}
+
+fn current_executable_path() -> Result<PathBuf> {
+    std::env::current_exe()
+        .ok()
+        .map(|path| path.canonicalize().unwrap_or(path))
+        .ok_or_else(|| UpdateError::new("bootstrap", "无法定位当前运行程序"))
+}
+
 /// 首次一键升级时若尚未初始化 `~/.atlink/program/`，自动复制当前稳定可执行文件建立 `launcher` 与可回退旧版。
 fn ensure_bootstrap_program_layout(req: &UpdateRequest, layout: &ProgramLayout) -> Result<()> {
     if layout.current_version().is_some() {
         return Ok(());
     }
-    let exe = std::env::current_exe()
-        .ok()
-        .map(|path| path.canonicalize().unwrap_or(path))
-        .ok_or_else(|| UpdateError::new("bootstrap", "无法定位当前运行程序"))?;
+    let exe = current_executable_path()?;
     let exe_str = exe.to_string_lossy();
     if ["/_npx/", "/.npm/", "/npm-cache/", "/node_modules/"]
         .iter()
@@ -222,45 +312,35 @@ fn ensure_bootstrap_program_layout(req: &UpdateRequest, layout: &ProgramLayout) 
     copy_into_version_dir(&exe, &current_dir, host)?;
     let launcher = super::layout::launcher_path(layout);
     if !launcher.is_file() {
-        std::fs::copy(&exe, &launcher).map_err(|e| UpdateError::new("bootstrap", e.to_string()))?;
-        mark_launcher_executable(&launcher)?;
+        copy_executable_atomic(&exe, &launcher)?;
     }
     super::layout::write_pointer(layout, super::layout::CURRENT_FILE, &req.current_version)?;
-    write_bootstrap_install_record(&req.config_root, &launcher)?;
+    write_bootstrap_install_record(&req.config_root, &launcher, false)?;
     Ok(())
 }
 
-fn write_bootstrap_install_record(config_root: &Path, launcher: &Path) -> Result<()> {
+fn write_bootstrap_install_record(
+    config_root: &Path,
+    launcher: &Path,
+    overwrite: bool,
+) -> Result<()> {
     let runtime_dir = config_root.join("runtime");
     let record_path = runtime_dir.join("install.json");
-    if record_path.is_file() {
+    if !overwrite && record_path.is_file() {
         return Ok(());
     }
     atlink_client::ensure_secure_dir_0700(&runtime_dir)
         .map_err(|e| UpdateError::new("bootstrap", e.to_string()))?;
+    let cwd = config_root
+        .canonicalize()
+        .unwrap_or_else(|_| config_root.to_path_buf());
     let body = serde_json::json!({
         "launcherPath": launcher.to_string_lossy(),
         "programPath": launcher.to_string_lossy(),
-        "serviceCwd": config_root.to_string_lossy(),
+        "serviceCwd": cwd.to_string_lossy(),
     });
     atlink_client::atomic_write_0600(&record_path, body.to_string().as_bytes())
         .map_err(|e| UpdateError::new("bootstrap", e.to_string()))
-}
-
-fn mark_launcher_executable(path: &Path) -> Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mut perm = std::fs::metadata(path)
-            .map_err(|e| UpdateError::new("bootstrap", e.to_string()))?
-            .permissions();
-        perm.set_mode(0o755);
-        std::fs::set_permissions(path, perm)
-            .map_err(|e| UpdateError::new("bootstrap", e.to_string()))?;
-    }
-    #[cfg(not(unix))]
-    let _ = path;
-    Ok(())
 }
 
 fn remember_sequence(req: &UpdateRequest) -> Result<()> {
