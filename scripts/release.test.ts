@@ -419,9 +419,12 @@ test("离线候选清单只使用测试密钥并可写回临时目录", () => {
 
 test("主包 files 白名单包含离线校验辅助文件", () => {
   const pkg = JSON.parse(read(join(root, "npm", main, "package.json")));
+  const workspaceVersion = syncVersion(root);
   expect(pkg.files).toEqual(["cli.mjs", "update-verify.mjs"]);
-  expect(pkg.version).toBe("0.2.1");
-  expect(Object.values(pkg.optionalDependencies)).toEqual(Array(4).fill("0.2.1"));
+  expect(pkg.version).toBe(workspaceVersion);
+  expect(Object.values(pkg.optionalDependencies)).toEqual(
+    Array(4).fill(workspaceVersion),
+  );
 });
 
 test("生产更新密钥生成拒绝写入仓库内，并可签发通过生产信任根校验的 latest.json", () => {

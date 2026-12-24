@@ -4,9 +4,13 @@
 
 面向本机 AI Agent 的开放反向拨号 ACP 协议、Sans-I/O Rust 协议核心、阻塞本机客户端与通用桥接 CLI。
 
-## ATLink 0.2.1
+## ATLink 0.3.0
+
+0.3.0 新增单用户多助手常驻服务（独立子进程隔离与设备登记）、全新深浅色本机管理界面（`127.0.0.1:9527`，导航栏滚动贴顶）、macOS 原生顶部菜单栏托盘与「登录时启动」真实开关、旧版 `0.2.x` 状态目录迁移，以及基于内置 Ed25519 生产信任根的一键在线更新（CDN 仅托管签名清单 `latest.json`，各平台二进制 `.tgz` 直接从 npmjs 拉取并按清单哈希校验）。
 
 Codex、Claude Code、Grok、Antigravity（`agy`）、Gemini CLI、OpenCode、Pi、DeepSeek、Qoder、MiniMax 和 Kimi 的专属适配器支持选择项目与会话、按需读取历史问答、传送附件、运行定时任务和生成简报。客户端加强了会话与轮次校验，自动撤销过期审批，并在重连补交回复时核对回执。
+
+> 平台说明：macOS Apple Silicon 已完成全链路实测；Windows x64、Linux x64、macOS Intel 真机常驻验收与扩展外部 Agent 长稳演练将在 0.3.0 发布后陆续补测。
 
 - **协议**仍为 ATLink v0。通用 ACP 桥接器要求会话更新携带正确的 `sessionId`，提问结束时须返回非空的 `stopReason`。
 - **Rust 接入**直接构造 `WorkerOutbound::PermissionRequest` 时，须传入 `expires_at_ms`，即审批截止时刻的 Unix 毫秒时间戳。解构时可读取该字段或用 `..` 忽略。
@@ -110,7 +114,7 @@ ATLink 是一个 MIT 许可的协议与工具链，用于在不开放入站端�
 | --- | --- |
 | [`crates/atlink-core`](crates/atlink-core/README.md) | Sans-I/O 协议核心：SAS、Ed25519、信任状态机、投递账本规则、出站脱敏、线缆帧、分片、MCP 门控、接力配额与可选扩展线缆类型。 |
 | [`crates/atlink-client`](crates/atlink-client/README.md) | 同步阻塞本机客户端（零 Tokio）：设备绑定、动态发现、反向 WebSocket、SQLite 持久化账本、Worker 心跳、权限审批、动态与控制泵。 |
-| [`crates/atlink-cli`](crates/atlink-cli/README.md) | `atlink` 命令行工具，提供 `open`、`connect`、`bind`、`trust-key`、`run`、`status` 与 `*-tasks`；内置 Codex、Claude Code、Grok、Antigravity、Gemini CLI、OpenCode、Pi、DeepSeek、Qoder、MiniMax 和 Kimi 专属适配器，并支持通过 `-- <agent-cmd> [args...]` 桥接任意 stdio ACP Agent。 |
+| [`crates/atlink-cli`](crates/atlink-cli/README.md) | `atlink` 命令行工具，提供 `open`、`connect`、`bind`、`trust-key`、`run`、`service`、`update`、`migrate`、`status` 与 `*-tasks`；内置 `127.0.0.1:9527` 管理页、macOS 菜单栏托盘与登录自启开关、签名在线更新器、11 个专属适配器，并支持通过 `-- <agent-cmd> [args...]` 桥接任意 stdio ACP Agent。 |
 | [`crates/atlink-test-hub`](crates/atlink-test-hub/README.md) | P0 故障注入测试 Hub 夹具：崩溃窗口、租约仲裁、恶意绑定钩子、MCP 门控与房间同步检查。 |
 | [`packages/atlink-web`](packages/atlink-web/README.md) | 零运行时依赖的 Web/Node 工具库，与 Rust 核心逐字节共享 `short_sas`、WebCrypto Ed25519 与帧分片实现。 |
 | [`npm/@artec/atlink`](npm/@artec/atlink/package.json) | npm 启动器包与平台相关 `optionalDependencies` 骨架，用于 `npx @artec/atlink`。 |
@@ -171,7 +175,8 @@ atlink run --state-dir ~/.atlink --project demo=/path/to/project -- <agent-cmd> 
 
 在 macOS 仓库根目录运行。需要 Bun、Node.js、npm、Rust、Xcode 命令行工具、Docker Desktop、cargo-xwin、LLVM 和 LLD。Apple Silicon 机器还需执行一次 `rustup target add x86_64-apple-darwin x86_64-pc-windows-msvc`。Intel Mac 将前一个目标换为 `aarch64-apple-darwin`。发布前用有 @artec 发布权限的账号登录 npmjs，按 npm 提示完成双重验证。
 
-- `bun run release patch` 将补丁号加一，构建并公开发布五个包。也可把 `patch` 换成 `minor`、`major` 或明确的稳定版本号。
+- `bun run release patch`（或 `bun run release 0.3.0`）将同步版本、构建并公开发布五个 npm 包；五包核验通过后，若本机存在 `~/.atlink-release/atlink-update-signing-key.json`，还会自动从线上 `https://cdn.artec.net/atlink/latest.json` 计算下一个递增 `sequence`、签发 `latest.json` 并创建/更新 GitHub Release，触发 `.github/workflows/mirror-r2.yml` 验签核对 npmjs 五包字节后自动上传清单到 Cloudflare R2 CDN。可选 `--notes "更新说明"` 与 `--no-cdn`。
+- `bun run update:keygen` 仅在首次需要生成 ATLink 专属离线生产 Ed25519 密钥对时运行（拒绝写入仓库内，私钥保存在仓库外 `0600` 文件）。
 - `bun run bump patch` 只改版本，同步根 Cargo.toml、Cargo.lock、五个 package.json 和主包四项可选依赖。随后用 `bun run release` 发布当前版本，避免再次升版。
 - `bun run pack:npm` 只构建并校验当前版本，产物在 `dist/npm/<版本>/`。Linux 默认使用 Docker 的 amd64 Rust 镜像，可用 `ATLINK_LINUX_IMAGE` 指定相同工具链的本地 amd64 镜像。
 - `bun run release --status` 只读核对当前版本的五个本地包与 npm 公开版本。上传命令报错时会自动核验，只有同版本 SHA-512 一致才继续。若版本仍在暂存审批中，先在 npmjs 核对并处理审批，再续发。

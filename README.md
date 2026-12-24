@@ -4,9 +4,13 @@ English | [中文](README.zh.md)
 
 Open reverse-dial ACP protocol, Sans-I/O Rust protocol core, blocking native client, and generic bridge CLI for connecting local AI agents.
 
-## ATLink 0.2.1
+## ATLink 0.3.0
+
+0.3.0 introduces a single-user resident service with multi-assistant process isolation, device registry support (`deviceId` + independent per-assistant `agentId`), a redesigned local management UI on `127.0.0.1:9527`, a native macOS menu bar tray with LaunchAgent login-start toggle, legacy `0.2.x` migration, and Ed25519-signed online auto-updates (signed `latest.json` on CDN + platform tarballs verified against the embedded production trust root from npmjs).
 
 Dedicated adapters for [Codex](docs/codex.md), [Claude Code](docs/claude.md), [Grok](docs/grok.md), [Antigravity (`agy`)](docs/antigravity.md), [Gemini CLI](docs/gemini.md), [OpenCode](docs/opencode.md), [Pi](docs/pi.md), [DeepSeek](docs/deepseek.md), [Qoder](docs/qoder.md), [MiniMax](docs/minimax.md) and [Kimi](docs/kimi.md) support project and session selection, on-demand Q&A history, attachments, scheduled tasks and briefings. The client checks session and turn identities, expires pending approvals and validates final receipts on reconnect.
+
+> Platform status: macOS Apple Silicon is verified end-to-end; Windows x64, Linux x64, and macOS Intel native runtime verification plus extended external-agent soak drills will follow after the initial 0.3.0 release.
 
 The wire protocol stays at **ATLink v0**. Rust integrations constructing `WorkerOutbound::PermissionRequest` must supply `expires_at_ms` (absolute Unix time in milliseconds). When matching this variant, bind the field or use `..`. The CLI and its four platform packages share the same exact version. The web SDK is versioned separately.
 
@@ -90,7 +94,7 @@ Core boundaries:
 | --- | --- |
 | [`crates/atlink-core`](crates/atlink-core/README.md) | Sans-I/O protocol core: SAS, Ed25519, trust state machine, delivery ledger rules, outbound scrubbing, wire frames, chunking, MCP gate, relay quotas, and optional extension wire types. |
 | [`crates/atlink-client`](crates/atlink-client/README.md) | Blocking native client (no Tokio): device binding, discovery, reverse WebSocket, durable SQLite ledger, worker heartbeat, permission approvals, activity and control pumps. |
-| [`crates/atlink-cli`](crates/atlink-cli/README.md) | `atlink` CLI with `open`, `connect`, `bind`, `trust-key`, `run`, `status`, and `*-tasks`; includes dedicated adapters for Codex, Claude Code, Grok, Antigravity, Gemini CLI, OpenCode, Pi, DeepSeek, Qoder, MiniMax, and Kimi, plus generic stdio ACP bridging via `-- <agent-cmd> [args...]`. |
+| [`crates/atlink-cli`](crates/atlink-cli/README.md) | `atlink` CLI with `open`, `connect`, `bind`, `trust-key`, `run`, `service`, `update`, `migrate`, `status`, and `*-tasks`; includes the local `127.0.0.1:9527` management UI, native macOS menu bar tray with login-start toggle, signed online updater, dedicated adapters for 11 agents, and generic stdio ACP bridging via `-- <agent-cmd> [args...]`. |
 | [`crates/atlink-test-hub`](crates/atlink-test-hub/README.md) | P0 fault-injection test Hub fixture: crash windows, lease arbitration, malicious-bind hooks, MCP gates, and room sync checks. |
 | [`packages/atlink-web`](packages/atlink-web/README.md) | Zero-runtime-dependency Web/Node library sharing `short_sas`, WebCrypto Ed25519, and frame chunking with the Rust core. |
 | [`npm/@artec/atlink`](npm/@artec/atlink/package.json) | npm launcher package and platform-specific `optionalDependencies` skeleton for `npx @artec/atlink`. |
