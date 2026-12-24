@@ -78,6 +78,7 @@ struct Config {
     args: Vec<String>,
     projects: HashMap<String, String>,
     history: bool,
+    allow_loopback: bool,
     empty: Mutex<HashMap<String, String>>,
 }
 impl Config {
@@ -156,6 +157,7 @@ impl GrokBackend {
                 args: args.to_vec(),
                 projects: paths,
                 history,
+                allow_loopback: false,
                 empty: Mutex::default(),
             }),
             rpc: None,
@@ -163,6 +165,12 @@ impl GrokBackend {
             selected: HashMap::new(),
             cancel: Arc::default(),
         })
+    }
+    pub fn with_loopback(mut self, allow_loopback: bool) -> Self {
+        if let Some(cfg) = Arc::get_mut(&mut self.cfg) {
+            cfg.allow_loopback = allow_loopback;
+        }
+        self
     }
     pub fn with_state(
         mut self,
@@ -231,6 +239,7 @@ impl GrokBackend {
                 offer,
                 delivery.ok_or_else(error)?,
                 cwd,
+                self.cfg.allow_loopback,
                 &mut params,
             )?)
         } else {

@@ -312,6 +312,7 @@ fn interrupt_each_step_then_resume_twice_keeps_ledger() {
         MigrateStage::BackedUp,
         MigrateStage::Copied,
         MigrateStage::Verified,
+        MigrateStage::Switching,
         MigrateStage::Switched,
     ];
     for stage in stages {
@@ -336,6 +337,41 @@ fn interrupt_each_step_then_resume_twice_keeps_ledger() {
         assert_eq!(after.activity_targets, before.activity_targets);
         let id = BoundIdentity::load_from_dir(&inst).unwrap();
         assert_eq!(id.agent_id, "ag-w11");
+        let _ = fs::remove_dir_all(&root);
+    }
+}
+
+#[test]
+fn resume_after_move_and_after_root_retire_finishes_without_replaying_ledger() {
+    for fault in [
+        FaultInject::AfterContentsMoved,
+        FaultInject::AfterRootRetired,
+    ] {
+        let root = short_root(match fault {
+            FaultInject::AfterContentsMoved => "moved",
+            _ => "retired",
+        });
+        seed_legacy(&root);
+        let before = snapshot_ledger(&root.join("ledger.sqlite")).unwrap();
+        let err = apply_migrate(
+            &root,
+            &MigrateOptions {
+                confirm_adapter: None,
+                fault,
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "interrupted");
+        assert_eq!(load_journal(&root).unwrap().stage, MigrateStage::Switching);
+        let clean = MigrateOptions::default();
+        resume_migrate(&root, &clean).unwrap();
+        resume_migrate(&root, &clean).unwrap();
+        let inst = instance_dir_of(&root);
+        let after = snapshot_ledger(&inst.join("ledger.sqlite")).unwrap();
+        assert_eq!(after.digest, before.digest);
+        assert_eq!(after.last_acked_seq, before.last_acked_seq);
+        assert!(!root.join("identity.json").exists());
+        assert_eq!(load_journal(&root).unwrap().stage, MigrateStage::Completed);
         let _ = fs::remove_dir_all(&root);
     }
 }
@@ -452,6 +488,35 @@ fn cli_apply_ignores_migrate_fault_env() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(!root.join("identity.json").exists());
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn resume_after_root_retire_completes_even_if_new_ledger_advanced() {
+    let root = short_root("retired-advanced");
+    seed_legacy(&root);
+    let err = apply_migrate(
+        &root,
+        &MigrateOptions {
+            confirm_adapter: None,
+            fault: FaultInject::AfterRootRetired,
+        },
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "interrupted");
+    let inst = instance_dir_of(&root);
+    let mut ledger = LocalLedger::open(&inst, "led-w11").unwrap();
+    ledger
+        .record_delivery_and_reserve_slot("d-advanced", "room-a", "turn-adv", 8, false, 9)
+        .unwrap();
+    drop(ledger);
+    let advanced = snapshot_ledger(&inst.join("ledger.sqlite")).unwrap();
+    let out = resume_migrate(&root, &MigrateOptions::default()).unwrap();
+    assert_eq!(out.stage, MigrateStage::Completed);
+    let kept = snapshot_ledger(&inst.join("ledger.sqlite")).unwrap();
+    assert_eq!(kept.delivery_rows, advanced.delivery_rows);
+    assert_eq!(kept.digest, advanced.digest);
+    assert!(root.join("service.json").is_file());
     let _ = fs::remove_dir_all(&root);
 }
 

@@ -244,6 +244,9 @@ impl ServiceHost {
             .get("allowLoopback")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
+        let before_revision = self.config.revision;
+        let previous = super::assistants::instance_key_for_adapter(&self.root, adapter_id)
+            .and_then(|key| load_instance_spec(&self.root, &key));
         let result = if enabled {
             super::assistants::enable_assistant(
                 &self.root,
@@ -252,22 +255,43 @@ impl ServiceHost {
                 project_dir,
                 allow_loopback,
             )
-            .map(|_| ())
+            .map(Some)
         } else {
-            super::assistants::disable_assistant(&self.root, adapter_id)
+            super::assistants::disable_assistant(&self.root, adapter_id).map(Some)
         };
         match result {
-            Ok(()) => {
+            Ok(Some(key)) => {
+                let restart = !enabled
+                    || previous.is_some_and(|old| {
+                        load_instance_spec(&self.root, &key)
+                            .is_some_and(|new| launch_changed(&old, &new))
+                    });
+                if restart && let Some(slot) = self.slots.get_mut(&key) {
+                    stop_slot(slot, if enabled { "reconfigured" } else { "disabled" });
+                }
+                self.absorb_disk_instances();
                 self.reload_slots();
+                if enabled && let Some(slot) = self.slots.get_mut(&key) {
+                    // 启用或更新目录后重置历史熔断与退避，避免修复配置后槽位继续卡死。
+                    slot.start_failures = 0;
+                    slot.next_spawn_at = std::time::Instant::now();
+                }
                 if self.config.desired_state == "running" && !self.config.paused {
                     self.ensure_workers();
                 }
-                match self.persist() {
-                    Ok(()) => self.snapshot(),
-                    Err(err) => {
-                        ControlResponse::err(self.config.revision, self.generation, err.code)
+                if self.config.revision > before_revision {
+                    self.snapshot()
+                } else {
+                    match self.persist() {
+                        Ok(()) => self.snapshot(),
+                        Err(err) => {
+                            ControlResponse::err(self.config.revision, self.generation, err.code)
+                        }
                     }
                 }
+            }
+            Ok(None) => {
+                ControlResponse::err(self.config.revision, self.generation, "missing_instance")
             }
             Err(err) => ControlResponse::err(self.config.revision, self.generation, &err),
         }
@@ -346,6 +370,14 @@ impl ServiceHost {
         let saved = self.store.save_next(self.config.clone())?;
         self.config = saved;
         Ok(())
+    }
+
+    /// 启用或停用先把实例写进磁盘。这里收回那份结果再单点递增修订，避免用旧内存盖掉实例。
+    fn absorb_disk_instances(&mut self) {
+        if let Ok(disk) = self.store.load_or_default() {
+            self.config.instances = disk.instances;
+            self.config.revision = disk.revision;
+        }
     }
 
     fn poll_workers(&mut self) {
@@ -619,6 +651,14 @@ impl Drop for ServiceHost {
         self.stop_all("host_drop");
         self.lock.take();
     }
+}
+
+fn launch_changed(old: &WorkerSpec, new: &WorkerSpec) -> bool {
+    old.project_dir != new.project_dir
+        || old.project_id != new.project_id
+        || old.command != new.command
+        || old.args != new.args
+        || old.allow_loopback != new.allow_loopback
 }
 
 fn apply_start_desired(root: &Path, config: &mut ServiceConfig) {

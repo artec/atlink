@@ -402,6 +402,53 @@ pub fn instance_may_accept_work(state_dir: &Path, instance_key: &str) -> bool {
         .is_some_and(|tok| !tok.is_empty())
 }
 
+/// 非服务入口读取凭据和账本的目录。
+/// 根目录仍有 `identity.json` 时保持单助手布局；否则只接受唯一未吊销实例，或调用方点名的实例。
+/// 不把令牌写回根目录。
+pub fn credential_dir(
+    state_dir: &Path,
+    instance_key: Option<&str>,
+) -> Result<PathBuf, ClientError> {
+    if let Some(key) = instance_key.filter(|key| !key.is_empty()) {
+        let dir = instance_dir(state_dir, key)?;
+        BoundIdentity::load_from_dir(&dir)?;
+        return Ok(dir);
+    }
+    if state_dir.join(IDENTITY_FILE_NAME).is_file() {
+        return Ok(state_dir.to_path_buf());
+    }
+    let usable = usable_instance_keys(state_dir);
+    match usable.as_slice() {
+        [only] => instance_dir(state_dir, only),
+        [] => Err(ClientError::MissingCredentials("未找到本机连接凭据")),
+        _ => Err(ClientError::BindFailed(
+            "这台电脑有多个助手，请指定要使用的那一个".into(),
+        )),
+    }
+}
+
+fn usable_instance_keys(state_dir: &Path) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(instances_dir(state_dir)) else {
+        return Vec::new();
+    };
+    let mut keys = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !valid_instance_key_for_fs(&name) || !entry.path().join(IDENTITY_FILE_NAME).is_file() {
+            continue;
+        }
+        if InstanceEnablement::load(state_dir, &name)
+            .ok()
+            .is_some_and(|row| row.revoked)
+        {
+            continue;
+        }
+        keys.push(name);
+    }
+    keys.sort();
+    keys
+}
+
 /// 基于 SQLite（`WAL` + `synchronous = FULL` + `0700`/`0600`）的本机持久化去重与补交账本。
 pub struct LocalLedger {
     conn: Connection,
@@ -1194,5 +1241,50 @@ mod registry_layout {
         assert!(!valid_instance_key_for_fs("../escape"));
         assert!(!valid_instance_key_for_fs("a/b"));
         assert!(valid_instance_key_for_fs("inst-key-0001"));
+    }
+
+    #[test]
+    fn credential_dir_uses_only_instance_after_root_identity_is_retired() {
+        let dir = temp_dir("cred-dir");
+        let bound = sample_identity();
+        bound
+            .save_to_dir(&instance_dir(&dir, "inst-key-0002").unwrap())
+            .unwrap();
+        let resolved = credential_dir(&dir, None).unwrap();
+        assert_eq!(resolved, instance_dir(&dir, "inst-key-0002").unwrap());
+        assert!(!dir.join(IDENTITY_FILE_NAME).exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn credential_dir_keeps_legacy_root_and_refuses_ambiguous_instances() {
+        let dir = temp_dir("cred-root");
+        sample_identity().save_to_dir(&dir).unwrap();
+        assert_eq!(credential_dir(&dir, None).unwrap(), dir);
+        let many = temp_dir("cred-many");
+        for key in ["inst-key-0002", "inst-key-0003"] {
+            sample_identity()
+                .save_to_dir(&instance_dir(&many, key).unwrap())
+                .unwrap();
+        }
+        assert!(credential_dir(&many, None).is_err());
+        assert_eq!(
+            credential_dir(&many, Some("inst-key-0003")).unwrap(),
+            instance_dir(&many, "inst-key-0003").unwrap()
+        );
+        InstanceEnablement {
+            instance_key: "inst-key-0002".into(),
+            agent_id: "ag-1".into(),
+            enabled: false,
+            revoked: true,
+        }
+        .save(&many)
+        .unwrap();
+        assert_eq!(
+            credential_dir(&many, None).unwrap(),
+            instance_dir(&many, "inst-key-0003").unwrap()
+        );
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&many);
     }
 }

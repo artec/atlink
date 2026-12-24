@@ -10,16 +10,31 @@ use atlink_client::{
 use std::fs;
 use std::path::Path;
 
-pub fn switch_layout(config_root: &Path, journal: &MigrateJournal) -> Result<()> {
-    refuse_overwrite_if_new_writes(config_root, journal)?;
+pub fn switch_layout(
+    config_root: &Path,
+    journal: &MigrateJournal,
+    fault: super::apply::FaultInject,
+) -> Result<()> {
     let dest = instance_path(config_root, journal)?;
-    refuse_second_identity_copy(config_root, &dest)?;
+    refuse_other_instance_identity(config_root, &dest)?;
     let stage = stage_dir(config_root, &journal.instance_key)?;
+    if stage.join(LEDGER_FILE_NAME).is_file() {
+        refuse_overwrite_if_new_writes(config_root, journal)?;
+    }
     atlink_client::ensure_secure_dir_0700(&dest)
         .map_err(|e| MigrateError::new("instance", e.to_string()))?;
     move_dir_contents(&stage, &dest)?;
+    if fault == super::apply::FaultInject::AfterContentsMoved {
+        return Err(MigrateError::new(
+            "interrupted",
+            "迁移在放入实例目录后被中断",
+        ));
+    }
     write_enablement(config_root, journal)?;
     retire_root_known(config_root)?;
+    if fault == super::apply::FaultInject::AfterRootRetired {
+        return Err(MigrateError::new("interrupted", "迁移在移走根目录后被中断"));
+    }
     write_single_instance_config(config_root, journal)?;
     copy_worker_spec(config_root, journal)?;
     Ok(())
@@ -30,13 +45,7 @@ fn instance_path(config_root: &Path, journal: &MigrateJournal) -> Result<std::pa
         .map_err(|e| MigrateError::new("instance", e.to_string()))
 }
 
-fn refuse_second_identity_copy(config_root: &Path, dest: &Path) -> Result<()> {
-    if dest.join(IDENTITY_FILE_NAME).is_file() {
-        return Err(MigrateError::new(
-            "multi_copy",
-            "拒绝把根身份复制进多个实例",
-        ));
-    }
+fn refuse_other_instance_identity(config_root: &Path, dest: &Path) -> Result<()> {
     let instances = atlink_client::instances_dir(config_root);
     if !instances.is_dir() {
         return Ok(());
@@ -80,7 +89,11 @@ fn move_dir_contents(src: &Path, dst: &Path) -> Result<()> {
     }
     for entry in fs::read_dir(src)? {
         let entry = entry?;
-        fs::rename(entry.path(), dst.join(entry.file_name()))?;
+        let target = dst.join(entry.file_name());
+        if target.exists() {
+            continue;
+        }
+        fs::rename(entry.path(), target)?;
     }
     Ok(())
 }
@@ -109,7 +122,13 @@ fn retire_root_known(config_root: &Path) -> Result<()> {
         let Some(name) = path.file_name() else {
             continue;
         };
-        fs::rename(&path, legacy.join(name))?;
+        let target = legacy.join(name);
+        if target.is_dir() {
+            fs::remove_dir_all(&target)?;
+        } else if target.exists() {
+            fs::remove_file(&target)?;
+        }
+        fs::rename(&path, target)?;
     }
     Ok(())
 }

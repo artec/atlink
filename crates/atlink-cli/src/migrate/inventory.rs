@@ -164,3 +164,31 @@ pub fn dir_bytes(path: &Path) -> u64 {
     }
     total
 }
+
+#[cfg(test)]
+mod tests {
+    use super::scan_inventory;
+
+    #[test]
+    fn migrated_layout_without_root_identity_is_already_migrated() {
+        let root = std::env::temp_dir().join(format!(
+            "atlink-inv-{}-{}",
+            std::process::id(),
+            atlink_client::generate_random_hex_id(4).unwrap()
+        ));
+        let inst = root.join("instances").join("inst-key-0002");
+        std::fs::create_dir_all(&inst).unwrap();
+        std::fs::write(inst.join("identity.json"), b"{}").unwrap();
+        std::fs::write(inst.join("ledger.sqlite"), b"").unwrap();
+        let clean = scan_inventory(&root).unwrap();
+        assert!(clean.already_migrated);
+        std::fs::write(
+            root.join("identity.json"),
+            b"{\"agentToken\":\"tok-secret\"}",
+        )
+        .unwrap();
+        let leftover = scan_inventory(&root).unwrap();
+        assert!(!leftover.already_migrated);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

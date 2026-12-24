@@ -47,9 +47,11 @@ impl Offer {
         }
         Ok(())
     }
-    fn fetch(&self, b: &BoundIdentity, delivery: &str) -> Result<Vec<u8>> {
+    fn fetch(&self, b: &BoundIdentity, delivery: &str, allow_loopback: bool) -> Result<Vec<u8>> {
         self.validate(&b.agent_id, delivery)?;
-        atlink_core::DomainFence::new(&b.hub_url).map_err(|_| denied())?;
+        if !crate::bind::attachment_hub_allowed(&b.hub_url, allow_loopback) {
+            return Err(denied());
+        }
         let config = ureq::Agent::config_builder()
             .max_redirects(0)
             .timeout_global(Some(std::time::Duration::from_secs(20)))
@@ -133,6 +135,7 @@ pub(super) fn receive(
     raw: &Value,
     delivery: &str,
     cwd: &str,
+    allow_loopback: bool,
     params: &mut Value,
 ) -> Result<Option<CopyGuard>> {
     if !j.allow_attachment(cwd) {
@@ -140,7 +143,7 @@ pub(super) fn receive(
     }
     let o: Offer = serde_json::from_value(raw.clone()).map_err(|_| denied())?;
     let b = j.identity()?;
-    let data = o.fetch(&b, delivery)?;
+    let data = o.fetch(&b, delivery, allow_loopback)?;
     if j.identity()?.agent_token != b.agent_token {
         return Err(denied());
     }

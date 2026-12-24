@@ -78,6 +78,7 @@ pub(crate) struct Config {
     args: Vec<String>,
     projects: HashMap<String, String>,
     history: bool,
+    allow_loopback: bool,
     empty: Mutex<HashMap<String, String>>,
 }
 
@@ -168,6 +169,7 @@ impl SimpleAcpBackend {
                 args: args.to_vec(),
                 projects: paths,
                 history,
+                allow_loopback: false,
                 empty: Mutex::default(),
             }),
             rpc: None,
@@ -176,6 +178,13 @@ impl SimpleAcpBackend {
             turn_counts: HashMap::new(),
             cancel: Arc::default(),
         })
+    }
+
+    pub(crate) fn with_loopback(mut self, allow_loopback: bool) -> Self {
+        if let Some(cfg) = Arc::get_mut(&mut self.cfg) {
+            cfg.allow_loopback = allow_loopback;
+        }
+        self
     }
 
     pub(crate) fn with_state(
@@ -253,6 +262,7 @@ impl SimpleAcpBackend {
                 offer,
                 delivery.ok_or_else(|| err(spec))?,
                 cwd,
+                self.cfg.allow_loopback,
                 &mut params,
             )?)
         } else {
@@ -439,5 +449,44 @@ impl AgentBackend for SimpleAcpBackend {
             self.rpc = None;
         }
         result
+    }
+}
+
+#[cfg(test)]
+mod loopback_tests {
+    use super::*;
+
+    fn spec() -> AdapterSpec {
+        AdapterSpec {
+            kind: JobKind::MiniMax,
+            agent_info_name: "minimax",
+            label: "MiniMax",
+            history_db: "minimax-history.sqlite",
+            error_message: "MiniMax 会话不可用",
+            list_with_cwd: false,
+        }
+    }
+
+    #[test]
+    fn acp_simple_loopback_attachment_follows_explicit_flag() {
+        let cwd = std::env::temp_dir().display().to_string();
+        let projects = [("default".into(), cwd)];
+        let args = ["acp".to_string()];
+        let on = SimpleAcpBackend::new(spec(), "mcode", &args, &projects, false)
+            .unwrap()
+            .with_loopback(true);
+        assert!(crate::bind::attachment_hub_allowed(
+            "http://127.0.0.1:9",
+            on.cfg.allow_loopback
+        ));
+        assert!(!crate::bind::attachment_hub_allowed(
+            "http://files.example.test",
+            on.cfg.allow_loopback
+        ));
+        let off = SimpleAcpBackend::new(spec(), "mcode", &args, &projects, false).unwrap();
+        assert!(!crate::bind::attachment_hub_allowed(
+            "http://127.0.0.1:9",
+            off.cfg.allow_loopback
+        ));
     }
 }

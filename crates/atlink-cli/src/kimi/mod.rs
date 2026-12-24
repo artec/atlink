@@ -41,6 +41,10 @@ impl KimiBackend {
         SimpleAcpBackend::new(SPEC, program, args, projects, history).map(Self)
     }
 
+    pub fn with_loopback(self, allow_loopback: bool) -> Self {
+        Self(self.0.with_loopback(allow_loopback))
+    }
+
     pub fn with_state(
         self,
         dir: std::path::PathBuf,

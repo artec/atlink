@@ -79,6 +79,7 @@ struct Config {
     args: Vec<String>,
     projects: HashMap<String, String>,
     history: bool,
+    allow_loopback: bool,
     // 首轮前没有磁盘记录。仅当前进程创建且尚未发送的会话可返回空历史。
     empty: Mutex<HashMap<String, String>>,
 }
@@ -156,6 +157,7 @@ impl CodexBackend {
             projects: paths,
             empty: Mutex::default(),
             history,
+            allow_loopback: false,
         });
         Ok(Self {
             cfg,
@@ -164,6 +166,12 @@ impl CodexBackend {
             selected: HashMap::new(),
             cancel: Arc::default(),
         })
+    }
+    pub fn with_loopback(mut self, allow_loopback: bool) -> Self {
+        if let Some(cfg) = Arc::get_mut(&mut self.cfg) {
+            cfg.allow_loopback = allow_loopback;
+        }
+        self
     }
     pub fn with_state(
         mut self,
@@ -332,6 +340,7 @@ impl AgentBackend for CodexBackend {
         let cancel = self.cancel.clone();
         *cancel.0.lock().unwrap() = Some((id.into(), false));
         let jobs = self.cfg.jobs.clone();
+        let allow_loopback = self.cfg.allow_loopback;
         let result = self.rpc().and_then(|rpc| {
             let mut params = turn::input(&p)?;
             resume(rpc, id, &cwd)?;
@@ -341,6 +350,7 @@ impl AgentBackend for CodexBackend {
                     offer,
                     field(&p["_meta"], "cn.at/deliveryId").or_else(|_| field(&p, "deliveryId"))?,
                     &cwd,
+                    allow_loopback,
                     &mut params,
                 )?)
             } else {

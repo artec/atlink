@@ -142,9 +142,17 @@ pub fn register_device_after_bind(
     if let Ok(existing) = DeviceRegistrationRecord::load_from_state_dir(&opts.state_dir)
         && !existing.unbound
     {
-        return Ok((existing.clone(), existing.first_instance_key));
+        if existing.first_agent_id == first.agent_id {
+            return Ok((existing.clone(), existing.first_instance_key));
+        }
+        return Err(ClientError::BindFailed(
+            "这台电脑已登记设备，禁止把未登记凭据写入现有设备".into(),
+        ));
     }
-    if let Some(pending) = load_register_intent(&opts.state_dir)? {
+    if let Some(pending) = load_register_intent(&opts.state_dir)?
+        && !pending.enabled
+        && !pending.revoked
+    {
         return resume_register(opts, first, pending);
     }
     let intent = fresh_register_intent(first, grant_add_assistants)?;
@@ -160,7 +168,140 @@ fn persist_instance_credentials(
     let dir = instance_dir(state_dir, &intent.instance_key)?;
     identity.save_to_dir(&dir)?;
     let _ = LocalLedger::open(&dir, &identity.ledger_id)?;
+    retire_duplicate_root_identity(state_dir, identity)?;
     Ok(())
+}
+
+fn retire_duplicate_root_identity(
+    state_dir: &Path,
+    identity: &BoundIdentity,
+) -> Result<(), ClientError> {
+    let path = state_dir.join(crate::storage::IDENTITY_FILE_NAME);
+    if !path.is_file() {
+        return Ok(());
+    }
+    let Ok(root) = BoundIdentity::load_from_dir(state_dir) else {
+        return Ok(());
+    };
+    if root.agent_id != identity.agent_id {
+        return Ok(());
+    }
+    std::fs::remove_file(path)?;
+    Ok(())
+}
+
+/// 在已登记设备上通过云端设备登记接口新增受管助手，返回新实例目录 key。
+/// 绝不把未挂靠 `deviceId` 的独立绑定塞进已有实例目录，确保整机解绑可彻底吊销。
+pub fn add_assistant_for_registered_device(
+    opts: &RegistryClientOptions,
+) -> Result<(DeviceRegistrationRecord, BoundIdentity, String), ClientError> {
+    let device = require_active_device(&opts.state_dir)?;
+    let keyring_source = load_keyring_source_identity(&opts.state_dir, &device)?;
+    let (identity, instance_key) = add_device_assistant_with_key(opts, &keyring_source)?;
+    Ok((device, identity, instance_key))
+}
+
+/// 当云端明确返回设备令牌吊销或已解绑时，把本机设备记录标为解绑、清掉全部实例令牌并清理旧登记意图。
+pub fn mark_device_unbound_locally(state_dir: &Path) -> Result<(), ClientError> {
+    if let Ok(mut device) = DeviceRegistrationRecord::load_from_state_dir(state_dir) {
+        device.unbound = true;
+        device.registration_blocked = true;
+        device.device_token = None;
+        device.save_to_state_dir(state_dir)?;
+    }
+    let intent_path =
+        crate::storage::device_dir(state_dir).join(crate::storage::REGISTRY_INTENT_FILE_NAME);
+    if intent_path.is_file() {
+        let _ = std::fs::remove_file(intent_path);
+    }
+    revoke_all_local_instances(state_dir)?;
+    Ok(())
+}
+
+fn revoke_all_local_instances(state_dir: &Path) -> Result<(), ClientError> {
+    let dir = crate::storage::instances_dir(state_dir);
+    if !dir.is_dir() {
+        return Ok(());
+    }
+    for entry in std::fs::read_dir(&dir)? {
+        let entry = entry?;
+        let key = entry.file_name().to_string_lossy().into_owned();
+        if !entry.path().is_dir() || instance_dir(state_dir, &key).is_err() {
+            continue;
+        }
+        let agent_id = InstanceEnablement::load(state_dir, &key)
+            .ok()
+            .map(|row| row.agent_id)
+            .or_else(|| {
+                BoundIdentity::load_from_dir(&entry.path())
+                    .ok()
+                    .map(|id| id.agent_id)
+            })
+            .unwrap_or_default();
+        disable_revoked_instance(state_dir, &key, &agent_id)?;
+    }
+    Ok(())
+}
+
+/// 判断设备登记请求错误是否表明云端设备已被解绑或设备令牌已吊销。
+pub fn is_device_auth_revoked(err: &ClientError) -> bool {
+    match err {
+        ClientError::HttpStatus {
+            status,
+            error_code,
+            disposition,
+        } => {
+            if matches!(
+                error_code.as_deref(),
+                Some("device_unbound" | "device_revoked" | "token_revoked" | "bootstrap_required")
+            ) {
+                return true;
+            }
+            if matches!(error_code.as_deref(), Some("grant_scope_denied")) {
+                return false;
+            }
+            *status == 401
+                || *status == 410
+                || *disposition == atlink_core::ErrorDisposition::FailClosedRevoked
+        }
+        _ => false,
+    }
+}
+
+/// 运行期收到 `4001 token_revoked` 且位于 `instances/<key>` 目录时，同步标记实例已吊销。
+pub(crate) fn mark_instance_revoked_if_registered(runner_dir: &Path, agent_id: &str) {
+    let Some(parent) = runner_dir.parent() else {
+        return;
+    };
+    if parent.file_name().and_then(|n| n.to_str()) != Some(crate::storage::INSTANCES_DIR_NAME) {
+        return;
+    }
+    let (Some(root), Some(key)) = (
+        parent.parent(),
+        runner_dir.file_name().and_then(|n| n.to_str()),
+    ) else {
+        return;
+    };
+    let _ = disable_revoked_instance(root, key, agent_id);
+}
+
+fn load_keyring_source_identity(
+    state_dir: &Path,
+    device: &DeviceRegistrationRecord,
+) -> Result<BoundIdentity, ClientError> {
+    if let Ok(dir) = instance_dir(state_dir, &device.first_instance_key)
+        && let Ok(identity) = BoundIdentity::load_from_dir(&dir)
+    {
+        return Ok(identity);
+    }
+    if let Ok(entries) = std::fs::read_dir(crate::storage::instances_dir(state_dir)) {
+        for entry in entries.flatten() {
+            if let Ok(identity) = BoundIdentity::load_from_dir(&entry.path()) {
+                return Ok(identity);
+            }
+        }
+    }
+    BoundIdentity::load_from_dir(state_dir)
 }
 
 fn enable_instance_after_disk_write(
@@ -348,13 +489,22 @@ pub fn add_device_assistant(
     opts: &RegistryClientOptions,
     keyring_source: &BoundIdentity,
 ) -> Result<BoundIdentity, ClientError> {
+    add_device_assistant_with_key(opts, keyring_source).map(|(identity, _)| identity)
+}
+
+fn add_device_assistant_with_key(
+    opts: &RegistryClientOptions,
+    keyring_source: &BoundIdentity,
+) -> Result<(BoundIdentity, String), ClientError> {
     let device = require_active_device(&opts.state_dir)?;
     if !device.add_assistants {
         return Err(ClientError::BindFailed("当前授权不允许添加助手".into()));
     }
     let intent = fresh_add_intent(&device)?;
+    let instance_key = intent.instance_key.clone();
     persist_intent_or_refuse(&opts.state_dir, &intent)?;
-    resume_add(opts, &device, keyring_source, intent)
+    let identity = resume_add(opts, &device, keyring_source, intent)?;
+    Ok((identity, instance_key))
 }
 
 fn fresh_add_intent(device: &DeviceRegistrationRecord) -> Result<RegistryIntent, ClientError> {
@@ -596,6 +746,11 @@ fn disable_revoked_instance(
     if let Ok(mut identity) = BoundIdentity::load_from_dir(&dir) {
         identity.clear_agent_token_and_save(&dir)?;
     }
+    if let Ok(root) = BoundIdentity::load_from_dir(state_dir)
+        && root.agent_id == agent_id
+    {
+        let _ = std::fs::remove_file(state_dir.join(crate::storage::IDENTITY_FILE_NAME));
+    }
     InstanceEnablement {
         instance_key: instance_key.to_string(),
         agent_id: agent_id.to_string(),
@@ -611,17 +766,14 @@ fn disable_revoked_instance(
     Ok(())
 }
 
-/// 整机解绑。本机标记阻止登记，不得后台自动重新登记。
+/// 整机解绑。本机标记阻止登记、吊销清理所有本地实例令牌，不得后台自动重新登记。
 pub fn unbind_registered_device(opts: &RegistryClientOptions) -> Result<(), ClientError> {
-    let mut device = require_active_device(&opts.state_dir)?;
+    let device = require_active_device(&opts.state_dir)?;
     let resp = post_unbind(opts, &device)?;
     if !resp.unbound || !resp.registration_blocked {
         return Err(ClientError::BindFailed("整机解绑响应未阻止后续登记".into()));
     }
-    device.unbound = true;
-    device.registration_blocked = true;
-    device.device_token = None;
-    device.save_to_state_dir(&opts.state_dir)?;
+    mark_device_unbound_locally(&opts.state_dir)?;
     Ok(())
 }
 
@@ -824,4 +976,101 @@ fn recover_device_token(
 
 fn lost_registry_response(err: &ClientError) -> bool {
     matches!(err, ClientError::HttpTransport(_))
+}
+
+#[cfg(test)]
+mod credential_layout {
+    use super::{disable_revoked_instance, persist_instance_credentials};
+    use crate::storage::{
+        BoundIdentity, IDENTITY_FILE_NAME, RegistryIntent, RegistryIntentKind,
+        generate_random_hex_id,
+    };
+    use atlink_core::{
+        AssuranceLevel, Ed25519KeyPair, RedactedSecret, TrustedKeyRing, TrustedOwnerKey,
+    };
+    use base64::Engine;
+    use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+    use std::fs;
+    use std::path::Path;
+
+    fn identity(agent_id: &str) -> BoundIdentity {
+        let (pkcs8, _) = Ed25519KeyPair::generate().unwrap();
+        let owner = Ed25519KeyPair::from_seed(&[0x55; 32]).unwrap();
+        BoundIdentity {
+            hub_url: "https://link.example.test".into(),
+            discovery_url: "https://link.example.test/link/v0/endpoint".into(),
+            agent_id: agent_id.into(),
+            agent_token: Some(RedactedSecret::new("tok-secret")),
+            ledger_id: "ledger-layout".into(),
+            instance_id: "inst-layout".into(),
+            host_signing_pkcs8_base64: RedactedSecret::new(
+                BASE64_STANDARD.encode(pkcs8.expose_bytes()),
+            ),
+            keyring: TrustedKeyRing::with_anchor(TrustedOwnerKey {
+                key_id: owner.public_key().default_key_id(),
+                public_key: owner.public_key(),
+                assurance_level: AssuranceLevel::Aal1HubHosted,
+            }),
+        }
+    }
+
+    fn intent() -> RegistryIntent {
+        RegistryIntent {
+            kind: RegistryIntentKind::Add,
+            instance_key: "inst-key-0002".into(),
+            idempotency_key: "idem-layout".into(),
+            ledger_id: "ledger-layout".into(),
+            instance_id: "inst-layout".into(),
+            host_signing_pkcs8_base64: identity("ag-layout").host_signing_pkcs8_base64,
+            device_signing_pkcs8_base64: None,
+            first_agent_id: None,
+            add_assistants: false,
+            device_id: None,
+            enabled: false,
+            revoked: false,
+        }
+    }
+
+    fn contains_token(dir: &Path) -> bool {
+        fn walk(path: &Path, hit: &mut bool) {
+            if *hit || !path.exists() {
+                return;
+            }
+            if path.is_file() {
+                if fs::read(path)
+                    .ok()
+                    .is_some_and(|bytes| bytes.windows(10).any(|w| w == b"tok-secret"))
+                {
+                    *hit = true;
+                }
+                return;
+            }
+            if let Ok(entries) = fs::read_dir(path) {
+                for entry in entries.flatten() {
+                    walk(&entry.path(), hit);
+                }
+            }
+        }
+        let mut hit = false;
+        walk(dir, &mut hit);
+        hit
+    }
+
+    #[test]
+    fn instance_copy_removes_root_identity_and_revoke_leaves_no_token() {
+        let dir = std::env::temp_dir().join(format!(
+            "atlink-root-id-{}-{}",
+            std::process::id(),
+            generate_random_hex_id(4).unwrap()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let bound = identity("ag-layout");
+        bound.save_to_dir(&dir).unwrap();
+        persist_instance_credentials(&dir, &intent(), &bound).unwrap();
+        assert!(!dir.join(IDENTITY_FILE_NAME).exists());
+        bound.save_to_dir(&dir).unwrap();
+        disable_revoked_instance(&dir, "inst-key-0002", "ag-layout").unwrap();
+        assert!(!contains_token(&dir), "吊销后状态目录不得残留助手令牌");
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

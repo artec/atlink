@@ -85,6 +85,7 @@ struct Config {
     home: PathBuf,
     projects: HashMap<String, String>,
     history: bool,
+    allow_loopback: bool,
     empty: Mutex<HashMap<String, String>>,
 }
 impl Config {
@@ -169,12 +170,19 @@ impl ClaudeBackend {
                 home: claude_home()?,
                 projects: paths,
                 history,
+                allow_loopback: false,
                 empty: Mutex::default(),
             }),
             routes: HashMap::new(),
             selected: HashMap::new(),
             cancel: Arc::default(),
         })
+    }
+    pub fn with_loopback(mut self, allow_loopback: bool) -> Self {
+        if let Some(cfg) = Arc::get_mut(&mut self.cfg) {
+            cfg.allow_loopback = allow_loopback;
+        }
+        self
     }
     pub fn with_state(
         mut self,
@@ -367,6 +375,7 @@ impl Config {
                 &offer,
                 delivery.as_deref().ok_or_else(error)?,
                 cwd,
+                self.allow_loopback,
                 p,
             )?
         } else {

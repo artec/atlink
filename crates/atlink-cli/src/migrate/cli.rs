@@ -95,6 +95,9 @@ fn fault_from_env() -> FaultInject {
         "backedUp" => FaultInject::After(MigrateStage::BackedUp),
         "copied" => FaultInject::After(MigrateStage::Copied),
         "verified" => FaultInject::After(MigrateStage::Verified),
+        "switching" => FaultInject::After(MigrateStage::Switching),
+        "moved" => FaultInject::AfterContentsMoved,
+        "retired" => FaultInject::AfterRootRetired,
         "switched" => FaultInject::After(MigrateStage::Switched),
         _ => FaultInject::None,
     }

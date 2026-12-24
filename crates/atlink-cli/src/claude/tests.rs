@@ -186,6 +186,27 @@ fn cancel_is_scoped_and_strict_disables_controls() {
 }
 
 #[test]
+fn claude_loopback_attachment_follows_explicit_flag() {
+    let cwd = std::env::temp_dir().display().to_string();
+    let on = ClaudeBackend::new(&[("default".into(), cwd.clone())], false)
+        .unwrap()
+        .with_loopback(true);
+    assert!(crate::bind::attachment_hub_allowed(
+        "http://127.0.0.1:9",
+        on.cfg.allow_loopback
+    ));
+    assert!(!crate::bind::attachment_hub_allowed(
+        "http://files.example.test",
+        on.cfg.allow_loopback
+    ));
+    let off = ClaudeBackend::new(&[("default".into(), cwd)], false).unwrap();
+    assert!(!crate::bind::attachment_hub_allowed(
+        "http://127.0.0.1:9",
+        off.cfg.allow_loopback
+    ));
+}
+
+#[test]
 fn absolute_program_path_is_used_instead_of_path_lookup() {
     let cwd = std::env::current_dir().unwrap().display().to_string();
     let missing = "/tmp/atlink-w04-missing-claude-bin";

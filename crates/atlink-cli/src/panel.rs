@@ -1805,7 +1805,7 @@ fn control_payload(op: ControlOp, query: &str) -> serde_json::Value {
             "enabled": query_value(query, "enabled").as_deref() != Some("false"),
             "projectId": query_value(query, "projectId").unwrap_or_else(|| "default".into()),
             "projectDir": query_value(query, "projectDir").unwrap_or_default(),
-            "allowLoopback": query_value(query, "allowLoopback").as_deref() == Some("true"),
+            "allowLoopback": false,
         });
     }
     if op != ControlOp::Update {
@@ -2150,4 +2150,24 @@ fn start_connect(panel: Arc<Panel>) {
 
 fn open_browser(url: &str) {
     let _ = Command::new("open").arg(url).spawn();
+}
+
+#[cfg(test)]
+mod configure_fence {
+    use super::control_payload;
+    use atlink_cli::control::ControlOp;
+
+    #[test]
+    fn manage_page_cannot_turn_on_loopback() {
+        let html = include_str!("../assets/manage.html");
+        assert!(
+            !html.contains("allowLoopback"),
+            "管理页不得再携带 allowLoopback"
+        );
+        let body = control_payload(
+            ControlOp::Configure,
+            "adapterId=codex&enabled=true&allowLoopback=true&projectDir=/tmp/project",
+        );
+        assert_eq!(body["allowLoopback"], false);
+    }
 }

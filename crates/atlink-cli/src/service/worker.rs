@@ -218,6 +218,7 @@ fn build_backend(
         state_dir: runner_dir.to_path_buf(),
         scrubber: scrubber_for(launch)?,
         history: true,
+        allow_loopback: launch.spec.allow_loopback,
     })
 }
 

@@ -19,13 +19,15 @@ pub enum MigrateStage {
     BackedUp,
     Copied,
     Verified,
+    /// 已开始把暂存目录换成实例目录。此阶段起不可回滚到根目录。
+    Switching,
     Switched,
     Completed,
 }
 
 impl MigrateStage {
     pub fn is_irreversible(self) -> bool {
-        matches!(self, Self::Switched | Self::Completed)
+        matches!(self, Self::Switching | Self::Switched | Self::Completed)
     }
 
     pub fn as_str(self) -> &'static str {
@@ -37,6 +39,7 @@ impl MigrateStage {
             Self::BackedUp => "backedUp",
             Self::Copied => "copied",
             Self::Verified => "verified",
+            Self::Switching => "switching",
             Self::Switched => "switched",
             Self::Completed => "completed",
         }

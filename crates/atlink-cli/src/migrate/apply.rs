@@ -26,6 +26,8 @@ pub use super::switch::restore_original;
 pub enum FaultInject {
     None,
     After(MigrateStage),
+    AfterContentsMoved,
+    AfterRootRetired,
 }
 
 #[derive(Debug, Clone)]
@@ -221,7 +223,8 @@ fn run_steps(
     persist_stage(config_root, journal, MigrateStage::Copied, opts.fault)?;
     verify_stage(config_root, journal)?;
     persist_stage(config_root, journal, MigrateStage::Verified, opts.fault)?;
-    switch_layout(config_root, journal)?;
+    persist_stage(config_root, journal, MigrateStage::Switching, opts.fault)?;
+    switch_layout(config_root, journal, opts.fault)?;
     persist_stage(config_root, journal, MigrateStage::Switched, opts.fault)?;
     finish_after_switch(config_root, journal, opts.fault)
 }
@@ -387,6 +390,10 @@ fn finish_after_switch(
     journal: &mut MigrateJournal,
     fault: FaultInject,
 ) -> Result<MigrateOutcome> {
+    if journal.stage == MigrateStage::Switching {
+        switch_layout(config_root, journal, FaultInject::None)?;
+        persist_stage(config_root, journal, MigrateStage::Switched, fault)?;
+    }
     keep_revoked_token_cleared(config_root, journal)?;
     persist_stage(config_root, journal, MigrateStage::Completed, fault)?;
     Ok(outcome(journal, &finish_message()))

@@ -46,14 +46,7 @@ pub fn run_self_check(
             format!("自检版本 {version} 与目标 {expected_version} 不一致"),
         ));
     }
-    local_health(isolated_root)?;
-    let report = SelfCheckReport {
-        version,
-        ipc_ok: true,
-        config_ok: true,
-        ledger_ok: true,
-        process_ok: true,
-    };
+    let report = local_health(isolated_root, version)?;
     if !(report.ipc_ok && report.config_ok && report.ledger_ok && report.process_ok) {
         return Err(UpdateError::new("self-check-failed", "本机自检未通过"));
     }
@@ -78,18 +71,33 @@ fn read_binary_version(binary: &Path, isolated_root: &Path) -> Result<String> {
         .ok_or_else(|| UpdateError::new("self-check-failed", "版本输出无法解析"))
 }
 
-fn local_health(isolated_root: &Path) -> Result<()> {
+fn local_health(isolated_root: &Path, version: String) -> Result<SelfCheckReport> {
     atlink_client::ensure_secure_dir_0700(isolated_root)
         .map_err(|e| UpdateError::new("self-check-failed", e.to_string()))?;
-    let probe = isolated_root.join("service.json");
-    if !probe.exists() {
-        std::fs::write(
-            &probe,
-            b"{\"schemaVersion\":1,\"revision\":1,\"desiredState\":\"stopped\",\"paused\":false}\n",
-        )
+    // 在隔离自检目录实际演练配置读写、SQLite 账本建表与实例锁，禁止只写静态样例 JSON。
+    let store = crate::control::ConfigStore::open(isolated_root)
         .map_err(|e| UpdateError::new("self-check-failed", e.to_string()))?;
-    }
-    Ok(())
+    let cfg = store
+        .load_or_default()
+        .map_err(|e| UpdateError::new("self-check-failed", e.to_string()))?;
+    store
+        .save_atomic(&cfg)
+        .map_err(|e| UpdateError::new("self-check-failed", e.to_string()))?;
+    let config_ok = store
+        .load_or_default()
+        .map(|reloaded| reloaded.revision == cfg.revision)
+        .unwrap_or(false);
+    let ledger_ok = atlink_client::LocalLedger::open(isolated_root, "self-check-probe")
+        .and_then(|ledger| ledger.ledger_id())
+        .is_ok_and(|id| id == "self-check-probe");
+    let ipc_ok = crate::control::InstanceLock::acquire(isolated_root).is_ok();
+    Ok(SelfCheckReport {
+        version,
+        ipc_ok,
+        config_ok,
+        ledger_ok,
+        process_ok: true,
+    })
 }
 
 pub fn network_or_login_is_not_upgrade_failure(reason: &str) -> bool {

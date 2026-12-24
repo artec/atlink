@@ -127,6 +127,7 @@ fn enable_cli(root: &Path, args: &[String]) -> Result<(), String> {
     if ipc_hello_ok(root) {
         return configure_via_ipc(root, &parsed, true);
     }
+    let _lock = crate::control::InstanceLock::acquire(root).map_err(|err| err.to_string())?;
     super::assistants::enable_assistant(
         root,
         &parsed.adapter_id,
@@ -155,7 +156,18 @@ fn disable_cli(root: &Path, args: &[String]) -> Result<(), String> {
             false,
         );
     }
-    super::assistants::disable_assistant(root, &adapter_id)
+    let _lock = crate::control::InstanceLock::acquire(root).map_err(|err| err.to_string())?;
+    super::assistants::disable_assistant(root, &adapter_id).map(|_| ())
+}
+
+fn fresh_configure_operation(adapter_id: &str) -> String {
+    let suffix = atlink_client::generate_random_hex_id(8).unwrap_or_else(|_| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|dur| dur.as_nanos().to_string())
+            .unwrap_or_else(|_| "0".into())
+    });
+    format!("cli-configure-{adapter_id}-{suffix}")
 }
 
 struct EnableArgs {
@@ -205,7 +217,7 @@ fn parse_enable_args(args: &[String]) -> Result<EnableArgs, String> {
 fn configure_via_ipc(root: &Path, parsed: &EnableArgs, enabled: bool) -> Result<(), String> {
     let snap = ipc_call(root, ControlOp::Snapshot, None, None)?;
     let mut req = ControlRequest::new(ControlOp::Configure, ipc_root(root));
-    req.operation_id = Some(format!("cli-configure-{}", parsed.adapter_id));
+    req.operation_id = Some(fresh_configure_operation(&parsed.adapter_id));
     req.expected_revision = Some(snap.revision);
     req.payload = serde_json::json!({
         "adapterId": parsed.adapter_id,

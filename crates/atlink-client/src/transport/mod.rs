@@ -76,6 +76,8 @@ pub struct ReverseDialConfig {
     pub queue_capacity: usize,
     pub final_text_max_bytes: usize,
     pub allow_loopback: bool,
+    /// 多助手时点名实例。为空则在根凭据或唯一实例之间选择。
+    pub instance_key: Option<String>,
     pub max_reconnect_attempts: Option<u32>,
     pub worker_heartbeat_stale_ms_override: Option<u64>,
 }
@@ -96,6 +98,7 @@ impl ReverseDialConfig {
             queue_capacity: 16,
             final_text_max_bytes: DEFAULT_FINAL_TEXT_MAX_BYTES,
             allow_loopback: false,
+            instance_key: None,
             max_reconnect_attempts: None,
             worker_heartbeat_stale_ms_override: None,
         }
@@ -221,6 +224,11 @@ impl ReverseDialRunner {
 
     /// 阻塞运行反向拨号主循环直至显式关闭、达到重试上限或触发不可恢复终止策略。
     pub fn run(&mut self, backend: Box<dyn AgentBackend>) -> Result<(), ClientError> {
+        let cred = crate::storage::credential_dir(
+            &self.config.state_dir,
+            self.config.instance_key.as_deref(),
+        )?;
+        self.config.state_dir = cred;
         let mut identity = BoundIdentity::load_from_dir(&self.config.state_dir)?;
         let host_kp = identity.host_keypair()?;
         let fence = build_domain_fence(&identity.hub_url, self.config.allow_loopback)?;
@@ -301,6 +309,10 @@ impl ReverseDialRunner {
                             cancel_handle.cancel_session(sid);
                         }
                         identity.clear_agent_token_and_save(&self.config.state_dir)?;
+                        crate::registry::mark_instance_revoked_if_registered(
+                            &self.config.state_dir,
+                            &identity.agent_id,
+                        );
                         return Err(err);
                     }
                     ErrorDisposition::StopPreserveCredentials => return Err(err),

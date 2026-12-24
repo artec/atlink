@@ -212,8 +212,7 @@ impl Request<'_> {
                 .as_str()
                 .is_some_and(|s| !s.is_empty() && s != self.id)
             {
-                // Claude 续接时 hook 预备事件可能带另一会话号，不能据此判本轮失败。
-                if v["type"] == "system" {
+                if foreign_hook_preamble(&v) {
                     continue;
                 }
                 return Err(error());
@@ -288,6 +287,28 @@ fn approve(r: &Value, id: &str, permission: PermissionRequester<'_>) -> Result<b
     Ok(choice == "accept")
 }
 
+fn foreign_hook_preamble(v: &Value) -> bool {
+    v["type"] == "system"
+        && matches!(
+            v["subtype"].as_str(),
+            Some("hook_started") | Some("hook_response")
+        )
+}
+
+#[test]
+fn foreign_system_events_only_allow_hook_preamble() {
+    assert!(foreign_hook_preamble(
+        &json!({"type":"system","subtype":"hook_started"})
+    ));
+    assert!(foreign_hook_preamble(
+        &json!({"type":"system","subtype":"hook_response"})
+    ));
+    assert!(!foreign_hook_preamble(
+        &json!({"type":"system","subtype":"status"})
+    ));
+    assert!(!foreign_hook_preamble(&json!({"type":"assistant"})));
+}
+
 #[test]
 fn permission_is_once_and_unknown_tools_fail_closed() {
     let mut req = json!({"subtype":"can_use_tool","tool_name":"Bash","tool_use_id":"x","input":{"command":"git status"}});
@@ -326,6 +347,7 @@ sid=p["session_id"]
 assert sys.argv[sys.argv.index("--resume")+1]==sid
 def send(**x): print(json.dumps(x),flush=True)
 send(type="system",subtype="hook_started",session_id="hook-other")
+send(type="system",subtype="hook_response",session_id="hook-other")
 send(type="control_request",request_id="a",request={"subtype":"can_use_tool","tool_name":"Write","input":{"file_path":"note.md"},"tool_use_id":"t"})
 r=json.loads(sys.stdin.readline())["response"]
 assert r["request_id"]=="a" and r["response"]=={"behavior":"allow","updatedInput":{"file_path":"note.md"}}

@@ -408,3 +408,312 @@ fn stale_generation_cannot_light_online() {
     assert!(online_from_status(Some(&status), 1, true));
     assert!(!online_from_status(Some(&status), 1, false));
 }
+
+#[cfg(unix)]
+#[test]
+fn running_configure_restarts_worker_on_new_project_dir() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = short_root("reconf");
+    let old_dir = root.join("project-old");
+    let new_dir = root.join("project-new");
+    std::fs::create_dir_all(&old_dir).unwrap();
+    std::fs::create_dir_all(&new_dir).unwrap();
+    let spec = WorkerSpec {
+        project_id: "default".into(),
+        project_dir: old_dir.to_string_lossy().into_owned(),
+        command: "python3".into(),
+        args: vec!["30".into()],
+        allow_loopback: false,
+        instance_key: "inst-key-0002".into(),
+        adapter_id: "codex".into(),
+    };
+    super::spec::save_instance_spec(&root, &spec).unwrap();
+    seed_instance_identity(&root, "inst-key-0002", "https://link.example.test");
+    atlink_client::InstanceEnablement {
+        instance_key: "inst-key-0002".into(),
+        agent_id: "ag-inst-key-0002".into(),
+        enabled: true,
+        revoked: false,
+    }
+    .save(&root)
+    .unwrap();
+    let store = crate::control::ConfigStore::open(&root).unwrap();
+    let mut cfg = store.load_or_default().unwrap();
+    cfg.instances.push(crate::control::InstanceConfig {
+        instance_key: "inst-key-0002".into(),
+        adapter_id: "codex".into(),
+        enabled: true,
+    });
+    cfg.desired_state = "running".into();
+    store.save_atomic(&cfg).unwrap();
+    let sleeper = root.join("sleeper.sh");
+    std::fs::write(&sleeper, "#!/bin/sh\nsleep 30\n").unwrap();
+    std::fs::set_permissions(&sleeper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let handle = spawn_host(root.clone(), Some(sleeper.clone()));
+    wait_ipc(&root);
+    let marker = sleeper.to_string_lossy().into_owned();
+    let first = wait_marked_pid(&marker);
+    let rev = snap_revision(&root);
+    let mut req = ControlRequest::new(ControlOp::Configure, ipc_root(&root));
+    req.operation_id = Some("reconf-dir".into());
+    req.expected_revision = Some(rev);
+    req.payload = json!({
+        "adapterId": "codex",
+        "enabled": true,
+        "projectId": "default",
+        "projectDir": new_dir.to_string_lossy(),
+        "allowLoopback": false
+    });
+    let changed = IpcClient::call(&root, &req).unwrap();
+    assert!(changed.ok, "{changed:?}");
+    let second = wait_replacement_pid(&marker, first);
+    assert_ne!(second, first);
+    assert!(!pid_alive(first));
+    let spec = std::fs::read_to_string(
+        root.join("runtime")
+            .join("workers")
+            .join("inst-key-0002")
+            .join("worker-spec.json"),
+    )
+    .unwrap();
+    assert!(
+        spec.contains(&new_dir.to_string_lossy().to_string()),
+        "{spec}"
+    );
+    assert!(changed.generation > 1, "{changed:?}");
+    stop_host(&root);
+    let _ = handle.join();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[cfg(unix)]
+fn wait_marked_pid(marker: &str) -> u32 {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(4) {
+        if let Some(pid) = child_pid_matching(|cmd| cmd.contains(marker)) {
+            return pid;
+        }
+        thread::sleep(Duration::from_millis(40));
+    }
+    panic!("没有等到带标记的工作进程");
+}
+
+#[cfg(unix)]
+fn wait_replacement_pid(marker: &str, old: u32) -> u32 {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(4) {
+        if !pid_alive(old)
+            && let Some(pid) =
+                child_pid_matching(|cmd| cmd.contains(marker) && !cmd.contains(&old.to_string()))
+        {
+            return pid;
+        }
+        thread::sleep(Duration::from_millis(40));
+    }
+    panic!("更换目录后没有拉起新的工作进程");
+}
+
+#[cfg(unix)]
+fn child_pid_matching(pred: impl Fn(&str) -> bool) -> Option<u32> {
+    let parent = std::process::id();
+    let out = std::process::Command::new("ps")
+        .args(["-ax", "-o", "pid=,ppid=,command="])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .find_map(|line| {
+            let mut parts = line.split_whitespace();
+            let pid = parts.next()?.parse::<u32>().ok()?;
+            let ppid = parts.next()?.parse::<u32>().ok()?;
+            let cmd = parts.collect::<Vec<_>>().join(" ");
+            if ppid == parent && pred(&cmd) {
+                Some(pid)
+            } else {
+                None
+            }
+        })
+}
+
+#[cfg(unix)]
+fn pid_alive(pid: u32) -> bool {
+    std::process::Command::new("ps")
+        .args(["-p", &pid.to_string()])
+        .output()
+        .is_ok_and(|out| out.status.success())
+}
+
+#[cfg(unix)]
+#[test]
+fn online_configure_keeps_instance_and_replays_do_not_stick() {
+    let root = short_root("cfg-live");
+    let first = root.join("project-a");
+    let second = root.join("project-b");
+    std::fs::create_dir_all(&first).unwrap();
+    std::fs::create_dir_all(&second).unwrap();
+    let store = crate::control::ConfigStore::open(&root).unwrap();
+    let mut cfg = store.load_or_default().unwrap();
+    cfg.instances.push(crate::control::InstanceConfig {
+        instance_key: "inst-key-0002".into(),
+        adapter_id: "codex".into(),
+        enabled: false,
+    });
+    store.save_atomic(&cfg).unwrap();
+    let (pkcs8, _) = atlink_core::Ed25519KeyPair::generate().unwrap();
+    atlink_client::DeviceRegistrationRecord {
+        hub_url: "https://link.example.test".into(),
+        discovery_url: "https://link.example.test/link/v0/endpoint".into(),
+        device_id: "dev-cfg".into(),
+        device_token: None,
+        device_signing_pkcs8_base64: atlink_core::RedactedSecret::new(base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            pkcs8.expose_bytes(),
+        )),
+        add_assistants: false,
+        first_agent_id: String::new(),
+        first_instance_key: "inst-unassigned".into(),
+        unbound: false,
+        registration_blocked: false,
+    }
+    .save_to_state_dir(&root)
+    .unwrap();
+    atlink_client::InstanceEnablement {
+        instance_key: "inst-key-0002".into(),
+        agent_id: "ag-codex".into(),
+        enabled: false,
+        revoked: false,
+    }
+    .save(&root)
+    .unwrap();
+    let handle = spawn_host(root.clone(), None);
+    wait_ipc(&root);
+    let configure = |id: &str, enabled: bool, dir: &Path, rev: u64| {
+        let mut req = ControlRequest::new(ControlOp::Configure, ipc_root(&root));
+        req.operation_id = Some(id.into());
+        req.expected_revision = Some(rev);
+        req.payload = json!({
+            "adapterId": "codex",
+            "enabled": enabled,
+            "projectId": "default",
+            "projectDir": dir.to_string_lossy(),
+            "allowLoopback": false
+        });
+        IpcClient::call(&root, &req).unwrap()
+    };
+    let rev0 = snap_revision(&root);
+    let enabled = configure("cfg-enable-1", true, &first, rev0);
+    assert!(enabled.ok, "{enabled:?}");
+    assert_eq!(enabled.revision, rev0 + 1, "单次配置应仅递增一次修订");
+    let disk = std::fs::read_to_string(root.join("service.json")).unwrap();
+    assert!(disk.contains("inst-key-0002"), "{disk}");
+    assert!(disk.contains("\"enabled\": true"), "{disk}");
+    let spec_path = root
+        .join("runtime")
+        .join("workers")
+        .join("inst-key-0002")
+        .join("worker-spec.json");
+    let spec = std::fs::read_to_string(&spec_path).unwrap();
+    assert!(spec.contains("\"allowLoopback\": false"), "{spec}");
+    assert!(
+        spec.contains(&first.to_string_lossy().to_string()),
+        "{spec}"
+    );
+    let disabled = configure("cfg-disable-2", false, &first, enabled.revision);
+    assert!(disabled.ok, "{disabled:?}");
+    assert_eq!(disabled.revision, enabled.revision + 1);
+    let disk = std::fs::read_to_string(root.join("service.json")).unwrap();
+    assert!(disk.contains("inst-key-0002"), "{disk}");
+    assert!(disk.contains("\"enabled\": false"), "{disk}");
+    let again = configure("cfg-enable-3", true, &second, disabled.revision);
+    assert!(again.ok, "{again:?}");
+    assert_eq!(again.revision, disabled.revision + 1);
+    let spec = std::fs::read_to_string(&spec_path).unwrap();
+    assert!(
+        spec.contains(&second.to_string_lossy().to_string()),
+        "{spec}"
+    );
+    stop_host(&root);
+    let _ = handle.join();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[cfg(unix)]
+#[test]
+fn reconfigure_resets_backoff_and_revives_worker() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = short_root("cfg-revive");
+    let bad_dir = root.join("project-bad");
+    let good_dir = root.join("project-good");
+    std::fs::create_dir_all(&bad_dir).unwrap();
+    std::fs::create_dir_all(&good_dir).unwrap();
+    let spec = WorkerSpec {
+        project_id: "default".into(),
+        project_dir: bad_dir.to_string_lossy().into_owned(),
+        command: "python3".into(),
+        args: vec!["30".into()],
+        allow_loopback: false,
+        instance_key: "inst-key-0003".into(),
+        adapter_id: "codex".into(),
+    };
+    super::spec::save_instance_spec(&root, &spec).unwrap();
+    seed_instance_identity(&root, "inst-key-0003", "https://link.example.test");
+    atlink_client::InstanceEnablement {
+        instance_key: "inst-key-0003".into(),
+        agent_id: "ag-inst-key-0003".into(),
+        enabled: true,
+        revoked: false,
+    }
+    .save(&root)
+    .unwrap();
+    let store = crate::control::ConfigStore::open(&root).unwrap();
+    let mut cfg = store.load_or_default().unwrap();
+    cfg.instances.push(crate::control::InstanceConfig {
+        instance_key: "inst-key-0003".into(),
+        adapter_id: "codex".into(),
+        enabled: true,
+    });
+    cfg.desired_state = "running".into();
+    store.save_atomic(&cfg).unwrap();
+
+    // 首次用坏目录退出触发失败退避；改回好目录后应立即清空退避并拉起活进程。
+    let gate_file = root.join("allow-run");
+    let worker = root.join("conditional-worker.sh");
+    std::fs::write(
+        &worker,
+        format!(
+            "#!/bin/sh\nif [ ! -f \"{}\" ]; then exit 1; fi\nsleep 30\n",
+            gate_file.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&worker, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let handle = spawn_host(root.clone(), Some(worker.clone()));
+    wait_ipc(&root);
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(3) {
+        let snap = snapshot(&root);
+        if snap["lastFailure"].is_string() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(30));
+    }
+    std::fs::write(&gate_file, b"ok").unwrap();
+    let mut req = ControlRequest::new(ControlOp::Configure, ipc_root(&root));
+    req.operation_id = Some("revive-dir".into());
+    req.expected_revision = Some(snap_revision(&root));
+    req.payload = json!({
+        "adapterId": "codex",
+        "enabled": true,
+        "projectId": "default",
+        "projectDir": good_dir.to_string_lossy(),
+        "allowLoopback": false
+    });
+    let resp = IpcClient::call(&root, &req).unwrap();
+    assert!(resp.ok, "{resp:?}");
+    let marker = worker.to_string_lossy().into_owned();
+    let pid = wait_marked_pid(&marker);
+    assert!(pid_alive(pid));
+    stop_host(&root);
+    let _ = handle.join();
+    let _ = std::fs::remove_dir_all(&root);
+}

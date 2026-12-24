@@ -283,57 +283,78 @@ fn panel_connect(panel: Arc<panel::Panel>) -> Result<(), String> {
     if project.is_empty() {
         return Err("请先选择文件夹。".into());
     }
-    let agent_label = panel
-        .state
-        .lock()
-        .map_err(|_| "连接页状态不可用".to_string())?
-        .agent_label
-        .clone();
-    let agent = atlink_cli::detect_agents_on_path()
-        .into_iter()
-        .find(|item| item.label == agent_label)
-        .ok_or_else(|| "请先选择要连接的助手。".to_string())?;
+    let (agent_id, agent_label) = {
+        let state = panel
+            .state
+            .lock()
+            .map_err(|_| "连接页状态不可用".to_string())?;
+        (state.agent_id.clone(), state.agent_label.clone())
+    };
+    let agent = atlink_cli::connect::found_agent_for_panel(
+        &atlink_cli::detect_agents_on_path(),
+        &agent_id,
+        &agent_label,
+    )
+    .cloned()
+    .ok_or_else(|| "请先选择要连接的助手。".to_string())?;
     let state_dir = default_state_dir();
     panel.state.lock().expect("panel state").task_agent =
         panel_task_agent(atlink_cli::registry::dedicated_for_command(&agent.command));
-    let still_bound = BoundIdentity::load_from_dir(&state_dir)
-        .ok()
-        .and_then(|identity| identity.require_agent_token().ok().map(|_| ()))
-        .is_some();
-    if !still_bound {
-        panel.set_phase("binding", "正在准备连接，请稍候。");
-        let opts = BindOptions {
-            hub_url: env::var("ATLINK_HUB_URL").unwrap_or_else(|_| DEFAULT_HUB_URL.to_string()),
-            state_dir: state_dir.clone(),
-            machine_label: panel_machine_label(agent.label),
-            software: software_info(),
-            allow_loopback: atlink_cli::bind::bind_allow_loopback(
-                &env::var("ATLINK_HUB_URL").unwrap_or_else(|_| DEFAULT_HUB_URL.to_string()),
-                false,
-            ),
-            max_poll_attempts: 120,
-            poll_interval_override_ms: None,
-        };
-        let mut ui = panel::PanelBindInteraction::new(Arc::clone(&panel));
-        atlink_cli::bind::bind_and_register(&opts, &mut ui, Some(agent.id))?;
-    }
-    let run_args = [
-        "--project".into(),
-        format!("default={project}"),
-        "--".into(),
-        agent.command,
-    ];
-    let mut run_args = run_args.to_vec();
-    run_args.extend(agent.args);
+    prepare_selected_assistant(Arc::clone(&panel), &state_dir, agent.id)?;
+    let run_args = panel_run_args(&project, &agent, &state_dir)?;
     match run_panel_bridge(Arc::clone(&panel), &run_args) {
         Ok(()) => Ok(()),
         Err(err) if err.contains("token_revoked") => {
             panel.set_phase("binding", "这台电脑之前的连接已经失效，请重新确认。");
             bind_for_panel(Arc::clone(&panel), &state_dir)?;
+            let run_args = panel_run_args(&project, &agent, &state_dir)?;
             run_panel_bridge(panel, &run_args)
         }
         Err(_) => Err("连接没有成功，请再点一次「连接」。".into()),
     }
+}
+
+fn prepare_selected_assistant(
+    panel: Arc<panel::Panel>,
+    state_dir: &std::path::Path,
+    adapter_id: &str,
+) -> Result<(), String> {
+    match atlink_cli::registry::launch_plan(state_dir, adapter_id)? {
+        atlink_cli::registry::LaunchPlan::Ready(_) => Ok(()),
+        atlink_cli::registry::LaunchPlan::ClaimFirst(key) => {
+            atlink_cli::service::remember_instance_adapter(state_dir, &key, adapter_id)
+        }
+        atlink_cli::registry::LaunchPlan::NeedsBind => {
+            panel.set_phase("binding", "正在准备连接，请稍候。");
+            bind_for_panel(panel, state_dir)
+        }
+    }
+}
+
+fn panel_run_args(
+    project: &str,
+    agent: &atlink_cli::FoundAgent,
+    state_dir: &std::path::Path,
+) -> Result<Vec<String>, String> {
+    let instance_key = match atlink_cli::registry::launch_plan(state_dir, agent.id)? {
+        atlink_cli::registry::LaunchPlan::Ready(key) => key,
+        atlink_cli::registry::LaunchPlan::ClaimFirst(key) => {
+            atlink_cli::service::remember_instance_adapter(state_dir, &key, agent.id)?;
+            Some(key)
+        }
+        atlink_cli::registry::LaunchPlan::NeedsBind => {
+            return Err("重新接入后仍找不到这个助手。".into());
+        }
+    };
+    let mut run_args = vec![
+        "--project".into(),
+        format!("default={project}"),
+        "--".into(),
+        agent.command.clone(),
+    ];
+    run_args.extend(agent.args.iter().cloned());
+    atlink_cli::registry::prepend_instance_key(&mut run_args, instance_key.as_deref());
+    Ok(run_args)
 }
 
 fn run_panel_bridge(panel: Arc<panel::Panel>, run_args: &[String]) -> Result<(), String> {
@@ -383,12 +404,16 @@ fn bind_for_panel(panel: Arc<panel::Panel>, state_dir: &std::path::Path) -> Resu
         max_poll_attempts: 120,
         poll_interval_override_ms: None,
     };
+    let agent_id = panel
+        .state
+        .lock()
+        .map_err(|_| "连接页状态不可用".to_string())?
+        .agent_id
+        .clone();
     let mut ui = panel::PanelBindInteraction::new(panel);
-    let adapter = atlink_cli::detect_agents_on_path()
-        .into_iter()
-        .find(|item| item.label == agent_label)
-        .map(|item| item.id);
-    atlink_cli::bind::bind_and_register(&opts, &mut ui, adapter)?;
+    let adapter =
+        atlink_cli::connect::adapter_id_for_panel(&atlink_cli::detect_agents_on_path(), &agent_id);
+    atlink_cli::bind::bind_and_register(&opts, &mut ui, adapter.as_deref())?;
     Ok(())
 }
 
@@ -400,12 +425,29 @@ fn cmd_connect(args: &[String]) -> Result<(), String> {
     let agents = atlink_cli::detect_agents_on_path();
     let agent = choose_agent(&agents)?;
     let state_dir = default_state_dir();
-    if BoundIdentity::load_from_dir(&state_dir).is_err() {
-        println!("第一次使用，先把这台电脑连到你的账号。");
-        cmd_bind(&[])?;
-    } else {
-        println!("这台电脑已经连接过，接着启动助手。");
+    match atlink_cli::registry::launch_plan(&state_dir, agent.id)? {
+        atlink_cli::registry::LaunchPlan::NeedsBind => {
+            println!("第一次使用，先把这台电脑连到你的账号。");
+            bind_selected(&state_dir, Some(agent.id))?;
+        }
+        atlink_cli::registry::LaunchPlan::ClaimFirst(key) => {
+            atlink_cli::service::remember_instance_adapter(&state_dir, &key, agent.id)?;
+            println!("这台电脑已经连接过，接着启动助手。");
+        }
+        atlink_cli::registry::LaunchPlan::Ready(_) => {
+            println!("这台电脑已经连接过，接着启动助手。");
+        }
     }
+    let instance_key = match atlink_cli::registry::launch_plan(&state_dir, agent.id)? {
+        atlink_cli::registry::LaunchPlan::Ready(key) => key,
+        atlink_cli::registry::LaunchPlan::ClaimFirst(key) => {
+            atlink_cli::service::remember_instance_adapter(&state_dir, &key, agent.id)?;
+            Some(key)
+        }
+        atlink_cli::registry::LaunchPlan::NeedsBind => {
+            return Err("接入完成后仍找不到这个助手。".into());
+        }
+    };
     let project = env::current_dir().map_err(|e| format!("无法读取当前文件夹：{e}"))?;
     println!("正在启动 {}。请不要关闭这个窗口。", agent.label);
     println!("然后打开 https://my.at.cn ，左侧会出现这台电脑。");
@@ -416,7 +458,25 @@ fn cmd_connect(args: &[String]) -> Result<(), String> {
         agent.command,
     ];
     run_args.extend(agent.args);
+    atlink_cli::registry::prepend_instance_key(&mut run_args, instance_key.as_deref());
     cmd_run(&run_args)
+}
+
+fn bind_selected(state_dir: &std::path::Path, adapter_id: Option<&str>) -> Result<(), String> {
+    let hub_url = env::var("ATLINK_HUB_URL").unwrap_or_else(|_| DEFAULT_HUB_URL.to_string());
+    let opts = BindOptions {
+        hub_url: hub_url.clone(),
+        state_dir: state_dir.to_path_buf(),
+        machine_label: env::var("HOSTNAME").unwrap_or_else(|_| "local-machine".to_string()),
+        software: software_info(),
+        allow_loopback: atlink_cli::bind::bind_allow_loopback(&hub_url, false),
+        max_poll_attempts: 120,
+        poll_interval_override_ms: None,
+    };
+    let mut ui = TerminalBindInteraction;
+    atlink_cli::bind::bind_and_register(&opts, &mut ui, adapter_id)?;
+    println!("这台电脑已连接。");
+    Ok(())
 }
 
 fn choose_agent(agents: &[atlink_cli::FoundAgent]) -> Result<atlink_cli::FoundAgent, String> {
@@ -450,6 +510,7 @@ fn choose_agent(agents: &[atlink_cli::FoundAgent]) -> Result<atlink_cli::FoundAg
 /// 经非网页独立渠道锚定 `aal2_independent` 主人审批公钥（AL-I1）。
 fn cmd_trust_key(args: &[String]) -> Result<(), String> {
     let mut state_dir = default_state_dir();
+    let mut instance_key = None;
     let mut aal2_confirmed = false;
     let mut pub_key_hex: Option<String> = None;
     let mut sig_b64: Option<String> = None;
@@ -461,6 +522,9 @@ fn cmd_trust_key(args: &[String]) -> Result<(), String> {
             "--pub-key" => pub_key_hex = Some(next_flag_val(args, &mut i, "--pub-key")?),
             "--sig" => sig_b64 = Some(next_flag_val(args, &mut i, "--sig")?),
             "--state-dir" => state_dir = PathBuf::from(next_flag_val(args, &mut i, "--state-dir")?),
+            "--instance-key" => {
+                instance_key = Some(next_flag_val(args, &mut i, "--instance-key")?);
+            }
             other => return Err(format!("未知参数：{other}")),
         }
         i += 1;
@@ -482,9 +546,11 @@ fn cmd_trust_key(args: &[String]) -> Result<(), String> {
     )
     .map_err(|e| e.to_string())?;
 
-    let mut identity = BoundIdentity::load_from_dir(&state_dir).map_err(|e| e.to_string())?;
+    let cred = atlink_client::credential_dir(&state_dir, instance_key.as_deref())
+        .map_err(|e| e.to_string())?;
+    let mut identity = BoundIdentity::load_from_dir(&cred).map_err(|e| e.to_string())?;
     let mut ui = TerminalBindInteraction;
-    let key_id = bind_independent_owner_key(&mut identity, &state_dir, pub_key, &sig, &mut ui)
+    let key_id = bind_independent_owner_key(&mut identity, &cred, pub_key, &sig, &mut ui)
         .map_err(|e| e.to_string())?;
     println!("已锚定 aal2_independent 独立审批钥匙：keyId={key_id}");
     Ok(())
@@ -507,7 +573,12 @@ fn cmd_run_with_online(args: &[String], online: Option<Arc<AtomicBool>>) -> Resu
     }
 
     let scrubber = OutboundScrubber::new(parsed.detail_level, mapper);
-    let mut cfg = ReverseDialConfig::new(parsed.state_dir, software_info(), scrubber);
+    let cred = atlink_cli::registry::run_state_dir(
+        &parsed.state_dir,
+        &parsed.agent_cmd,
+        parsed.instance_key.as_deref(),
+    )?;
+    let mut cfg = ReverseDialConfig::new(cred.clone(), software_info(), scrubber);
     cfg.conflict_policy = parsed.conflict_policy;
     cfg.permission_policy = PermissionPolicy {
         strict_zero_hub_tcb: parsed.strict_zero_hub_tcb,
@@ -518,9 +589,10 @@ fn cmd_run_with_online(args: &[String], online: Option<Arc<AtomicBool>>) -> Resu
         command: &parsed.agent_cmd,
         args: &parsed.agent_args,
         projects: &parsed.projects,
-        state_dir: cfg.state_dir.clone(),
+        state_dir: cred,
         scrubber: cfg.scrubber.clone(),
         history: !parsed.strict_zero_hub_tcb,
+        allow_loopback: parsed.allow_loopback,
     })?;
     let mut runner = ReverseDialRunner::new(cfg, Arc::new(AtomicBool::new(false)));
     if let Some(flag) = online {
@@ -536,6 +608,7 @@ struct RunArgs {
     strict_zero_hub_tcb: bool,
     conflict_policy: ConflictPolicy,
     allow_loopback: bool,
+    instance_key: Option<String>,
     agent_cmd: String,
     agent_args: Vec<String>,
 }
@@ -547,6 +620,7 @@ fn parse_run_args(args: &[String]) -> Result<RunArgs, String> {
     let mut strict_zero_hub_tcb = false;
     let mut conflict_policy = ConflictPolicy::Reject;
     let mut allow_loopback = false;
+    let mut instance_key = None;
 
     let mut i = 0;
     let mut cmd_slice: Option<&[String]> = None;
@@ -584,6 +658,9 @@ fn parse_run_args(args: &[String]) -> Result<RunArgs, String> {
                 };
             }
             "--allow-loopback" => allow_loopback = true,
+            "--instance-key" => {
+                instance_key = Some(next_flag_val(args, &mut i, "--instance-key")?);
+            }
             other => return Err(format!("未知参数：{other}")),
         }
         i += 1;
@@ -599,6 +676,7 @@ fn parse_run_args(args: &[String]) -> Result<RunArgs, String> {
         strict_zero_hub_tcb,
         conflict_policy,
         allow_loopback,
+        instance_key,
         agent_cmd: cmd[0].clone(),
         agent_args: cmd[1..].to_vec(),
     })
@@ -606,17 +684,23 @@ fn parse_run_args(args: &[String]) -> Result<RunArgs, String> {
 
 fn cmd_status(args: &[String]) -> Result<(), String> {
     let mut state_dir = default_state_dir();
+    let mut instance_key = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--state-dir" => state_dir = PathBuf::from(next_flag_val(args, &mut i, "--state-dir")?),
+            "--instance-key" => {
+                instance_key = Some(next_flag_val(args, &mut i, "--instance-key")?);
+            }
             other => return Err(format!("未知参数：{other}")),
         }
         i += 1;
     }
 
-    let id = BoundIdentity::load_from_dir(&state_dir).map_err(|e| e.to_string())?;
-    let ledger = LocalLedger::open(&state_dir, &id.ledger_id).map_err(|e| e.to_string())?;
+    let cred = atlink_client::credential_dir(&state_dir, instance_key.as_deref())
+        .map_err(|e| e.to_string())?;
+    let id = BoundIdentity::load_from_dir(&cred).map_err(|e| e.to_string())?;
+    let ledger = LocalLedger::open(&cred, &id.ledger_id).map_err(|e| e.to_string())?;
     let epoch = ledger.last_committed_lease_epoch().unwrap_or(0);
     let pending_fin = ledger.list_pending_finalized().map_or(0, |v| v.len());
     println!("hubUrl                 : {}", id.hub_url);

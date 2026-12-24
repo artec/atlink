@@ -14,7 +14,9 @@ mod supervise;
 mod worker;
 
 pub use assistants::{
-    disable_assistant, enable_assistant, enabled_instance_keys, remember_instance_adapter,
+    disable_assistant, enable_assistant, enabled_instance_keys, first_instance_unassigned,
+    instance_key_for_adapter, instance_key_for_adapter_including_revoked,
+    remember_instance_adapter, unassigned_first_instance_key,
 };
 pub use cli::{PreparedRun, prepare_run, run_cli, run_main, run_worker_cli};
 pub use host::{ServiceHost, ServiceOptions};

@@ -37,10 +37,12 @@ pub fn enable_assistant(
     Ok(instance_key)
 }
 
-pub fn disable_assistant(root: &Path, adapter_id: &str) -> Result<(), String> {
+pub fn disable_assistant(root: &Path, adapter_id: &str) -> Result<String, String> {
     let key =
         instance_key_for_adapter(root, adapter_id).ok_or_else(|| "还没有这个助手".to_string())?;
-    set_enabled(root, &key, false)
+    set_enabled(root, &key, false)?;
+    set_config_enabled(root, &key, false)?;
+    Ok(key)
 }
 
 pub fn enabled_instance_keys(root: &Path) -> Vec<String> {
@@ -71,7 +73,32 @@ pub fn remember_instance_adapter(
             enabled: true,
         });
     }
-    store.save_atomic(&cfg).map_err(|err| err.to_string())
+    store_config(root, cfg)
+}
+
+fn set_config_enabled(root: &Path, instance_key: &str, enabled: bool) -> Result<(), String> {
+    let store = ConfigStore::open(root).map_err(|err| err.to_string())?;
+    let mut cfg = store.load_or_default().map_err(|err| err.to_string())?;
+    drop(store);
+    let Some(existing) = cfg
+        .instances
+        .iter_mut()
+        .find(|item| item.instance_key == instance_key)
+    else {
+        return Ok(());
+    };
+    existing.enabled = enabled;
+    store_config(root, cfg)
+}
+
+fn store_config(root: &Path, mut cfg: crate::control::ServiceConfig) -> Result<(), String> {
+    let store = ConfigStore::open(root).map_err(|err| err.to_string())?;
+    let expected = cfg.revision;
+    cfg.revision = expected.saturating_add(1);
+    store
+        .save_if_revision(expected, cfg)
+        .map(|_| ())
+        .map_err(|err| err.to_string())
 }
 
 fn resolve_enable_key(
@@ -116,14 +143,64 @@ fn add_assistant_instance(
     instance_key_for_agent(root, &added.agent_id).ok_or_else(|| "添加助手后找不到实例".into())
 }
 
-fn first_instance_unassigned(root: &Path, first_key: &str) -> bool {
-    adapter_from_config(root, first_key).is_none()
+fn instance_is_revoked(root: &Path, instance_key: &str) -> bool {
+    InstanceEnablement::load(root, instance_key)
+        .ok()
+        .is_some_and(|row| row.revoked)
+}
+
+pub fn first_instance_unassigned(root: &Path, first_key: &str) -> bool {
+    !first_key.is_empty()
+        && !instance_is_revoked(root, first_key)
+        && adapter_from_config(root, first_key).is_none()
         && load_instance_spec(root, first_key)
             .map(|spec| spec.adapter_id.is_empty())
             .unwrap_or(true)
 }
 
-fn instance_key_for_adapter(root: &Path, adapter_id: &str) -> Option<String> {
+/// 返回已通过 `atlink bind` 登记但尚未指派任何助手、未吊销且仍有令牌的首实例 key。
+pub fn unassigned_first_instance_key(root: &Path) -> Option<String> {
+    let device = DeviceRegistrationRecord::load_from_state_dir(root).ok()?;
+    if device.unbound || device.registration_blocked {
+        return None;
+    }
+    if !first_instance_unassigned(root, &device.first_instance_key) {
+        return None;
+    }
+    let dir = atlink_client::instance_dir(root, &device.first_instance_key).ok()?;
+    let identity = BoundIdentity::load_from_dir(&dir).ok()?;
+    identity
+        .require_agent_token()
+        .ok()
+        .map(|_| device.first_instance_key)
+}
+
+pub fn instance_key_for_adapter(root: &Path, adapter_id: &str) -> Option<String> {
+    if adapter_id.is_empty() {
+        return None;
+    }
+    for key in discover_instance_keys(root) {
+        if InstanceEnablement::load(root, &key)
+            .ok()
+            .is_some_and(|row| row.revoked)
+        {
+            continue;
+        }
+        if load_instance_spec(root, &key).is_some_and(|spec| spec.adapter_id == adapter_id) {
+            return Some(key);
+        }
+        if adapter_from_config(root, &key).as_deref() == Some(adapter_id) {
+            return Some(key);
+        }
+    }
+    None
+}
+
+/// 包含已吊销实例。重新绑定要写回原来的目录，不能因为已吊销就当成没有这个助手。
+pub fn instance_key_for_adapter_including_revoked(root: &Path, adapter_id: &str) -> Option<String> {
+    if let Some(key) = instance_key_for_adapter(root, adapter_id) {
+        return Some(key);
+    }
     if adapter_id.is_empty() {
         return None;
     }

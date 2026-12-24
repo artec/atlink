@@ -37,6 +37,17 @@ pub(super) fn list_instance_keys(root: &Path) -> Vec<String> {
     keys
 }
 
+fn list_active_instance_keys(root: &Path) -> Vec<String> {
+    list_instance_keys(root)
+        .into_iter()
+        .filter(|k| {
+            !atlink_client::InstanceEnablement::load(root, k)
+                .ok()
+                .is_some_and(|row| row.revoked)
+        })
+        .collect()
+}
+
 pub(crate) fn resolve_job_dir(root: &Path, instance_key: Option<&str>) -> Result<PathBuf> {
     if instance_key_of(root).is_some() {
         return Ok(root.to_path_buf());
@@ -48,9 +59,14 @@ pub(crate) fn resolve_job_dir(root: &Path, instance_key: Option<&str>) -> Result
         }
         return Err(error());
     }
-    match list_instance_keys(root).as_slice() {
-        [] => Ok(root.to_path_buf()),
+    let active = list_active_instance_keys(root);
+    match active.as_slice() {
         [only] => instance_dir(root, only).map_err(|_| error()),
+        [] => match list_instance_keys(root).as_slice() {
+            [] => Ok(root.to_path_buf()),
+            [only] => instance_dir(root, only).map_err(|_| error()),
+            _ => Err(error()),
+        },
         _ => Err(error()),
     }
 }
@@ -158,4 +174,43 @@ pub(super) fn take_cli_flags(
         }
     }
     Ok((dir, instance, rest))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_job_dir;
+    use atlink_client::{InstanceEnablement, ensure_secure_dir_0700, instance_dir};
+
+    #[test]
+    fn resolve_job_dir_skips_revoked_instance_when_single_active_exists() {
+        let root = std::env::temp_dir().join(format!(
+            "atlink-jobs-store-{}-{}",
+            std::process::id(),
+            atlink_client::generate_random_hex_id(4).unwrap()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        ensure_secure_dir_0700(&root).unwrap();
+        let rev_dir = instance_dir(&root, "inst-rev-0001").unwrap();
+        let live_dir = instance_dir(&root, "inst-live-0002").unwrap();
+        ensure_secure_dir_0700(&rev_dir).unwrap();
+        ensure_secure_dir_0700(&live_dir).unwrap();
+        InstanceEnablement {
+            instance_key: "inst-rev-0001".into(),
+            agent_id: "ag-rev".into(),
+            enabled: false,
+            revoked: true,
+        }
+        .save(&root)
+        .unwrap();
+        InstanceEnablement {
+            instance_key: "inst-live-0002".into(),
+            agent_id: "ag-live".into(),
+            enabled: true,
+            revoked: false,
+        }
+        .save(&root)
+        .unwrap();
+        assert_eq!(resolve_job_dir(&root, None).unwrap(), live_dir);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

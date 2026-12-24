@@ -29,6 +29,28 @@ fn visible(item: &DetectSpec, path_dirs: &[PathBuf]) -> bool {
             .is_none_or(|native| !command_exists(native, path_dirs))
 }
 
+pub fn adapter_id_for_panel(agents: &[FoundAgent], agent_id: &str) -> Option<String> {
+    found_agent_for_panel(agents, agent_id, "").map(|item| item.id.to_string())
+}
+
+/// 连接页按稳定 `agent_id` 选助手。只有旧状态没有 id、且展示名唯一时才按名称兜底。
+pub fn found_agent_for_panel<'a>(
+    agents: &'a [FoundAgent],
+    agent_id: &str,
+    agent_label: &str,
+) -> Option<&'a FoundAgent> {
+    if !agent_id.is_empty() {
+        return agents.iter().find(|item| item.id == agent_id);
+    }
+    let mut matched = agents.iter().filter(|item| item.label == agent_label);
+    let first = matched.next()?;
+    if matched.next().is_some() {
+        None
+    } else {
+        Some(first)
+    }
+}
+
 fn found_from_spec(item: DetectSpec) -> FoundAgent {
     FoundAgent {
         id: item.id,
@@ -192,5 +214,39 @@ mod tests {
             vec!["Claude Code", "Grok", "OpenCode", "Gemini", "agy"]
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn panel_bind_matches_agent_id_when_labels_collide() {
+        let agents = [
+            FoundAgent {
+                id: "codex",
+                label: "Codex",
+                command: "codex".into(),
+                args: vec![],
+            },
+            FoundAgent {
+                id: "codex-acp",
+                label: "Codex",
+                command: "codex-acp".into(),
+                args: vec![],
+            },
+        ];
+        assert_eq!(
+            adapter_id_for_panel(&agents, "codex-acp").as_deref(),
+            Some("codex-acp")
+        );
+        assert_eq!(adapter_id_for_panel(&agents, "missing").as_deref(), None);
+        assert!(found_agent_for_panel(&agents, "", "Codex").is_none());
+        let unique = [FoundAgent {
+            id: "pi",
+            label: "Pi",
+            command: "pi".into(),
+            args: vec![],
+        }];
+        assert_eq!(
+            found_agent_for_panel(&unique, "", "Pi").map(|item| item.id),
+            Some("pi")
+        );
     }
 }

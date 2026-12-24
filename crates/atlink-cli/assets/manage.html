@@ -514,7 +514,9 @@
         return button;
       }));
     }
-    function openPicker(adapterId) {
+    let enableAfterPick = false;
+    function openPicker(adapterId, enableAfter) {
+      enableAfterPick = !!enableAfter;
       pickingFor = adapterId;
       $("picker").hidden = false;
       loadDirs(assistantById(adapterId)?.folder || "");
@@ -536,12 +538,11 @@
     async function setAssistantEnabled(item, enabled) {
       item.enabled = enabled;
       if (!LIVE) { render(); return; }
-      if (enabled && !item.folder) { openPicker(item.adapterId); return; }
+      if (enabled && !item.folder) { openPicker(item.adapterId, true); return; }
       let url = "/control?op=configure&adapterId=" + encodeURIComponent(item.adapterId)
         + "&enabled=" + (enabled ? "true" : "false")
         + "&projectId=default"
-        + "&projectDir=" + encodeURIComponent(item.folder || "")
-        + "&allowLoopback=true";
+        + "&projectDir=" + encodeURIComponent(item.folder || "");
       const res = await fetch(url, { method: "POST", headers: writeHeaders() });
       if (res.status === 409) { askRefresh(); return; }
       await loadLive();
@@ -716,7 +717,9 @@
       const item = assistantById(pickingFor);
       if (item) item.folder = browsePath;
       $("picker").hidden = true;
-      if (LIVE && item) void setAssistantEnabled(item, item.enabled || true);
+      const turnOn = !!(item && (item.enabled || enableAfterPick));
+      enableAfterPick = false;
+      if (LIVE && item) void setAssistantEnabled(item, turnOn);
       else render();
     };
     $("simulate-conflict").onclick = () => askRefresh();

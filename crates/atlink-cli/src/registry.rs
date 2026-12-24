@@ -2,7 +2,7 @@
 
 use atlink_client::AgentBackend;
 use atlink_core::OutboundScrubber;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// 探测入口。展示顺序由本表顺序决定，身份由 `id` 决定。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -342,6 +342,111 @@ fn strip_exe_suffix(name: &str) -> &str {
     }
 }
 
+/// 启动前这个助手是否已经有自己的凭据。不会把另一位助手的唯一实例当成已绑定。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LaunchPlan {
+    /// `None` 表示根目录上的旧式单助手凭据；`Some(key)` 表示已归属本助手的实例。
+    Ready(Option<String>),
+    /// 已通过 `atlink bind` 登记首实例但尚未指派助手，首个启动的助手可认领它。
+    ClaimFirst(String),
+    NeedsBind,
+}
+
+/// 命令名对应的适配器。同一命令有多个入口时不猜测。
+pub fn adapter_id_for_command(command: &str) -> Option<&'static str> {
+    let name = command_key(command);
+    let mut matched = detect_specs()
+        .into_iter()
+        .filter(|item| item.command == name);
+    let first = matched.next()?;
+    if matched.next().is_some() {
+        None
+    } else {
+        Some(first.id)
+    }
+}
+
+pub fn launch_plan(root: &Path, adapter_id: &str) -> Result<LaunchPlan, String> {
+    if !device_registered(root) && root.join(atlink_client::IDENTITY_FILE_NAME).is_file() {
+        return Ok(LaunchPlan::Ready(None));
+    }
+    if let Some(key) = crate::service::instance_key_for_adapter(root, adapter_id)
+        && assistant_has_token(root, &key)
+    {
+        return Ok(LaunchPlan::Ready(Some(key)));
+    }
+    if let Some(first_key) = crate::service::unassigned_first_instance_key(root) {
+        return Ok(LaunchPlan::ClaimFirst(first_key));
+    }
+    if crate::service::instance_key_for_adapter_including_revoked(root, adapter_id).is_some() {
+        return Ok(LaunchPlan::NeedsBind);
+    }
+    if device_registered(root) || any_instance_identity(root) {
+        return Err("这个助手还没有接入。不能使用另一位助手的连接。".into());
+    }
+    Ok(LaunchPlan::NeedsBind)
+}
+
+/// `cmd_run` 在构造专属适配器之前解析凭据目录。解析结果同时给传输层和后端。
+pub fn run_state_dir(
+    root: &Path,
+    command: &str,
+    instance_key: Option<&str>,
+) -> Result<PathBuf, String> {
+    if let Some(key) = instance_key.map(str::trim).filter(|key| !key.is_empty()) {
+        return atlink_client::credential_dir(root, Some(key)).map_err(|err| err.to_string());
+    }
+    if let Some(adapter_id) = adapter_id_for_command(command) {
+        return match launch_plan(root, adapter_id)? {
+            LaunchPlan::Ready(Some(key)) => {
+                atlink_client::credential_dir(root, Some(&key)).map_err(|err| err.to_string())
+            }
+            LaunchPlan::Ready(None) => {
+                atlink_client::credential_dir(root, None).map_err(|err| err.to_string())
+            }
+            LaunchPlan::ClaimFirst(key) => {
+                crate::service::remember_instance_adapter(root, &key, adapter_id)?;
+                atlink_client::credential_dir(root, Some(&key)).map_err(|err| err.to_string())
+            }
+            LaunchPlan::NeedsBind => Err("这个助手还没有可用的连接。请先接入后再启动。".into()),
+        };
+    }
+    atlink_client::credential_dir(root, None).map_err(|err| err.to_string())
+}
+
+pub fn prepend_instance_key(args: &mut Vec<String>, instance_key: Option<&str>) {
+    let Some(key) = instance_key.filter(|key| !key.is_empty()) else {
+        return;
+    };
+    args.insert(0, key.to_string());
+    args.insert(0, "--instance-key".into());
+}
+
+fn device_registered(root: &Path) -> bool {
+    atlink_client::DeviceRegistrationRecord::load_from_state_dir(root)
+        .ok()
+        .is_some_and(|row| !row.unbound)
+}
+
+fn any_instance_identity(root: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(root.join(atlink_client::INSTANCES_DIR_NAME)) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        entry
+            .path()
+            .join(atlink_client::IDENTITY_FILE_NAME)
+            .is_file()
+    })
+}
+
+fn assistant_has_token(root: &Path, instance_key: &str) -> bool {
+    atlink_client::credential_dir(root, Some(instance_key))
+        .ok()
+        .and_then(|dir| atlink_client::BoundIdentity::load_from_dir(&dir).ok())
+        .is_some_and(|identity| identity.require_agent_token().is_ok())
+}
+
 pub fn resolve_run(command: &str, args: &[String]) -> RunBackend {
     let key = command_key(command);
     ADAPTERS
@@ -414,6 +519,7 @@ pub struct ConstructRequest<'a> {
     pub state_dir: PathBuf,
     pub scrubber: OutboundScrubber,
     pub history: bool,
+    pub allow_loopback: bool,
 }
 
 pub fn construct_backend(request: ConstructRequest<'_>) -> Result<Box<dyn AgentBackend>, String> {
@@ -440,7 +546,8 @@ fn construct_dedicated(
                 request.args,
                 request.projects,
                 request.history,
-            ),
+            )
+            .map(|backend| backend.with_loopback(request.allow_loopback)),
             request,
         ),
         DedicatedId::Claude => finish(
@@ -457,7 +564,8 @@ fn construct_dedicated(
                 request.args,
                 request.projects,
                 request.history,
-            ),
+            )
+            .map(|backend| backend.with_loopback(request.allow_loopback)),
             request,
         ),
         DedicatedId::Antigravity => finish(
@@ -550,6 +658,7 @@ fn construct_dedicated_rest(
 }
 
 trait AttachState: AgentBackend + Sized + 'static {
+    fn apply_loopback(self, allow_loopback: bool) -> Self;
     fn attach_state(
         self,
         dir: PathBuf,
@@ -562,6 +671,7 @@ fn finish<B: AttachState>(
     request: ConstructRequest<'_>,
 ) -> Result<Box<dyn AgentBackend>, String> {
     built
+        .map(|backend| backend.apply_loopback(request.allow_loopback))
         .and_then(|backend| backend.attach_state(request.state_dir, request.scrubber))
         .map(|backend| Box::new(backend) as Box<dyn AgentBackend>)
         .map_err(|e| e.to_string())
@@ -570,6 +680,9 @@ fn finish<B: AttachState>(
 macro_rules! attach_state {
     ($($ty:ty),+ $(,)?) => {$(
         impl AttachState for $ty {
+            fn apply_loopback(self, allow_loopback: bool) -> Self {
+                <$ty>::with_loopback(self, allow_loopback)
+            }
             fn attach_state(
                 self,
                 dir: PathBuf,
@@ -1103,6 +1216,7 @@ mod tests {
                 state_dir: state_dir.clone(),
                 scrubber: dummy_scrubber(),
                 history: false,
+                allow_loopback: false,
             });
             assert!(backend.is_ok(), "{}", case.id);
             fs::remove_dir_all(state_dir).unwrap();
@@ -1120,6 +1234,7 @@ mod tests {
             state_dir: state_dir.clone(),
             scrubber: dummy_scrubber(),
             history: false,
+            allow_loopback: false,
         })
         .err()
         .expect("native backend must fail instead of falling back");
@@ -1156,6 +1271,7 @@ mod tests {
             state_dir: state_dir.clone(),
             scrubber: dummy_scrubber(),
             history: false,
+            allow_loopback: false,
         });
         assert!(backend.is_ok());
         fs::remove_dir_all(project).unwrap();
@@ -1188,10 +1304,114 @@ mod tests {
             state_dir: state_dir.clone(),
             scrubber: dummy_scrubber(),
             history: false,
+            allow_loopback: false,
         })
         .err()
         .expect("absolute native path must fail instead of falling back");
         assert!(!err.is_empty());
         fs::remove_dir_all(state_dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod run_layout {
+    use super::{ConstructRequest, construct_backend, run_state_dir};
+    use crate::service::remember_instance_adapter;
+    use atlink_client::{BoundIdentity, ensure_secure_dir_0700, instance_dir};
+    use atlink_core::{
+        AssuranceLevel, DetailLevel, Ed25519KeyPair, HostOs, OutboundScrubber, RedactedSecret,
+        TrustedKeyRing, TrustedOwnerKey, VirtualPathMapper,
+    };
+    use base64::Engine;
+    use base64::engine::general_purpose::STANDARD as BASE64;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn dedicated_run_uses_instance_dir_without_root_sqlite() {
+        let root = temp_root();
+        let project = root.join("project");
+        fs::create_dir_all(&project).unwrap();
+        let project = project.canonicalize().unwrap().display().to_string();
+        let cases = [
+            ("codex", "inst-key-0011", vec!["app-server".to_string()]),
+            ("claude", "inst-key-0012", vec![]),
+            (
+                "grok",
+                "inst-key-0013",
+                vec![
+                    "--no-auto-update".to_string(),
+                    "agent".to_string(),
+                    "stdio".to_string(),
+                ],
+            ),
+            ("mcode", "inst-key-0014", vec!["acp".to_string()]),
+        ];
+        for (command, key, args) in cases {
+            let adapter = super::adapter_id_for_command(command).unwrap();
+            seed(&root, key, adapter);
+            let cred = run_state_dir(&root, command, None).unwrap();
+            assert_eq!(cred, instance_dir(&root, key).unwrap(), "{command}");
+            let projects = [("default".to_string(), project.clone())];
+            construct_backend(ConstructRequest {
+                command,
+                args: &args,
+                projects: &projects,
+                state_dir: cred,
+                scrubber: scrubber(),
+                history: true,
+                allow_loopback: false,
+            })
+            .unwrap_or_else(|err| panic!("{command}: {err}"));
+            assert!(!root_sqlite(&root), "{command} 在根目录留下了 sqlite");
+        }
+        let _ = fs::remove_dir_all(root);
+    }
+
+    fn temp_root() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "atlink-run-layout-{}-{}",
+            std::process::id(),
+            atlink_client::generate_random_hex_id(4).unwrap()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        ensure_secure_dir_0700(&dir).unwrap();
+        dir
+    }
+
+    fn seed(root: &Path, key: &str, adapter: &str) {
+        let dir = instance_dir(root, key).unwrap();
+        identity().save_to_dir(&dir).unwrap();
+        remember_instance_adapter(root, key, adapter).unwrap();
+    }
+
+    fn identity() -> BoundIdentity {
+        let (pkcs8, _) = Ed25519KeyPair::generate().unwrap();
+        let owner = Ed25519KeyPair::from_seed(&[0x55; 32]).unwrap();
+        BoundIdentity {
+            hub_url: "https://link.example.test".into(),
+            discovery_url: "https://link.example.test/link/v0/endpoint".into(),
+            agent_id: "ag-layout".into(),
+            agent_token: Some(RedactedSecret::new("tok-layout")),
+            ledger_id: "ledger-layout".into(),
+            instance_id: "instance-layout".into(),
+            host_signing_pkcs8_base64: RedactedSecret::new(BASE64.encode(pkcs8.expose_bytes())),
+            keyring: TrustedKeyRing::with_anchor(TrustedOwnerKey {
+                key_id: owner.public_key().default_key_id(),
+                public_key: owner.public_key(),
+                assurance_level: AssuranceLevel::Aal1HubHosted,
+            }),
+        }
+    }
+
+    fn scrubber() -> OutboundScrubber {
+        let mapper = VirtualPathMapper::new(HostOs::Posix, None).unwrap();
+        OutboundScrubber::new(DetailLevel::Summary, mapper)
+    }
+
+    fn root_sqlite(root: &Path) -> bool {
+        fs::read_dir(root).unwrap().flatten().any(|entry| {
+            entry.path().is_file() && entry.file_name().to_string_lossy().contains("sqlite")
+        })
     }
 }
