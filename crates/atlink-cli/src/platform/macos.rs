@@ -1,8 +1,8 @@
-//! macOS 用户 LaunchAgent 与菜单栏骨架。
+//! macOS 用户 LaunchAgent 与菜单栏实现。
 //!
 //! 不变量：
-//! - 只写入调用方给出的隔离 HOME，拒绝真实用户 `~/Library/LaunchAgents`。
-//! - 不调用 `launchctl`，不注册登录项，不拉起常驻进程。0.3.0 的 macOS 登录自启尚未接实。
+//! - `MacosPlatform::isolated` 只写入调用方给出的隔离 HOME，拒绝真实用户 `~/Library/LaunchAgents`。
+//! - 菜单栏「登录时启动」开关受 `ATLINK_PLATFORM_HOME` 隔离优先约束，真实模式下写入当前用户 `~/Library/LaunchAgents/cn.at.atlink.plist` 且不重复拉起第二进程。
 //! - LaunchAgent 只启动 `service run`，登录路径不打开浏览器。
 //! - 用户退出写标记并以成功退出，崩溃才允许系统按 KeepAlive 重拉。
 //! - 卸载只删本模块写入的启动项与快捷入口，默认保留配置根数据。
@@ -13,6 +13,13 @@ use crate::control::{ControlError, PANEL_BIND, PANEL_PORT, Result};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
+
+#[cfg(target_os = "macos")]
+#[path = "macos_tray.rs"]
+mod macos_tray;
+
+#[cfg(target_os = "macos")]
+pub use macos_tray::run_menu_bar_tray;
 
 pub const LAUNCH_AGENT_LABEL: &str = "cn.at.atlink";
 pub const LAUNCH_AGENT_FILE: &str = "cn.at.atlink.plist";
@@ -108,6 +115,97 @@ pub fn login_program_arguments(launcher: &str) -> Vec<String> {
         "service".to_string(),
         "run".to_string(),
     ]
+}
+
+/// 解析菜单栏「登录时启动」目标 HOME：若显式设置了 `ATLINK_PLATFORM_HOME` 则优先隔离目录，否则使用真实用户目录。
+pub fn login_start_home() -> Option<PathBuf> {
+    if let Some(override_home) = std::env::var_os(super::PLATFORM_HOME_ENV) {
+        let trimmed = override_home.to_string_lossy().trim().to_string();
+        if !trimmed.is_empty() {
+            return Some(PathBuf::from(trimmed));
+        }
+    }
+    real_user_home()
+}
+
+pub fn launch_agent_path_in(home: &Path) -> PathBuf {
+    home.join("Library")
+        .join("LaunchAgents")
+        .join(LAUNCH_AGENT_FILE)
+}
+
+/// 查询指定 HOME 下是否已启用登录时启动（plist 存在且 `RunAtLoad = true`）。
+pub fn is_login_start_enabled_in(home: &Path) -> bool {
+    let path = launch_agent_path_in(home);
+    fs::read_to_string(path)
+        .map(|text| plist_run_at_load(&text))
+        .unwrap_or(false)
+}
+
+/// 查询当前用户的 macOS 登录时启动状态。
+pub fn is_login_start_enabled() -> bool {
+    login_start_home().is_some_and(|home| is_login_start_enabled_in(&home))
+}
+
+/// 为当前用户切换 macOS 登录时启动。不会重复拉起当前已运行的服务进程。
+pub fn set_login_start(config_root: &Path, enable: bool) -> Result<bool> {
+    let home = login_start_home()
+        .ok_or_else(|| ControlError::new("home_unavailable", "无法定位当前用户目录"))?;
+    let sync_launchctl = std::env::var_os(super::PLATFORM_HOME_ENV)
+        .map(|v| v.to_string_lossy().trim().is_empty())
+        .unwrap_or(true);
+    let launcher = crate::runtime::layout_for(config_root).program_path;
+    set_login_start_in(&home, config_root, &launcher, enable, sync_launchctl)
+}
+
+/// 在指定 HOME 下写入或移除 LaunchAgent plist；`sync_launchctl` 为真时同步清除 launchd 禁用标记。
+pub fn set_login_start_in(
+    home: &Path,
+    config_root: &Path,
+    launcher_path: &Path,
+    enable: bool,
+    sync_launchctl: bool,
+) -> Result<bool> {
+    let plist_path = launch_agent_path_in(home);
+    if !enable {
+        remove_if_exists(&plist_path)?;
+        return Ok(false);
+    }
+    let abs_root = config_root
+        .canonicalize()
+        .unwrap_or_else(|_| config_root.to_path_buf());
+    let abs_launcher = launcher_path
+        .canonicalize()
+        .unwrap_or_else(|_| launcher_path.to_path_buf());
+    let spec = InstallSpec {
+        launcher_path: abs_launcher.to_string_lossy().into_owned(),
+        config_root: abs_root.to_string_lossy().into_owned(),
+        login_start: true,
+    };
+    validate_spec(&spec)?;
+    ensure_dir(&abs_root)?;
+    write_launch_agent(&plist_path, &spec)?;
+    save_record(&abs_root, &spec)?;
+    if sync_launchctl {
+        sync_launchd_enable_override();
+    }
+    Ok(true)
+}
+
+fn sync_launchd_enable_override() {
+    let uid = current_uid();
+    let target = format!("gui/{uid}/{LAUNCH_AGENT_LABEL}");
+    // 仅清除禁用覆盖标记以便下次登录生效，绝不调用 bootstrap 避免与当前进程争锁。
+    let _ = std::process::Command::new("/bin/launchctl")
+        .args(["enable", &target])
+        .status();
+}
+
+fn current_uid() -> u32 {
+    unsafe extern "C" {
+        fn getuid() -> u32;
+    }
+    unsafe { getuid() }
 }
 
 impl MacosPlatform {
@@ -422,7 +520,16 @@ fn write_launch_agent(path: &Path, spec: &InstallSpec) -> Result<()> {
         .parent()
         .ok_or_else(|| ControlError::new("launch_agent", "LaunchAgent 路径缺少父目录"))?;
     fs::create_dir_all(parent).map_err(io_err("launch_agent_dir"))?;
-    fs::write(path, render_launch_agent_plist(spec)).map_err(io_err("launch_agent_write"))
+    let tmp = parent.join(format!(".{LAUNCH_AGENT_FILE}.tmp.{}", std::process::id()));
+    let content = render_launch_agent_plist(spec);
+    fs::write(&tmp, content.as_bytes()).map_err(io_err("launch_agent_write"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o644))
+            .map_err(io_err("launch_agent_mode"))?;
+    }
+    fs::rename(&tmp, path).map_err(io_err("launch_agent_rename"))
 }
 
 fn render_launch_agent_plist(spec: &InstallSpec) -> String {
@@ -862,10 +969,11 @@ mod tests {
     #[test]
     fn isolated_constructor_refuses_real_home() {
         let real = real_user_home().expect("real home");
+        let plist = launch_agent_path_in(&real);
+        let before = fs::read(&plist).ok();
         let err = MacosPlatform::isolated(&real).unwrap_err();
         assert_eq!(err.code, "isolated_home_required");
-        let agents = real.join("Library").join("LaunchAgents");
-        assert!(!agents.join(LAUNCH_AGENT_FILE).exists());
+        assert_eq!(fs::read(&plist).ok(), before);
     }
 
     #[test]
@@ -907,10 +1015,45 @@ mod tests {
     #[test]
     fn passwd_home_is_rejected_even_if_used_as_platform_home() {
         let real = real_user_home().expect("passwd home");
+        let plist = launch_agent_path_in(&real);
+        let before = fs::read(&plist).ok();
         let err = MacosPlatform::isolated(&real).unwrap_err();
         assert_eq!(err.code, "isolated_home_required");
-        let agents = real.join("Library").join("LaunchAgents");
-        assert!(!agents.join(LAUNCH_AGENT_FILE).exists());
+        assert_eq!(fs::read(&plist).ok(), before);
+    }
+
+    #[test]
+    fn login_start_toggle_writes_and_removes_plist_and_preserves_state() {
+        let root = isolated_root("logintoggle");
+        let home = root.join("home");
+        let state = root.join("state");
+        let launcher = root.join("opt").join("atlink");
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&state).unwrap();
+        fs::create_dir_all(launcher.parent().unwrap()).unwrap();
+        fs::write(&launcher, b"#!/bin/sh\n").unwrap();
+        fs::write(state.join("keep.txt"), b"keep").unwrap();
+
+        assert!(!is_login_start_enabled_in(&home));
+        let enabled = set_login_start_in(&home, &state, &launcher, true, false).unwrap();
+        assert!(enabled);
+        assert!(is_login_start_enabled_in(&home));
+        let plist = fs::read_to_string(launch_agent_path_in(&home)).unwrap();
+        assert!(plist.contains("<key>RunAtLoad</key>\n  <true/>"));
+        assert!(plist.contains("<string>service</string>"));
+        assert!(plist.contains("<string>run</string>"));
+        assert!(plist.contains(&state.canonicalize().unwrap().to_string_lossy().to_string()));
+
+        let disabled = set_login_start_in(&home, &state, &launcher, false, false).unwrap();
+        assert!(!disabled);
+        assert!(!is_login_start_enabled_in(&home));
+        assert!(!launch_agent_path_in(&home).exists());
+        assert!(state.join("keep.txt").exists());
+
+        let bad_launcher = PathBuf::from("/tmp/npm-cache/_npx/atlink");
+        let err = set_login_start_in(&home, &state, &bad_launcher, true, false).unwrap_err();
+        assert_eq!(err.code, "unstable_launcher");
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

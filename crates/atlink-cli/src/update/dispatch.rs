@@ -4,7 +4,7 @@ use super::layout::{
     ProgramLayout, is_versioned_binary, program_dir_from_env, resolve_current_binary,
 };
 use super::platform::host_target;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 pub fn dispatch_current_if_launcher() -> Option<ExitCode> {
@@ -12,11 +12,7 @@ pub fn dispatch_current_if_launcher() -> Option<ExitCode> {
     if is_versioned_binary(&exe) {
         return None;
     }
-    let config_root = crate::runtime::user_config_root();
-    let program_dir = program_dir_from_env(&config_root);
-    if !program_dir.join("current").is_file() {
-        return None;
-    }
+    let program_dir = resolve_launcher_program_dir(&exe)?;
     let layout = match super::layout::ProgramLayout::open(&program_dir) {
         Ok(layout) => layout,
         Err(_) => return Some(ExitCode::FAILURE),
@@ -28,6 +24,18 @@ pub fn dispatch_current_if_launcher() -> Option<ExitCode> {
         Ok(code) => Some(code),
         Err(_) => Some(ExitCode::FAILURE),
     }
+}
+
+fn resolve_launcher_program_dir(exe: &Path) -> Option<PathBuf> {
+    if let Some(parent) = exe.parent()
+        && is_launcher_exe(exe, parent)
+        && parent.join("current").is_file()
+    {
+        return Some(parent.to_path_buf());
+    }
+    let config_root = crate::runtime::user_config_root();
+    let program_dir = program_dir_from_env(&config_root);
+    program_dir.join("current").is_file().then_some(program_dir)
 }
 
 fn is_launcher_exe(exe: &Path, program_dir: &Path) -> bool {

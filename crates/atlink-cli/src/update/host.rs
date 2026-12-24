@@ -61,6 +61,7 @@ impl ServiceGate for IpcGate<'_> {
         let mut child = std::process::Command::new(program)
             .args(["service", "run", "--state-dir"])
             .arg(self.root)
+            .env("ATLINK_STATE_DIR", self.root)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())

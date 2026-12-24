@@ -17,11 +17,14 @@ use super::manifest::verify_manifest;
 use super::offer::{OfferDecision, OfferInput, PackageBytes, evaluate_offer, evaluate_offer_inner};
 use super::platform::host_target;
 use super::recover::{mark_crash_after_switch, resume_if_needed, rollback_program};
+use super::remote::{
+    HttpPackageSource, RemoteUpdateConfig, fetch_remote_manifest, probe_npm_release_packages,
+};
 use super::selfcheck::{accept_offline_healthy, isolated_self_check_root, run_self_check};
-use super::trust::{TrustRoot, production_trust_root};
+use super::trust::{TrustRoot, assert_trust_root, production_trust_root};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub const STORAGE_VERSION: u64 = 1;
 pub const DEFAULT_DRAIN_DEADLINE_MS: u64 = 120_000;
@@ -37,6 +40,7 @@ pub struct UpdateRequest {
     pub allow_test_trust_root: bool,
     pub registry: BTreeMap<String, PackageBytes>,
     pub package_dir: Option<PathBuf>,
+    pub remote: Option<RemoteUpdateConfig>,
     pub consent: bool,
     pub auto_switch: bool,
     pub drain_deadline_ms: u64,
@@ -56,6 +60,7 @@ impl UpdateRequest {
             allow_test_trust_root: false,
             registry: BTreeMap::new(),
             package_dir: None,
+            remote: Some(RemoteUpdateConfig::production()),
             consent: false,
             auto_switch: false,
             drain_deadline_ms: DEFAULT_DRAIN_DEADLINE_MS,
@@ -76,7 +81,11 @@ pub struct UpdateOutcome {
 }
 
 pub fn check_update(req: &UpdateRequest) -> UpdateOutcome {
-    let Some(manifest) = req.manifest.as_ref() else {
+    let resolved = match resolve_request_sources(req) {
+        Ok(resolved) => resolved,
+        Err(err) => return unavailable(err.code, &err.message),
+    };
+    let Some(manifest) = resolved.manifest.as_ref() else {
         return unavailable("no-manifest", "没有可验证的更新清单");
     };
     let host = match host_target() {
@@ -85,23 +94,46 @@ pub fn check_update(req: &UpdateRequest) -> UpdateOutcome {
     };
     let input = OfferInput {
         manifest,
-        trust: &req.trust,
-        allow_test_trust_root: req.allow_test_trust_root,
-        launcher_version: &req.launcher_version,
+        trust: &resolved.trust,
+        allow_test_trust_root: resolved.allow_test_trust_root,
+        launcher_version: &resolved.launcher_version,
         storage_version: STORAGE_VERSION,
-        current_version: &req.current_version,
-        trusted_sequence: load_trusted_sequence(&req.config_root),
-        trusted_digest: load_trusted_digest(&req.config_root),
-        persisted_revoked_key_ids: load_revoked_key_ids(&req.config_root),
-        registry: &req.registry,
+        current_version: &resolved.current_version,
+        trusted_sequence: load_trusted_sequence(&resolved.config_root),
+        trusted_digest: load_trusted_digest(&resolved.config_root),
+        persisted_revoked_key_ids: load_revoked_key_ids(&resolved.config_root),
+        registry: &resolved.registry,
         host,
         require_all_package_bytes: false,
     };
-    if let Err(err) = persist_verified_revocations(req, &input) {
+    if let Err(err) = persist_verified_revocations(&resolved, &input) {
         return unavailable(err.code, &err.message);
     }
     let decision = evaluate_offer(&input);
     outcome_from_decision(decision)
+}
+
+/// 解析在线更新源：先检内置信任根（为空立即拒绝且不发请求），再验清单签名，最后查 npmjs 五包公开状态。
+fn resolve_request_sources(req: &UpdateRequest) -> Result<UpdateRequest> {
+    let mut resolved = req.clone();
+    let fetched_remote = resolved.manifest.is_none();
+    if fetched_remote {
+        let Some(remote) = resolved.remote.as_ref() else {
+            return Err(UpdateError::new("no-manifest", "没有可验证的更新清单"));
+        };
+        assert_trust_root(&resolved.trust, resolved.allow_test_trust_root)?;
+        resolved.manifest = Some(fetch_remote_manifest(remote)?);
+    }
+    if fetched_remote
+        && resolved.registry.is_empty()
+        && resolved.package_dir.is_none()
+        && let (Some(manifest), Some(remote)) =
+            (resolved.manifest.as_ref(), resolved.remote.as_ref())
+    {
+        let verified = verify_manifest(manifest, &resolved.trust, resolved.allow_test_trust_root)?;
+        resolved.registry = probe_npm_release_packages(remote, &verified.version)?;
+    }
+    Ok(resolved)
 }
 
 fn persist_verified_revocations(req: &UpdateRequest, input: &OfferInput<'_>) -> Result<()> {
@@ -148,14 +180,87 @@ fn apply_after_consent(
     journal: &mut UpdateJournal,
 ) -> Result<UpdateOutcome> {
     persist_stage(&req.config_root, journal, UpdateStage::Checking)?;
-    let checked = check_update(req);
+    let resolved = match resolve_request_sources(req) {
+        Ok(resolved) => resolved,
+        Err(err) => {
+            persist_stage(&req.config_root, journal, UpdateStage::Failed)?;
+            return Ok(unavailable(err.code, &err.message));
+        }
+    };
+    let checked = check_update(&resolved);
     if !checked.available {
         persist_stage(&req.config_root, journal, UpdateStage::Failed)?;
         return Ok(checked);
     }
-    download_and_verify(req, layout, journal)?;
-    wait_and_drain(req, gate, journal)?;
-    switch_and_accept(req, gate, layout, journal)
+    ensure_bootstrap_program_layout(&resolved, layout)?;
+    download_and_verify(&resolved, layout, journal)?;
+    wait_and_drain(&resolved, gate, journal)?;
+    switch_and_accept(&resolved, gate, layout, journal)
+}
+
+/// 首次一键升级时若尚未初始化 `~/.atlink/program/`，自动复制当前稳定可执行文件建立 `launcher` 与可回退旧版。
+fn ensure_bootstrap_program_layout(req: &UpdateRequest, layout: &ProgramLayout) -> Result<()> {
+    if layout.current_version().is_some() {
+        return Ok(());
+    }
+    let exe = std::env::current_exe()
+        .ok()
+        .map(|path| path.canonicalize().unwrap_or(path))
+        .ok_or_else(|| UpdateError::new("bootstrap", "无法定位当前运行程序"))?;
+    let exe_str = exe.to_string_lossy();
+    if ["/_npx/", "/.npm/", "/npm-cache/", "/node_modules/"]
+        .iter()
+        .any(|marker| exe_str.contains(marker))
+    {
+        return Err(UpdateError::new(
+            "unstable-launcher",
+            "当前正从临时 npx/node_modules 缓存运行，请先安装稳定入口再升级",
+        ));
+    }
+    let host = host_target()?;
+    let current_dir = layout.version_dir(&req.current_version, host);
+    copy_into_version_dir(&exe, &current_dir, host)?;
+    let launcher = super::layout::launcher_path(layout);
+    if !launcher.is_file() {
+        std::fs::copy(&exe, &launcher).map_err(|e| UpdateError::new("bootstrap", e.to_string()))?;
+        mark_launcher_executable(&launcher)?;
+    }
+    super::layout::write_pointer(layout, super::layout::CURRENT_FILE, &req.current_version)?;
+    write_bootstrap_install_record(&req.config_root, &launcher)?;
+    Ok(())
+}
+
+fn write_bootstrap_install_record(config_root: &Path, launcher: &Path) -> Result<()> {
+    let runtime_dir = config_root.join("runtime");
+    let record_path = runtime_dir.join("install.json");
+    if record_path.is_file() {
+        return Ok(());
+    }
+    atlink_client::ensure_secure_dir_0700(&runtime_dir)
+        .map_err(|e| UpdateError::new("bootstrap", e.to_string()))?;
+    let body = serde_json::json!({
+        "launcherPath": launcher.to_string_lossy(),
+        "programPath": launcher.to_string_lossy(),
+        "serviceCwd": config_root.to_string_lossy(),
+    });
+    atlink_client::atomic_write_0600(&record_path, body.to_string().as_bytes())
+        .map_err(|e| UpdateError::new("bootstrap", e.to_string()))
+}
+
+fn mark_launcher_executable(path: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perm = std::fs::metadata(path)
+            .map_err(|e| UpdateError::new("bootstrap", e.to_string()))?
+            .permissions();
+        perm.set_mode(0o755);
+        std::fs::set_permissions(path, perm)
+            .map_err(|e| UpdateError::new("bootstrap", e.to_string()))?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
 }
 
 fn remember_sequence(req: &UpdateRequest) -> Result<()> {
@@ -384,12 +489,29 @@ fn package_source(req: &UpdateRequest) -> Result<Box<dyn PackageSource>> {
             fault: req.fault,
         }));
     }
-    let mut files = BTreeMap::new();
-    for (name, item) in &req.registry {
-        files.insert(name.clone(), item.bytes.clone());
+    let host = host_target()?;
+    let has_in_memory_host = req
+        .registry
+        .get(host.package)
+        .is_some_and(|entry| !entry.bytes.is_empty());
+    if has_in_memory_host {
+        let mut files = BTreeMap::new();
+        for (name, item) in &req.registry {
+            files.insert(name.clone(), item.bytes.clone());
+        }
+        return Ok(Box::new(MemorySource {
+            files,
+            fault: req.fault,
+        }));
+    }
+    if let Some(remote) = &req.remote {
+        return Ok(Box::new(HttpPackageSource {
+            config: remote.clone(),
+            fault: req.fault,
+        }));
     }
     Ok(Box::new(MemorySource {
-        files,
+        files: BTreeMap::new(),
         fault: req.fault,
     }))
 }

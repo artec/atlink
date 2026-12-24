@@ -1671,6 +1671,8 @@ fn enrich_snapshot(
     value["ok"] = serde_json::json!(true);
     value["revision"] = serde_json::json!(revision);
     value["generation"] = serde_json::json!(generation);
+    value["version"] = serde_json::json!(env!("CARGO_PKG_VERSION"));
+    value["update"] = read_update_journal_snapshot(root);
     value["agents"] = serde_json::json!(agent_choices());
     value["projects"] = project_map(root, &value);
     value["computer"] = serde_json::json!(computer_label());
@@ -1678,6 +1680,14 @@ fn enrich_snapshot(
     value["bound"] =
         serde_json::json!(root.join("identity.json").is_file() || root.join("device").is_dir());
     value
+}
+
+fn read_update_journal_snapshot(root: &Path) -> serde_json::Value {
+    let path = root.join("recovery").join("update-journal.json");
+    if !path.is_file() {
+        return serde_json::Value::Null;
+    }
+    read_json_file(&path).unwrap_or(serde_json::Value::Null)
 }
 
 fn project_map(root: &Path, snapshot: &serde_json::Value) -> serde_json::Value {

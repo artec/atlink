@@ -397,13 +397,28 @@ pub fn run_service_cli(args: &[String], default_root: PathBuf) -> Result<(), Str
         }
         "wake" => wake_service_cli(&root),
         "run" | "worker" | "enable" | "disable" => crate::service::run_cli(args, root),
-        "tray" => crate::platform::windows::run_tray_entry().map_err(|e| e.to_string()),
+        "tray" => run_tray_cli(&root),
         "start" | "stop" => run_start_or_stop(args, &rest, root),
         "install" | "restart" | "uninstall" => run_install_family(op, args, &rest, root),
         other => Err(format!(
             "未知 service 子命令 `{other}`。{}",
             service_usage()
         )),
+    }
+}
+
+fn run_tray_cli(root: &Path) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        crate::platform::run_macos_tray(
+            root,
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        )
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = root;
+        crate::platform::windows::run_tray_entry().map_err(|e| e.to_string())
     }
 }
 

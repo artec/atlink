@@ -5,6 +5,7 @@
     "bump": "bun scripts/release.ts bump",
     "pack:npm": "bun scripts/release.ts pack",
     "release": "bun scripts/release.ts publish",
+    "update:keygen": "bun scripts/release.ts keygen",
     "test:release": "bun test scripts/release.test.ts"
   }
 }

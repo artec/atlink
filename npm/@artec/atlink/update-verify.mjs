@@ -21,10 +21,16 @@ export const LAUNCHER_PACK_FILES = [
   "update-verify.mjs",
 ];
 
-/** 生产信任根在负责人嵌入公钥之前保持为空，校验失败即关闭。 */
+/** 生产信任根（已嵌入正式离线 Ed25519 公钥，严禁写入测试公钥）。 */
 export const PRODUCTION_TRUST_ROOT = Object.freeze({
   purpose: "production",
-  keys: Object.freeze([]),
+  keys: Object.freeze([
+    Object.freeze({
+      keyId: "ed25519:ac6c2d76d3f34edf0768c839243d4fc8",
+      alg: "ed25519",
+      publicKeyHex: "7b19066b900118f24ca90a23ca280fba7b1707aac5710a2cd0074a4d7b6bb658",
+    }),
+  ]),
 });
 
 const TOP_LEVEL_FIELDS = [

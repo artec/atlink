@@ -87,21 +87,19 @@ fn run_ok(root: &Path, args: &[&str]) -> String {
 #[test]
 fn cli_refuses_real_install_without_isolated_home() {
     let before = real_launch_agent_names();
+    let real = passwd_home().unwrap();
+    let plist = real.join("Library/LaunchAgents/cn.at.atlink.plist");
+    let before_plist = fs::read(&plist).ok();
     let output = Command::new(bin())
         .args(["service", "install"])
         .env_remove("ATLINK_PLATFORM_HOME")
-        .env("HOME", passwd_home().unwrap())
+        .env("HOME", &real)
         .output()
         .unwrap();
     assert!(!output.status.success());
     let err = String::from_utf8_lossy(&output.stderr);
     assert!(err.contains("拒绝") || err.contains("隔离"));
-    let real = passwd_home().unwrap();
-    assert!(
-        !real
-            .join("Library/LaunchAgents/cn.at.atlink.plist")
-            .exists()
-    );
+    assert_eq!(fs::read(&plist).ok(), before_plist);
     assert_eq!(real_launch_agent_names(), before);
 }
 

@@ -241,8 +241,32 @@ fn cmd_service_run(root: &std::path::Path, args: &[String]) -> Result<(), String
     let prepared = atlink_cli::service::prepare_run(root, args)?;
     if !prepared.skip_panel {
         start_resident_panel(prepared.host.auth(), root)?;
+        #[cfg(target_os = "macos")]
+        {
+            return serve_with_macos_tray(prepared.host, root);
+        }
     }
     prepared.host.serve_until_quit().map_err(|e| e.to_string())
+}
+
+#[cfg(target_os = "macos")]
+fn serve_with_macos_tray(
+    host: atlink_cli::service::ServiceHost,
+    root: &std::path::Path,
+) -> Result<(), String> {
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    let thread_stop = Arc::clone(&stop_flag);
+    let host_handle = std::thread::spawn(move || {
+        let result = host.serve_until_quit().map_err(|e| e.to_string());
+        thread_stop.store(true, std::sync::atomic::Ordering::Release);
+        result
+    });
+    if let Err(err) = atlink_cli::platform::run_macos_tray(root, stop_flag) {
+        eprintln!("[atlink] 菜单栏图标未启动（继续无托盘运行）：{err}");
+    }
+    host_handle
+        .join()
+        .map_err(|_| "服务主线程异常退出".to_string())?
 }
 
 fn start_resident_panel(

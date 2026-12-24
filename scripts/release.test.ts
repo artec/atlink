@@ -23,6 +23,11 @@ import {
   evaluatePublisherRelease,
   writeTestSignedManifest,
   loadTestUpdateKeys,
+  generateProductionSigningKey,
+  loadProductionSigningKey,
+  signProductionManifest,
+  resolveNextSequence,
+  publishGithubReleaseManifest,
 } from "./release";
 import {
   PRODUCTION_TRUST_ROOT,
@@ -245,10 +250,16 @@ const offerInput = (
   currentVersion: "0.2.1",
 });
 
-test("测试密钥夹具标明非生产，生产信任根为空则关闭", () => {
+test("测试密钥夹具标明非生产，生产信任根已嵌入正式公钥且拒绝测试签名", () => {
   const keys = loadTestUpdateKeys();
   expect(keys.label).toBe("TEST-ONLY-NOT-FOR-PRODUCTION");
-  expect(PRODUCTION_TRUST_ROOT.keys).toEqual([]);
+  expect(PRODUCTION_TRUST_ROOT.keys).toHaveLength(1);
+  expect(PRODUCTION_TRUST_ROOT.keys[0].keyId).toBe(
+    "ed25519:ac6c2d76d3f34edf0768c839243d4fc8",
+  );
+  expect(PRODUCTION_TRUST_ROOT.keys[0].publicKeyHex).not.toBe(
+    keys.keys[0].publicKeyHex,
+  );
   const bytes = mockBytes();
   const manifest = signedCandidate(bytes);
   expect(
@@ -256,8 +267,8 @@ test("测试密钥夹具标明非生产，生产信任根为空则关闭", () =>
       ...offerInput(manifest, publishedRegistry(bytes)),
       trustRoot: PRODUCTION_TRUST_ROOT,
       allowTestTrustRoot: false,
-    }).offer,
-  ).toBe(false);
+    }),
+  ).toMatchObject({ offer: false, reason: "unknown-key" });
   expect(
     evaluateOffer({
       ...offerInput(manifest, publishedRegistry(bytes)),
@@ -411,4 +422,127 @@ test("主包 files 白名单包含离线校验辅助文件", () => {
   expect(pkg.files).toEqual(["cli.mjs", "update-verify.mjs"]);
   expect(pkg.version).toBe("0.2.1");
   expect(Object.values(pkg.optionalDependencies)).toEqual(Array(4).fill("0.2.1"));
+});
+
+test("生产更新密钥生成拒绝写入仓库内，并可签发通过生产信任根校验的 latest.json", () => {
+  expect(() =>
+    generateProductionSigningKey(join(root, "bad-key.json"), root),
+  ).toThrow("代码仓库内");
+
+  const dir = mkdtempSync(join(tmpdir(), "atlink-prod-sign-"));
+  try {
+    const keyFile = join(dir, "keys", "atlink-prod.json");
+    const created = generateProductionSigningKey(keyFile, root);
+    expect(created.keyId).toMatch(/^ed25519:[0-9a-f]{32}$/);
+    expect(created.publicKeyHex).toMatch(/^[0-9a-f]{64}$/);
+    expect(() => generateProductionSigningKey(keyFile, root)).toThrow("已存在");
+
+    const loaded = loadProductionSigningKey(keyFile);
+    expect(loaded.keyId).toBe(created.keyId);
+
+    const testKeyFixture = join(root, "scripts/fixtures/atlink-update-test-keys.json");
+    expect(() => loadProductionSigningKey(testKeyFixture)).toThrow("测试密钥");
+
+    const outDir = join(dir, "dist");
+    mkdirSync(outDir, { recursive: true });
+    const bytes = mockBytes();
+    for (const name of names) {
+      writeFileSync(
+        join(outDir, name.slice(1).replace("/", "-") + "-" + NEXT + ".tgz"),
+        bytes[name],
+      );
+    }
+    const { signed, outFile } = signProductionManifest({
+      outDir,
+      version: NEXT,
+      keyPath: keyFile,
+      sequence: 3,
+      releaseNotes: "0.3.0 正式发版说明",
+    });
+    expect(outFile).toBe(join(outDir, "latest.json"));
+    expect(signed.keyId).toBe(created.keyId);
+    expect(signed.sequence).toBe(3);
+
+    const verified = evaluatePublisherRelease({
+      manifest: signed,
+      trustRoot: {
+        purpose: "production",
+        keys: [
+          {
+            keyId: created.keyId,
+            alg: "ed25519",
+            publicKeyHex: created.publicKeyHex,
+          },
+        ],
+      },
+      allowTestTrustRoot: false,
+      launcherVersion: "0.2.1",
+      storageVersion: 1,
+      currentVersion: "0.2.1",
+      registry: publishedRegistry(bytes),
+    });
+    expect(verified.offer).toBe(true);
+    expect(verified.version).toBe(NEXT);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("自动 sequence 递增：404 从 1 起步，新版本 +1，同版本续发复用，500 拒绝回退", async () => {
+  const mockFetch = (status: number, body?: unknown) =>
+    (async () =>
+      new Response(body === undefined ? "" : JSON.stringify(body), {
+        status,
+      })) as unknown as typeof fetch;
+
+  expect(
+    await resolveNextSequence("0.3.0", "https://cdn.example/latest.json", mockFetch(404)),
+  ).toBe(1);
+  expect(
+    await resolveNextSequence(
+      "0.3.1",
+      "https://cdn.example/latest.json",
+      mockFetch(200, { version: "0.3.0", sequence: 4 }),
+    ),
+  ).toBe(5);
+  expect(
+    await resolveNextSequence(
+      "0.3.0",
+      "https://cdn.example/latest.json",
+      mockFetch(200, { version: "0.3.0", sequence: 4 }),
+    ),
+  ).toBe(4);
+  await expect(
+    resolveNextSequence("0.3.1", "https://cdn.example/latest.json", mockFetch(500)),
+  ).rejects.toThrow("HTTP 500");
+});
+
+test("自动推送 GitHub Release：新建直接触发发布，已存在则覆盖附件并触发 mirror-r2", () => {
+  const calls1: string[][] = [];
+  const mode1 = publishGithubReleaseManifest("0.3.0", "/tmp/latest.json", "ATLink 0.3.0", (args) => {
+    calls1.push(args);
+    if (args[1] === "release" && args[2] === "view") throw Error("not found");
+    return "";
+  });
+  expect(mode1).toBe("created");
+  expect(calls1[1]).toEqual([
+    "gh",
+    "release",
+    "create",
+    "v0.3.0",
+    "/tmp/latest.json",
+    "--title",
+    "ATLink v0.3.0",
+    "--notes",
+    "ATLink 0.3.0",
+  ]);
+
+  const calls2: string[][] = [];
+  const mode2 = publishGithubReleaseManifest("0.3.0", "/tmp/latest.json", "ATLink 0.3.0", (args) => {
+    calls2.push(args);
+    return "";
+  });
+  expect(mode2).toBe("updated");
+  expect(calls2[1]).toEqual(["gh", "release", "upload", "v0.3.0", "/tmp/latest.json", "--clobber"]);
+  expect(calls2[2]).toEqual(["gh", "workflow", "run", "mirror-r2.yml", "-f", "tag=v0.3.0"]);
 });

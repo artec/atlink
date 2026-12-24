@@ -38,6 +38,8 @@ struct CliArgs {
     auto_switch: bool,
     manifest: Option<PathBuf>,
     package_dir: Option<PathBuf>,
+    manifest_url: Option<String>,
+    registry_url: Option<String>,
     fault: FaultInject,
 }
 
@@ -51,6 +53,8 @@ fn parse_args(args: &[String], default_root: PathBuf) -> Result<CliArgs, String>
         auto_switch: false,
         manifest: None,
         package_dir: None,
+        manifest_url: None,
+        registry_url: None,
         fault: FaultInject::None,
     };
     let mut i = 0;
@@ -59,6 +63,12 @@ fn parse_args(args: &[String], default_root: PathBuf) -> Result<CliArgs, String>
             "--state-dir" => parsed.root = take_path(args, &mut i, "--state-dir")?,
             "--manifest" => parsed.manifest = Some(take_path(args, &mut i, "--manifest")?),
             "--package-dir" => parsed.package_dir = Some(take_path(args, &mut i, "--package-dir")?),
+            "--manifest-url" => {
+                parsed.manifest_url = Some(take_str(args, &mut i, "--manifest-url")?)
+            }
+            "--registry-url" => {
+                parsed.registry_url = Some(take_str(args, &mut i, "--registry-url")?)
+            }
             "--check" => parsed.check_only = true,
             "--yes" => parsed.consent = true,
             "--recover" => parsed.recover = true,
@@ -72,6 +82,13 @@ fn parse_args(args: &[String], default_root: PathBuf) -> Result<CliArgs, String>
         i += 1;
     }
     Ok(parsed)
+}
+
+fn take_str(args: &[String], i: &mut usize, flag: &str) -> Result<String, String> {
+    *i += 1;
+    args.get(*i)
+        .cloned()
+        .ok_or_else(|| format!("参数 {flag} 缺少取值"))
 }
 
 fn take_path(args: &[String], i: &mut usize, flag: &str) -> Result<PathBuf, String> {
@@ -89,6 +106,14 @@ fn build_request(parsed: &CliArgs) -> Result<UpdateRequest, String> {
     req.fault = parsed.fault;
     req.package_dir = parsed.package_dir.clone();
     req.trust = production_trust_root();
+    if let Some(remote) = req.remote.as_mut() {
+        if let Some(url) = &parsed.manifest_url {
+            remote.manifest_url = url.clone();
+        }
+        if let Some(url) = &parsed.registry_url {
+            remote.registry_url = url.clone();
+        }
+    }
     if let Some(path) = &parsed.manifest {
         req.manifest = Some(read_json(path)?);
     }

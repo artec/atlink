@@ -29,6 +29,7 @@ const TOP_LEVEL: &[&str] = &[
 #[derive(Debug, Clone)]
 pub struct SignedPackage {
     pub name: String,
+    pub version: String,
     pub role: String,
     pub platform: Option<String>,
     pub arch: Option<String>,
@@ -151,6 +152,7 @@ fn parse_verified(manifest: &Value) -> Result<VerifiedManifest> {
 fn parse_package(entry: &Value) -> Result<SignedPackage> {
     Ok(SignedPackage {
         name: str_field(entry, "name")?.into(),
+        version: entry["locator"]["version"].as_str().unwrap_or("").into(),
         role: str_field(entry, "role")?.into(),
         platform: entry["platform"].as_str().map(str::to_string),
         arch: entry["arch"].as_str().map(str::to_string),

@@ -3,330 +3,1410 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
   <title>ATLink 管理</title>
   <link rel="icon" type="image/x-icon" href="/favicon.ico">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" sizes="any">
   <style>
-    :root {
-      --paper: #f6f1e7;
-      --card: #fffdf8;
-      --ink: #1d241f;
-      --muted: #5e675f;
-      --line: #e4d8c4;
-      --green: #17654f;
-      --green-soft: #e5f3ec;
-      --warn: #8a4b12;
-      --warn-soft: #f8ead7;
+    @layer base, tokens, layout, components;
+
+    @layer tokens {
+      :root {
+        color-scheme: light dark;
+        --bg: #f5f3ee;
+        --bg-glow: rgb(29 97 92 / 0.06);
+        --surface: #ffffff;
+        --surface-2: #f1eee7;
+        --surface-hover: #e9e4da;
+        --ink: #171d1b;
+        --ink-2: #525f5b;
+        --ink-3: #7b8783;
+        --border: rgb(23 29 27 / 0.09);
+        --border-strong: rgb(23 29 27 / 0.17);
+        --accent: #1d615c;
+        --accent-hover: #154c48;
+        --accent-ink: #ffffff;
+        --accent-soft: rgb(29 97 92 / 0.10);
+        --accent-border: rgb(29 97 92 / 0.28);
+        --ok: #157347;
+        --ok-soft: rgb(21 115 71 / 0.11);
+        --warn: #9a5b13;
+        --warn-soft: rgb(180 108 22 / 0.12);
+        --danger: #b42318;
+        --danger-hover: #912018;
+        --danger-soft: rgb(180 35 24 / 0.10);
+        --shadow-card: 0 1px 2px rgb(16 24 22 / 0.04), 0 6px 20px rgb(16 24 22 / 0.04);
+        --shadow-tab: 0 1px 3px rgb(16 24 22 / 0.09), 0 1px 1px rgb(16 24 22 / 0.04);
+        --shadow-stuck: 0 10px 30px rgb(16 24 22 / 0.12), 0 1px 3px rgb(16 24 22 / 0.06);
+        --shadow-dialog: 0 24px 64px rgb(12 18 17 / 0.24);
+        --radius-sm: 10px;
+        --radius-md: 14px;
+        --radius-lg: 18px;
+        --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+        --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+      }
+
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #101417;
+          --bg-glow: rgb(56 178 166 / 0.08);
+          --surface: #181d22;
+          --surface-2: #20272f;
+          --surface-hover: #28313b;
+          --ink: #edf2f0;
+          --ink-2: #9ba8a4;
+          --ink-3: #6d7b77;
+          --border: rgb(237 242 240 / 0.09);
+          --border-strong: rgb(237 242 240 / 0.18);
+          --accent: #38b2a6;
+          --accent-hover: #4cc5b9;
+          --accent-ink: #081c1a;
+          --accent-soft: rgb(56 178 166 / 0.15);
+          --accent-border: rgb(56 178 166 / 0.36);
+          --ok: #3dd68c;
+          --ok-soft: rgb(61 214 140 / 0.14);
+          --warn: #f5a623;
+          --warn-soft: rgb(245 166 35 / 0.15);
+          --danger: #f97066;
+          --danger-hover: #fda29b;
+          --danger-soft: rgb(249 112 102 / 0.15);
+          --shadow-card: 0 1px 2px rgb(0 0 0 / 0.26), 0 8px 24px rgb(0 0 0 / 0.22);
+          --shadow-tab: 0 1px 3px rgb(0 0 0 / 0.38);
+          --shadow-stuck: 0 12px 34px rgb(0 0 0 / 0.48), 0 1px 2px rgb(0 0 0 / 0.32);
+          --shadow-dialog: 0 28px 72px rgb(0 0 0 / 0.58);
+        }
+      }
+
+      @supports (color: light-dark(white, black)) {
+        :root {
+          --bg: light-dark(#f5f3ee, #101417);
+          --surface: light-dark(#ffffff, #181d22);
+          --surface-2: light-dark(#f1eee7, #20272f);
+          --surface-hover: light-dark(#e9e4da, #28313b);
+          --ink: light-dark(#171d1b, #edf2f0);
+          --ink-2: light-dark(#525f5b, #9ba8a4);
+          --ink-3: light-dark(#7b8783, #6d7b77);
+          --accent: light-dark(#1d615c, #38b2a6);
+          --accent-hover: light-dark(#154c48, #4cc5b9);
+          --accent-ink: light-dark(#ffffff, #081c1a);
+        }
+      }
     }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      min-height: 100vh;
-      color: var(--ink);
-      background:
-        radial-gradient(circle at top, #fffaf1 0, transparent 42%),
-        var(--paper);
-      font-family: "PingFang SC", "Noto Sans SC", sans-serif;
+
+    @layer base {
+      html {
+        box-sizing: border-box;
+        scrollbar-color: var(--border-strong) transparent;
+        scrollbar-width: thin;
+      }
+
+      body, div, header, nav, main, section, article, footer, dialog,
+      button, input, p, h1, h2, h3, ul, li, pre, code {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        min-height: 100vh;
+        color: var(--ink);
+        background:
+          radial-gradient(64rem 34rem at 12% -6%, var(--bg-glow), transparent 65%),
+          var(--bg);
+        font-family: var(--font-sans);
+        font-size: 14px;
+        line-height: 1.55;
+        -webkit-font-smoothing: antialiased;
+        text-rendering: optimizeLegibility;
+      }
+
+      a.skip {
+        position: absolute;
+        left: -9999px;
+      }
+
+      a.skip:focus {
+        left: 1rem;
+        top: 1rem;
+        z-index: 100;
+        background: var(--surface);
+        color: var(--ink);
+        border: 1px solid var(--accent);
+        border-radius: var(--radius-sm);
+        padding: 0.45rem 0.8rem;
+        text-decoration: none;
+      }
+
+      button, input {
+        font: inherit;
+        color: inherit;
+      }
+
+      button:focus-visible, input:focus-visible, a:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+      }
+
+      @supports not (scrollbar-color: auto) {
+        ::-webkit-scrollbar { width: 8px; height: 8px; }
+        ::-webkit-scrollbar-track { background: transparent; }
+        ::-webkit-scrollbar-thumb {
+          background: var(--border-strong);
+          border-radius: 999px;
+        }
+      }
     }
-    a.skip { position: absolute; left: -999px; }
-    a.skip:focus { left: 1rem; top: 1rem; background: #fff; padding: 0.4rem 0.7rem; }
-    .shell {
-      width: min(56rem, calc(100% - 2rem));
-      margin: 1.4rem auto 2.4rem;
+
+    @layer layout {
+      .shell {
+        width: min(62rem, calc(100% - 2rem));
+        margin: 1.5rem auto 3.2rem;
+        display: flex;
+        flex-direction: column;
+        gap: 1rem;
+      }
+
+      .topbar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 1rem;
+        flex-wrap: wrap;
+        padding: 1rem 1.25rem;
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: var(--radius-lg);
+        box-shadow: var(--shadow-card);
+      }
+
+      .identity {
+        display: flex;
+        align-items: center;
+        gap: 0.85rem;
+        min-width: 0;
+      }
+
+      .emblem {
+        width: 42px;
+        height: 42px;
+        flex: 0 0 auto;
+        display: grid;
+        place-items: center;
+        border-radius: 12px;
+        background: var(--accent-soft);
+        border: 1px solid var(--accent-border);
+      }
+
+      .title-wrap {
+        min-width: 0;
+      }
+
+      .title-row {
+        display: flex;
+        align-items: center;
+        gap: 0.55rem;
+        flex-wrap: wrap;
+      }
+
+      .brand-kicker {
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: var(--accent);
+      }
+
+      h1 {
+        margin: 0;
+        font-size: 1.22rem;
+        font-weight: 650;
+        letter-spacing: -0.015em;
+        line-height: 1.25;
+      }
+
+      .subtitle {
+        margin: 0.2rem 0 0;
+        font-size: 12.5px;
+        color: var(--ink-2);
+      }
+
+      .topbar-actions {
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
+        flex-wrap: wrap;
+      }
+
+      .vsep {
+        width: 1px;
+        height: 20px;
+        background: var(--border-strong);
+        margin: 0 0.15rem;
+      }
+
+      .metrics {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 0.75rem;
+      }
+
+      .metric {
+        padding: 0.9rem 1.1rem;
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: var(--radius-md);
+        box-shadow: var(--shadow-card);
+        display: flex;
+        flex-direction: column;
+        gap: 0.25rem;
+      }
+
+      .metric-label {
+        font-size: 12px;
+        color: var(--ink-3);
+        font-weight: 500;
+      }
+
+      .metric-value {
+        font-size: 1.15rem;
+        font-weight: 650;
+        font-variant-numeric: tabular-nums;
+        letter-spacing: -0.01em;
+        display: flex;
+        align-items: center;
+        gap: 0.45rem;
+      }
+
+      .metric-sub {
+        font-size: 12px;
+        color: var(--ink-2);
+      }
+
+      nav.tabs {
+        position: sticky;
+        top: 0.75rem;
+        z-index: 20;
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        padding: 4px;
+        background: color-mix(in srgb, var(--surface-2) 86%, transparent);
+        backdrop-filter: blur(14px) saturate(160%);
+        -webkit-backdrop-filter: blur(14px) saturate(160%);
+        border: 1px solid var(--border);
+        border-radius: var(--radius-md);
+        overflow-x: auto;
+        transition: box-shadow 180ms ease, border-color 180ms ease, background-color 180ms ease;
+      }
+
+      nav.tabs.stuck {
+        background: color-mix(in srgb, var(--surface) 84%, transparent);
+        border-color: var(--border-strong);
+        box-shadow: var(--shadow-stuck);
+      }
+
+      section.card {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: var(--radius-lg);
+        box-shadow: var(--shadow-card);
+        padding: 1.25rem 1.35rem 1.35rem;
+      }
+
+      .section-head {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 0.8rem;
+        flex-wrap: wrap;
+        margin-bottom: 1rem;
+      }
+
+      h2 {
+        margin: 0;
+        font-size: 1.05rem;
+        font-weight: 650;
+        letter-spacing: -0.01em;
+      }
+
+      .hint {
+        margin: 0.25rem 0 0;
+        color: var(--ink-2);
+        font-size: 13px;
+      }
+
+      .modes {
+        display: grid;
+        gap: 0.8rem;
+        margin-top: 0.9rem;
+      }
+
+      .assistants {
+        display: grid;
+        gap: 0.85rem;
+      }
+
+      .view { display: none; }
+      .view.on { display: block; }
+
+      .stack {
+        display: flex;
+        flex-direction: column;
+        gap: 0.85rem;
+      }
+
+      @media (max-width: 720px) {
+        .metrics { grid-template-columns: 1fr; }
+      }
+
+      @media (max-width: 375px) {
+        .shell { width: calc(100% - 1rem); margin: 0.7rem auto 1.6rem; gap: 0.75rem; }
+        .topbar, section.card { padding: 0.9rem; border-radius: var(--radius-md); }
+        h1 { font-size: 1.08rem; }
+        .vsep { display: none; }
+        .tray-row { grid-template-columns: 1fr; }
+        nav.tabs { top: 0.45rem; }
+        nav.tabs button { flex: 1 0 auto; }
+      }
+
+      @media (min-width: 900px) {
+        .modes { grid-template-columns: 1fr 1fr; }
+        .assistants { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      }
     }
-    header.top, section.card, nav.tabs {
-      background: var(--card);
-      border: 1px solid var(--line);
-      border-radius: 1.1rem;
-    }
-    header.top { padding: 1.1rem 1.2rem; display: flex; gap: 1rem; justify-content: space-between; flex-wrap: wrap; }
-    .brand { display: flex; align-items: center; gap: 0.5rem; margin: 0; color: var(--green); letter-spacing: 0.12em; font-size: 0.82rem; }
-    h1 { margin: 0.25rem 0 0; font-size: 1.55rem; font-family: "Songti SC", "STSong", serif; }
-    .meta { margin: 0.35rem 0 0; color: var(--muted); font-size: 0.92rem; }
-    .banner {
-      margin: 0.9rem 0;
-      padding: 0.8rem 1rem;
-      border-radius: 0.9rem;
-      background: var(--warn-soft);
-      color: var(--warn);
-    }
-    nav.tabs { display: flex; flex-wrap: wrap; gap: 0.4rem; padding: 0.7rem; margin-bottom: 0.9rem; }
-    nav.tabs button { background: #f3ece1; }
-    nav.tabs button.on { background: var(--green); color: #fff; }
-    section.card { padding: 1.1rem 1.2rem 1.2rem; margin-bottom: 0.9rem; }
-    h2 { margin: 0 0 0.7rem; font-size: 1.15rem; }
-    .hint, .note { color: var(--muted); line-height: 1.6; }
-    .modes { display: grid; gap: 0.8rem; }
-    .mode {
-      display: block;
-      width: 100%;
-      text-align: left;
-      border: 1px solid var(--line);
-      border-radius: 1rem;
-      padding: 1rem;
-      background: #fff;
-      color: inherit;
-    }
-    .mode.on { border-color: var(--green); background: var(--green-soft); }
-    .mode strong { display: block; margin-bottom: 0.35rem; }
-    .assistants { display: grid; gap: 0.7rem; }
-    .assistant {
-      border: 1px solid var(--line);
-      border-radius: 0.95rem;
-      padding: 0.85rem 0.95rem;
-      background: #fff;
-    }
-    .assistant header { display: flex; gap: 0.7rem; align-items: flex-start; justify-content: space-between; }
-    .assistant h3 { margin: 0; font-size: 1rem; }
-    .path, .folder {
-      margin: 0.45rem 0 0;
-      word-break: break-all;
-      overflow-wrap: anywhere;
-      color: var(--muted);
-      font-size: 0.92rem;
-    }
-    .status { font-size: 0.86rem; color: var(--green); }
-    .status.bad { color: #9b2c2c; }
-    .actions { display: flex; flex-wrap: wrap; gap: 0.55rem; margin-top: 0.8rem; }
-    button, a.button {
-      appearance: none;
-      border: 0;
-      border-radius: 999px;
-      padding: 0.7rem 1rem;
-      font: 600 0.95rem/1 "PingFang SC", sans-serif;
-      text-decoration: none;
-      cursor: pointer;
-    }
-    .primary { background: var(--green); color: #fff; }
-    .ghost { background: #f3ece1; color: var(--ink); }
-    .pick { background: #fff; color: var(--green); border: 1px solid var(--green); }
-    button:disabled { opacity: 0.45; cursor: not-allowed; }
-    button:focus-visible, a.button:focus-visible, input:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
-    #picker { margin-top: 0.8rem; }
-    #browse-dirs { display: flex; flex-direction: column; gap: 0.4rem; max-height: 14rem; overflow: auto; margin: 0.7rem 0; }
-    #browse-dirs button { width: 100%; text-align: left; border-radius: 0.8rem; }
-    .tray-row { display: grid; grid-template-columns: 1fr 1fr; gap: 0.7rem; }
-    .tray {
-      border-radius: 0.9rem;
-      padding: 0.9rem;
-      display: flex;
-      align-items: center;
-      gap: 0.6rem;
-    }
-    .tray.light { background: #f4f4f4; color: #111; }
-    .tray.dark { background: #1c1c1e; color: #f5f5f5; }
-    .tray svg { width: 22px; height: 22px; }
-    .view { display: none; }
-    .view.on { display: block; }
-    dialog {
-      border: 1px solid var(--line);
-      border-radius: 1rem;
-      padding: 1.1rem;
-      width: min(26rem, calc(100% - 2rem));
-    }
-    @media (max-width: 375px) {
-      .shell { width: calc(100% - 1.1rem); margin: 0.7rem auto 1.4rem; }
-      header.top, section.card { padding: 0.9rem; }
-      h1 { font-size: 1.3rem; }
-      .tray-row { grid-template-columns: 1fr; }
-      nav.tabs button { flex: 1 1 42%; }
-    }
-    @media (min-width: 900px) {
-      .modes { grid-template-columns: 1fr 1fr; }
-      .assistants { grid-template-columns: 1fr 1fr; }
+
+    @layer components {
+      .banner {
+        display: flex;
+        align-items: center;
+        gap: 0.6rem;
+        margin: 0;
+        padding: 0.75rem 1rem;
+        border-radius: var(--radius-md);
+        font-size: 13px;
+        font-weight: 500;
+        background: var(--warn-soft);
+        color: var(--warn);
+        border: 1px solid color-mix(in srgb, var(--warn) 24%, transparent);
+      }
+
+      .banner[hidden] { display: none; }
+
+      .banner.danger {
+        background: var(--danger-soft);
+        color: var(--danger);
+        border-color: color-mix(in srgb, var(--danger) 24%, transparent);
+      }
+
+      .pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.4rem;
+        padding: 0.22rem 0.62rem;
+        border-radius: 999px;
+        font-size: 12px;
+        font-weight: 600;
+        line-height: 1.3;
+        background: var(--surface-2);
+        color: var(--ink-2);
+        white-space: nowrap;
+      }
+
+      .pill.ok { background: var(--ok-soft); color: var(--ok); }
+      .pill.warn { background: var(--warn-soft); color: var(--warn); }
+      .pill.danger { background: var(--danger-soft); color: var(--danger); }
+      .pill.accent { background: var(--accent-soft); color: var(--accent); }
+
+      .dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 999px;
+        background: currentColor;
+        flex: 0 0 auto;
+      }
+
+      .pill.ok .dot {
+        box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 22%, transparent);
+      }
+
+      .btn {
+        appearance: none;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 0.4rem;
+        border: 1px solid transparent;
+        border-radius: var(--radius-sm);
+        padding: 0.52rem 0.9rem;
+        font-size: 13px;
+        font-weight: 600;
+        line-height: 1.2;
+        cursor: pointer;
+        text-decoration: none;
+        transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 80ms ease;
+        white-space: nowrap;
+      }
+
+      .btn:not(:disabled):active { transform: translateY(0.5px); }
+      .btn:disabled { opacity: 0.42; cursor: not-allowed; }
+      .btn svg { width: 15px; height: 15px; flex: 0 0 auto; }
+
+      .btn.primary {
+        background: var(--accent);
+        color: var(--accent-ink);
+      }
+      .btn.primary:not(:disabled):hover { background: var(--accent-hover); }
+
+      .btn.secondary {
+        background: var(--surface-2);
+        color: var(--ink);
+        border-color: var(--border);
+      }
+      .btn.secondary:not(:disabled):hover {
+        background: var(--surface-hover);
+        border-color: var(--border-strong);
+      }
+
+      .btn.outline {
+        background: transparent;
+        color: var(--ink);
+        border-color: var(--border-strong);
+      }
+      .btn.outline:not(:disabled):hover {
+        background: var(--surface-2);
+        border-color: var(--accent-border);
+        color: var(--accent);
+      }
+
+      .btn.danger-ghost {
+        background: transparent;
+        color: var(--ink-2);
+      }
+      .btn.danger-ghost:not(:disabled):hover {
+        background: var(--danger-soft);
+        color: var(--danger);
+      }
+
+      .btn.danger-solid {
+        background: var(--danger);
+        color: #ffffff;
+      }
+      .btn.danger-solid:not(:disabled):hover { background: var(--danger-hover); }
+
+      .btn.sm {
+        padding: 0.38rem 0.72rem;
+        font-size: 12.5px;
+        border-radius: 8px;
+      }
+
+      nav.tabs button {
+        appearance: none;
+        border: 0;
+        background: transparent;
+        color: var(--ink-2);
+        border-radius: 10px;
+        padding: 0.52rem 0.9rem;
+        font-size: 13px;
+        font-weight: 600;
+        display: inline-flex;
+        align-items: center;
+        gap: 0.45rem;
+        cursor: pointer;
+        white-space: nowrap;
+        transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
+      }
+
+      nav.tabs button svg { width: 15px; height: 15px; opacity: 0.78; }
+      nav.tabs button:not(.on):hover { color: var(--ink); background: color-mix(in srgb, var(--surface) 55%, transparent); }
+      nav.tabs button.on {
+        background: var(--surface);
+        color: var(--ink);
+        box-shadow: var(--shadow-tab);
+      }
+      nav.tabs button.on svg { color: var(--accent); opacity: 1; }
+
+      .tab-badge {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-width: 18px;
+        height: 18px;
+        padding: 0 5px;
+        border-radius: 999px;
+        font-size: 11px;
+        font-weight: 700;
+        font-variant-numeric: tabular-nums;
+        background: var(--accent-soft);
+        color: var(--accent);
+      }
+
+      /* 首次运行模式卡片 */
+      .mode {
+        appearance: none;
+        display: flex;
+        flex-direction: column;
+        gap: 0.45rem;
+        width: 100%;
+        text-align: left;
+        border: 1.5px solid var(--border);
+        border-radius: var(--radius-md);
+        padding: 1rem 1.05rem;
+        background: var(--surface);
+        color: var(--ink-2);
+        font-size: 13px;
+        line-height: 1.55;
+        cursor: pointer;
+        transition: border-color 140ms ease, background-color 140ms ease;
+      }
+      .mode:hover { border-color: var(--border-strong); }
+      .mode.on {
+        border-color: var(--accent);
+        background: var(--accent-soft);
+      }
+      .mode-title {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.5rem;
+        color: var(--ink);
+        font-size: 14px;
+        font-weight: 650;
+      }
+      .radio-ring {
+        width: 18px;
+        height: 18px;
+        border-radius: 999px;
+        border: 1.5px solid var(--border-strong);
+        display: grid;
+        place-items: center;
+        flex: 0 0 auto;
+      }
+      .mode.on .radio-ring {
+        border-color: var(--accent);
+        background: var(--accent);
+      }
+      .mode.on .radio-ring::after {
+        content: "";
+        width: 6px;
+        height: 6px;
+        border-radius: 999px;
+        background: var(--accent-ink);
+      }
+
+      /* 助手卡片 */
+      .assistant {
+        display: flex;
+        flex-direction: column;
+        gap: 0.72rem;
+        padding: 1rem 1.05rem;
+        border: 1px solid var(--border);
+        border-radius: var(--radius-md);
+        background: var(--surface);
+        transition: border-color 160ms ease, box-shadow 160ms ease;
+      }
+      .assistant:hover { border-color: var(--border-strong); }
+      .assistant.enabled {
+        border-color: var(--accent-border);
+        box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 10%, transparent);
+      }
+
+      .assistant-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.75rem;
+      }
+
+      .assistant-id {
+        display: flex;
+        align-items: center;
+        gap: 0.7rem;
+        min-width: 0;
+      }
+
+      .avatar {
+        width: 36px;
+        height: 36px;
+        border-radius: 10px;
+        flex: 0 0 auto;
+        display: grid;
+        place-items: center;
+        font-size: 12.5px;
+        font-weight: 700;
+        letter-spacing: -0.02em;
+        background: var(--surface-2);
+        color: var(--ink-2);
+        border: 1px solid var(--border);
+      }
+      .assistant.enabled .avatar {
+        background: var(--accent-soft);
+        color: var(--accent);
+        border-color: var(--accent-border);
+      }
+
+      .assistant-meta { min-width: 0; }
+      .assistant h3 {
+        margin: 0;
+        font-size: 14.5px;
+        font-weight: 650;
+        line-height: 1.3;
+        overflow-wrap: anywhere;
+      }
+      .assistant-sub {
+        margin-top: 0.18rem;
+        display: flex;
+        align-items: center;
+        gap: 0.45rem;
+        flex-wrap: wrap;
+      }
+
+      /* macOS 开关：Safari 用原生 switch，其他浏览器回退到精致药丸开关 */
+      .toggle-input {
+        cursor: pointer;
+        flex: 0 0 auto;
+        margin: 0;
+      }
+      .has-native-switch .toggle-input {
+        accent-color: var(--accent);
+        width: 2.6rem;
+        height: 1.5rem;
+      }
+      :root:not(.has-native-switch) .toggle-input {
+        appearance: none;
+        width: 42px;
+        height: 24px;
+        border-radius: 999px;
+        background: var(--border-strong);
+        position: relative;
+        transition: background-color 180ms ease;
+      }
+      :root:not(.has-native-switch) .toggle-input::after {
+        content: "";
+        position: absolute;
+        top: 3px;
+        left: 3px;
+        width: 18px;
+        height: 18px;
+        border-radius: 999px;
+        background: #ffffff;
+        box-shadow: 0 1px 3px rgb(0 0 0 / 0.25);
+        transition: transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+      }
+      :root:not(.has-native-switch) .toggle-input:checked {
+        background: var(--accent);
+      }
+      :root:not(.has-native-switch) .toggle-input:checked::after {
+        transform: translateX(18px);
+      }
+
+      .folder-chip {
+        display: flex;
+        align-items: flex-start;
+        gap: 0.5rem;
+        padding: 0.52rem 0.72rem;
+        border-radius: var(--radius-sm);
+        background: var(--surface-2);
+        border: 1px solid var(--border);
+        font-family: var(--font-mono);
+        font-size: 12px;
+        color: var(--ink-2);
+        word-break: break-all;
+        overflow-wrap: anywhere;
+      }
+      .folder-chip.empty {
+        font-family: var(--font-sans);
+        color: var(--ink-3);
+      }
+      .folder-chip svg {
+        width: 15px;
+        height: 15px;
+        flex: 0 0 auto;
+        margin-top: 2px;
+        opacity: 0.72;
+      }
+
+      .failure-box {
+        padding: 0.5rem 0.7rem;
+        border-radius: var(--radius-sm);
+        background: var(--danger-soft);
+        color: var(--danger);
+        font-size: 12.5px;
+        overflow-wrap: anywhere;
+      }
+
+      .assistant-foot {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.6rem;
+        flex-wrap: wrap;
+        margin-top: auto;
+        padding-top: 0.2rem;
+      }
+
+      .caps {
+        display: flex;
+        align-items: center;
+        gap: 0.35rem;
+        flex-wrap: wrap;
+      }
+
+      .cap-tag {
+        font-size: 11.5px;
+        color: var(--ink-3);
+        background: var(--surface-2);
+        padding: 0.16rem 0.5rem;
+        border-radius: 6px;
+      }
+
+      .actions {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.5rem;
+      }
+
+      /* 列表行（文件权限、定时任务、运行状态） */
+      .list-rows {
+        display: flex;
+        flex-direction: column;
+        gap: 0.6rem;
+        margin: 0;
+        padding: 0;
+        list-style: none;
+      }
+
+      .list-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.8rem;
+        flex-wrap: wrap;
+        padding: 0.85rem 1rem;
+        border: 1px solid var(--border);
+        border-radius: var(--radius-md);
+        background: var(--surface);
+      }
+
+      .list-row-main {
+        min-width: 0;
+        flex: 1 1 16rem;
+      }
+
+      .list-row-title {
+        font-weight: 600;
+        font-size: 13.5px;
+        color: var(--ink);
+      }
+
+      .list-row-path {
+        margin-top: 0.22rem;
+        font-family: var(--font-mono);
+        font-size: 12px;
+        color: var(--ink-2);
+        word-break: break-all;
+        overflow-wrap: anywhere;
+      }
+
+      .cmd-box {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.75rem;
+        padding: 0.68rem 0.9rem;
+        border-radius: var(--radius-sm);
+        background: var(--surface-2);
+        border: 1px solid var(--border);
+      }
+      .cmd-box code {
+        font-family: var(--font-mono);
+        font-size: 12.5px;
+        color: var(--ink);
+        overflow-wrap: anywhere;
+      }
+
+      .empty-state {
+        padding: 2rem 1.2rem;
+        text-align: center;
+        border: 1px dashed var(--border-strong);
+        border-radius: var(--radius-md);
+        color: var(--ink-2);
+        font-size: 13px;
+      }
+
+      .note {
+        margin: 0.75rem 0 0;
+        color: var(--ink-2);
+        font-size: 12.5px;
+        line-height: 1.6;
+      }
+
+      .tray-row {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 0.75rem;
+        margin-top: 0.75rem;
+      }
+      .tray {
+        border-radius: var(--radius-md);
+        padding: 0.85rem 1rem;
+        display: flex;
+        align-items: center;
+        gap: 0.65rem;
+        font-size: 13px;
+        font-weight: 500;
+      }
+      .tray.light { background: #f3f3f3; color: #111; border: 1px solid rgb(0 0 0 / 0.08); }
+      .tray.dark { background: #1c1c1e; color: #f5f5f5; border: 1px solid rgb(255 255 255 / 0.12); }
+      .tray svg { width: 20px; height: 20px; }
+
+      /* 原生 Dialog */
+      dialog {
+        margin: auto;
+        border: 1px solid var(--border-strong);
+        border-radius: var(--radius-lg);
+        padding: 0;
+        width: min(32rem, calc(100% - 2rem));
+        background: var(--surface);
+        color: var(--ink);
+        box-shadow: var(--shadow-dialog);
+        overflow: hidden;
+      }
+      dialog:modal { overscroll-behavior: contain; }
+      dialog::backdrop {
+        background: rgb(10 15 14 / 0.48);
+        backdrop-filter: blur(4px);
+        overflow: hidden;
+        overscroll-behavior: contain;
+      }
+      .dialog-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.75rem;
+        padding: 1rem 1.2rem;
+        border-bottom: 1px solid var(--border);
+      }
+      .dialog-head h3 {
+        margin: 0;
+        font-size: 15px;
+        font-weight: 650;
+      }
+      .dialog-body {
+        padding: 1rem 1.2rem;
+        display: flex;
+        flex-direction: column;
+        gap: 0.75rem;
+      }
+      .dialog-foot {
+        display: flex;
+        align-items: center;
+        justify-content: flex-end;
+        gap: 0.55rem;
+        padding: 0.85rem 1.2rem;
+        border-top: 1px solid var(--border);
+        background: var(--surface-2);
+      }
+
+      #browse-dirs {
+        display: flex;
+        flex-direction: column;
+        gap: 0.35rem;
+        max-height: 17rem;
+        overflow-y: auto;
+        padding-right: 2px;
+      }
+      .dir-btn {
+        appearance: none;
+        width: 100%;
+        display: flex;
+        align-items: center;
+        gap: 0.55rem;
+        text-align: left;
+        border: 1px solid transparent;
+        border-radius: var(--radius-sm);
+        padding: 0.55rem 0.75rem;
+        background: var(--surface-2);
+        color: var(--ink);
+        font-size: 13px;
+        cursor: pointer;
+        transition: background-color 120ms ease, border-color 120ms ease;
+      }
+      .dir-btn:hover {
+        background: var(--surface-hover);
+        border-color: var(--border-strong);
+      }
+      .dir-btn svg { width: 15px; height: 15px; color: var(--accent); flex: 0 0 auto; }
+
+      /* 轻量操作反馈 Toast */
+      .toast {
+        position: fixed;
+        right: 1.25rem;
+        bottom: 1.25rem;
+        z-index: 60;
+        max-width: min(24rem, calc(100% - 2.5rem));
+        padding: 0.68rem 1rem;
+        border-radius: var(--radius-md);
+        background: var(--ink);
+        color: var(--surface);
+        font-size: 13px;
+        font-weight: 500;
+        box-shadow: var(--shadow-dialog);
+      }
+      .toast[hidden] { display: none; }
     }
   </style>
 </head>
 <body>
   <a class="skip" href="#main">跳到主要内容</a>
   <div class="shell">
-    <header class="top">
-      <div>
-        <p class="brand"><img src="/favicon.svg" width="24" height="24" alt="">艾特</p>
-        <h1>这台电脑</h1>
-        <p class="meta" id="computer-line">正在读取本机状态…</p>
+    <header class="topbar">
+      <div class="identity">
+        <div class="emblem"><img src="/favicon.svg" width="22" height="22" alt=""></div>
+        <div class="title-wrap">
+          <div class="title-row">
+            <span class="brand-kicker">ATLink · 艾特</span>
+            <span class="pill" id="service-pill"><span class="dot"></span><span id="service-pill-text">读取中…</span></span>
+          </div>
+          <h1 id="computer-title">这台电脑</h1>
+          <p class="subtitle" id="computer-line">正在读取本机服务状态…</p>
+        </div>
       </div>
-      <div class="actions">
-        <button class="ghost" id="pause-all" type="button">暂停全部</button>
-        <button class="ghost" id="resume-all" type="button">恢复</button>
-        <button class="ghost" id="quit-service" type="button">退出 ATLink</button>
+      <div class="topbar-actions">
+        <button class="btn secondary" id="pause-all" type="button">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="3.5" y="2.8" width="3" height="10.4" rx="1"/><rect x="9.5" y="2.8" width="3" height="10.4" rx="1"/></svg>
+          暂停全部
+        </button>
+        <button class="btn secondary" id="resume-all" type="button">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4.5 3.2L12.5 8L4.5 12.8V3.2Z" stroke-linejoin="round"/></svg>
+          恢复
+        </button>
+        <span class="vsep" aria-hidden="true"></span>
+        <button class="btn danger-ghost" id="quit-service" type="button">退出 ATLink</button>
       </div>
     </header>
 
-    <p class="banner" id="demo-banner" hidden>本地预览数据。临时使用请继续走原来的连接页。</p>
+    <p class="banner" id="demo-banner" hidden>当前为本地预览模式。临时使用请继续走连接页。</p>
     <p class="banner" id="live-banner" hidden></p>
 
-    <nav class="tabs" aria-label="管理入口">
-      <button type="button" data-view="home" class="on">首页</button>
-      <button type="button" data-view="status">状态</button>
-      <button type="button" data-view="bind">确认这台电脑</button>
-      <button type="button" data-view="tasks">定时任务</button>
-      <button type="button" data-view="files">项目与文件权限</button>
-      <button type="button" data-view="account">设备与账号</button>
-      <button type="button" data-view="update">启动与更新</button>
+    <div class="metrics" aria-label="运行概览">
+      <div class="metric">
+        <span class="metric-label">已启用助手</span>
+        <span class="metric-value" id="metric-enabled">0 / 0</span>
+        <span class="metric-sub" id="metric-enabled-sub">发现本地可用助手</span>
+      </div>
+      <div class="metric">
+        <span class="metric-label">服务状态</span>
+        <span class="metric-value" id="metric-state">读取中</span>
+        <span class="metric-sub" id="metric-state-sub">与顶部菜单栏实时同步</span>
+      </div>
+      <div class="metric">
+        <span class="metric-label">设备绑定</span>
+        <span class="metric-value" id="metric-account">尚未绑定</span>
+        <span class="metric-sub" id="metric-account-sub">本机控制仅监听 127.0.0.1</span>
+      </div>
+    </div>
+
+    <nav class="tabs" aria-label="管理导航">
+      <button type="button" data-view="home" class="on">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="2.2" y="2.2" width="4.8" height="4.8" rx="1.2"/><rect x="9" y="2.2" width="4.8" height="4.8" rx="1.2"/><rect x="2.2" y="9" width="4.8" height="4.8" rx="1.2"/><rect x="9" y="9" width="4.8" height="4.8" rx="1.2"/></svg>
+        助手 <span class="tab-badge" id="tab-agent-count">0</span>
+      </button>
+      <button type="button" data-view="tasks">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="8" cy="8" r="5.8"/><path d="M8 4.8V8L10.3 9.5" stroke-linecap="round"/></svg>
+        定时任务
+      </button>
+      <button type="button" data-view="files">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2.2 4.3C2.2 3.6 2.8 3 3.5 3H6.2L7.5 4.4H12.5C13.2 4.4 13.8 5 13.8 5.7V11.7C13.8 12.4 13.2 13 12.5 13H3.5C2.8 13 2.2 12.4 2.2 11.7V4.3Z"/></svg>
+        文件权限
+      </button>
+      <button type="button" data-view="account">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="2.4" y="3" width="11.2" height="7.6" rx="1.3"/><path d="M5.6 13H10.4M8 10.6V13" stroke-linecap="round"/></svg>
+        设备与绑定
+      </button>
+      <button type="button" data-view="update">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M13.2 8A5.2 5.2 0 1 1 11.7 4.3M13.2 2.8V5.5H10.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        状态与更新
+      </button>
     </nav>
 
-    <main id="main">
-      <section class="card view on" id="view-setup" data-panel="setup">
-        <h2>第一次使用</h2>
-        <p class="hint">请选择这台电脑以后怎么运行。确认之前不会安装后台服务。</p>
+    <main id="main" class="stack">
+      <section class="card view" id="view-setup" data-panel="setup">
+        <div class="section-head">
+          <div>
+            <h2>选择运行方式</h2>
+            <p class="hint">确认之前不会修改系统启动项，随时可在管理页或菜单栏调整。</p>
+          </div>
+        </div>
         <div class="modes" role="radiogroup" aria-label="运行方式">
           <button type="button" class="mode on" id="mode-resident" role="radio" aria-checked="true" data-mode="resident">
-            <strong>后台持续运行（推荐）</strong>
-            关掉网页和终端后，手机仍能分别找到已打开的助手。当前 macOS 版本登录自启尚未接入系统，需手动启动服务；Linux 与 Windows 登录自启以对应平台安装为准。可从菜单栏或托盘管理、暂停和更新。
+            <span class="mode-title">
+              <span>后台持续运行（推荐）</span>
+              <span class="radio-ring" aria-hidden="true"></span>
+            </span>
+            <span>关掉网页后，手机仍可连接已开启的助手；随时通过顶部菜单栏开关登录时启动、暂停、恢复或退出。</span>
           </button>
           <button type="button" class="mode" id="mode-once" role="radio" aria-checked="false" data-mode="once">
-            <strong>仅本次运行</strong>
-            只在这次打开期间工作。关掉这个窗口就停止，适合临时用一次。
+            <span class="mode-title">
+              <span>仅本次运行</span>
+              <span class="radio-ring" aria-hidden="true"></span>
+            </span>
+            <span>只在本次打开期间工作，关掉窗口后即停止，适合临时使用一次。</span>
           </button>
         </div>
-        <p class="note" id="mode-detail">后台持续运行会在你确认后才安装。开放范围只包括你勾选的助手和各自授权的文件夹。退出请用管理页或托盘里的退出，不要只关网页。</p>
-        <div class="actions">
-          <button class="primary" id="confirm-mode" type="button">确认这种用法</button>
+        <p class="note" id="mode-detail">后台持续运行会在你确认后生效。开放范围只包括你开启的助手和各自授权的文件夹。退出请用顶部按钮或菜单栏里的退出。</p>
+        <div class="actions" style="margin-top: 0.95rem;">
+          <button class="btn primary" id="confirm-mode" type="button">确认这种用法</button>
         </div>
       </section>
 
-      <section class="card view" id="view-home" data-panel="home">
-        <h2>助手</h2>
-        <p class="hint">可以多选。新发现的助手会列出来，默认关闭。每个助手单独授权文件夹。</p>
-        <p class="hint" id="agents-empty" hidden>这台电脑上没有找到可管理的助手。</p>
-        <div class="assistants" id="assistants"></div>
-        <div id="picker" hidden>
-          <p class="folder" id="browse-path"></p>
-          <p class="hint" id="browse-error" role="alert" hidden></p>
-          <div class="actions">
-            <button class="ghost" id="browse-up" type="button">上一级</button>
-            <button class="primary" id="browse-use" type="button">授权这个文件夹</button>
-            <button class="ghost" id="browse-cancel" type="button">取消</button>
+      <section class="card view on" id="view-home" data-panel="home">
+        <div class="section-head">
+          <div>
+            <h2>本地助手</h2>
+            <p class="hint">可同时启用多个助手。每个助手单独授权工作文件夹，默认关闭，互不越权。</p>
           </div>
-          <div id="browse-dirs"></div>
+          <span class="pill accent" id="agents-count-pill">共 0 个</span>
         </div>
-      </section>
-
-      <section class="card view" id="view-status" data-panel="status">
-        <h2>状态</h2>
-        <p class="hint" id="status-summary"></p>
-        <ul id="status-list"></ul>
-      </section>
-
-      <section class="card view" id="view-bind" data-panel="bind">
-        <h2>确认这台电脑</h2>
-        <p class="hint">请在打开的页面登录并确认。确认码只显示在本页，不会放进地址栏。</p>
-        <p class="folder" id="bind-code">确认码只显示在本页，不会放进地址栏。</p>
-        <div class="actions">
-          <button class="primary" type="button" id="open-confirm">打开确认页</button>
-        </div>
+        <div class="empty-state" id="agents-empty" hidden>这台电脑上还没有检测到受支持的本地 AI 助手 CLI。</div>
+        <div class="assistants" id="assistants"></div>
       </section>
 
       <section class="card view" id="view-tasks" data-panel="tasks">
-        <h2>定时任务</h2>
-        <p class="hint">按助手分别查看。多个助手同时存在时，必须先选定一个，页面不会猜测目标。</p>
-        <p class="hint" id="task-need-key" hidden>请先选择要查看任务的助手。</p>
-        <div class="actions" id="task-instances"></div>
-        <p class="note" id="task-status"></p>
-        <ul id="task-list"></ul>
+        <div class="section-head">
+          <div>
+            <h2>定时任务</h2>
+            <p class="hint">按助手分别管理。存在多个助手时请先点选目标，页面不会自动猜测。</p>
+          </div>
+        </div>
+        <p class="hint" id="task-need-key" hidden>请先在下方选择要查看任务的助手。</p>
+        <div class="actions" id="task-instances" style="margin-bottom: 0.85rem;"></div>
+        <p class="note" id="task-status" style="margin: 0 0 0.75rem;"></p>
+        <ul class="list-rows" id="task-list"></ul>
       </section>
 
       <section class="card view" id="view-files" data-panel="files">
-        <h2>项目与文件权限</h2>
-        <p class="hint">每个助手只能使用你为它选定的文件夹。长路径、中文路径和 Windows 路径都会完整显示。</p>
-        <div id="file-grants"></div>
+        <div class="section-head">
+          <div>
+            <h2>项目与文件权限</h2>
+            <p class="hint">每个已启用助手只能访问其授权文件夹内的内容，长路径、中文路径和 Windows 路径均完整展示。</p>
+          </div>
+        </div>
+        <div class="list-rows" id="file-grants"></div>
+        <div class="empty-state" id="files-empty" hidden>
+          还没有已授权的助手文件夹。前往「助手」开启一个助手并指定文件夹即可。
+        </div>
       </section>
 
       <section class="card view" id="view-account" data-panel="account">
-        <h2>设备与账号</h2>
-        <p class="hint" id="account-line"></p>
-        <div class="actions">
-          <button class="ghost" type="button" id="unbind">解除这台电脑</button>
-          <button class="ghost" type="button" id="uninstall">卸载 ATLink</button>
+        <div class="stack">
+          <div>
+            <div class="section-head">
+              <div>
+                <h2>设备与绑定</h2>
+                <p class="hint" id="account-line">正在读取绑定信息…</p>
+              </div>
+              <span class="pill" id="account-pill">未绑定</span>
+            </div>
+            <p class="note" id="bind-code" style="margin-top: 0;">配对确认码仅在终端与本机确认流程中展示，绝不会放进浏览器地址栏。</p>
+          </div>
+          <div class="stack" style="gap: 0.65rem;">
+            <div class="cmd-box">
+              <div>
+                <div class="list-row-title">在终端绑定或重新确认这台电脑</div>
+                <code>atlink bind</code>
+              </div>
+              <button class="btn secondary sm" type="button" data-copy="atlink bind">复制命令</button>
+            </div>
+            <div class="cmd-box">
+              <div>
+                <div class="list-row-title">卸载常驻入口（默认保留本机数据）</div>
+                <code>atlink service uninstall</code>
+              </div>
+              <button class="btn secondary sm" type="button" data-copy="atlink service uninstall">复制命令</button>
+            </div>
+          </div>
+          <p class="note">卸载默认保留本机数据。解除这台电脑和清除本机数据是两件不同的事，本页不会静默删除本地账本或密钥。</p>
         </div>
-        <p class="note">卸载默认保留本机数据。解除这台电脑和清除本机数据是两件不同的事。</p>
       </section>
 
       <section class="card view" id="view-update" data-panel="update">
-        <h2>启动与更新</h2>
-        <p class="hint" id="update-line">还没有检查更新。</p>
-        <div class="actions">
-          <button class="primary" type="button" id="check-update">检查更新</button>
-        </div>
-        <h2>更新恢复</h2>
-        <p class="hint">如果更新没有完成，会停在这里，保留原来的用法，并允许回到上一版。校验失败时不会显示已经安装。</p>
-        <h2>托盘图标预览</h2>
-        <div class="tray-row">
-          <div class="tray light" aria-label="浅色托盘预览">
-            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" aria-hidden="true"><g color="#000" fill="currentColor" transform="translate(1 1) scale(.9375)"><g fill="none" stroke="currentColor" stroke-width="3.6"><path d="M22 27.6C11 30.5 2 24.8 2 14.5A13 12.5 0 0 1 15.5 2C24 2 28 7.5 28 13C28 20 20 22.2 20 17.4V8"/><circle cx="14" cy="14" r="5.5"/></g><path d="M27 24H24C19 24 19 31 24 31H27Z"/><path d="M26 26H30.5M26 29H30.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></g></svg>
-            浅色背景
+        <div class="stack">
+          <div>
+            <div class="section-head">
+              <div>
+                <div class="title-row">
+                  <h2>软件更新</h2>
+                  <span class="pill" id="current-version-pill">版本读取中</span>
+                  <span class="pill accent" id="update-stage-pill" hidden></span>
+                </div>
+                <p class="hint" id="update-line">点击下方按钮检查是否有已签名的可用更新。</p>
+              </div>
+              <div class="actions">
+                <button class="btn secondary" type="button" id="check-update">检查更新</button>
+                <button class="btn primary" type="button" id="apply-update" hidden>立即更新</button>
+              </div>
+            </div>
+            <div class="folder-chip" id="update-notes" hidden style="font-family: var(--font-sans); margin-bottom: 0.7rem;"></div>
+            <p class="note" style="margin-top: 0;">所有更新必须经过离线 Ed25519 签名与哈希校验；如果更新中断或校验失败，会停在这里并保留当前版本，绝不会声称已经安装。</p>
           </div>
-          <div class="tray dark" aria-label="深色托盘预览">
-            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" aria-hidden="true"><g color="#fff" fill="currentColor" transform="translate(1 1) scale(.9375)"><g fill="none" stroke="currentColor" stroke-width="3.6"><path d="M22 27.6C11 30.5 2 24.8 2 14.5A13 12.5 0 0 1 15.5 2C24 2 28 7.5 28 13C28 20 20 22.2 20 17.4V8"/><circle cx="14" cy="14" r="5.5"/></g><path d="M27 24H24C19 24 19 31 24 31H27Z"/><path d="M26 26H30.5M26 29H30.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></g></svg>
-            深色背景
+
+          <div>
+            <div class="section-head" style="margin-bottom: 0.7rem;">
+              <div>
+                <h2>实时运行明细</h2>
+                <p class="hint" id="status-summary"></p>
+              </div>
+            </div>
+            <ul class="list-rows" id="status-list"></ul>
+          </div>
+
+          <div id="tray-preview-card" hidden>
+            <div class="section-head" style="margin-bottom: 0.4rem;">
+              <div>
+                <h2>托盘图标预览</h2>
+                <p class="hint">仅在离线演示模式展示深浅背景对比。</p>
+              </div>
+            </div>
+            <div class="tray-row">
+              <div class="tray light" aria-label="浅色托盘预览">
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" aria-hidden="true"><g color="#000" fill="currentColor" transform="translate(1 1) scale(.9375)"><g fill="none" stroke="currentColor" stroke-width="3.6"><path d="M22 27.6C11 30.5 2 24.8 2 14.5A13 12.5 0 0 1 15.5 2C24 2 28 7.5 28 13C28 20 20 22.2 20 17.4V8"/><circle cx="14" cy="14" r="5.5"/></g><path d="M27 24H24C19 24 19 31 24 31H27Z"/><path d="M26 26H30.5M26 29H30.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></g></svg>
+                浅色背景
+              </div>
+              <div class="tray dark" aria-label="深色托盘预览">
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" aria-hidden="true"><g color="#fff" fill="currentColor" transform="translate(1 1) scale(.9375)"><g fill="none" stroke="currentColor" stroke-width="3.6"><path d="M22 27.6C11 30.5 2 24.8 2 14.5A13 12.5 0 0 1 15.5 2C24 2 28 7.5 28 13C28 20 20 22.2 20 17.4V8"/><circle cx="14" cy="14" r="5.5"/></g><path d="M27 24H24C19 24 19 31 24 31H27Z"/><path d="M26 26H30.5M26 29H30.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></g></svg>
+                深色背景
+              </div>
+            </div>
           </div>
         </div>
       </section>
     </main>
 
     <section class="card" id="demo-scenes" hidden>
-      <h2>演示场景</h2>
+      <div class="section-head" style="margin-bottom: 0.7rem;">
+        <div>
+          <h2>演示场景</h2>
+          <p class="hint">仅离线静态预览可见。</p>
+        </div>
+      </div>
       <div class="actions">
-        <button class="ghost" type="button" data-scene="eleven">11 个助手</button>
-        <button class="ghost" type="button" data-scene="none">零助手</button>
-        <button class="ghost" type="button" data-scene="partial">部分失败</button>
-        <button class="ghost" type="button" id="simulate-conflict">模拟其他页面已修改</button>
+        <button class="btn secondary sm" type="button" data-scene="eleven">11 个助手</button>
+        <button class="btn secondary sm" type="button" data-scene="none">零助手</button>
+        <button class="btn secondary sm" type="button" data-scene="partial">部分异常</button>
+        <button class="btn secondary sm" type="button" id="simulate-conflict">模拟多标签修订冲突</button>
       </div>
     </section>
   </div>
 
-  <dialog id="conflict">
-    <p>设置已在其他页面改过，请刷新后再继续。</p>
-    <div class="actions">
-      <button class="primary" type="button" id="conflict-refresh">刷新</button>
+  <!-- 文件夹授权弹窗 -->
+  <dialog id="picker-dialog" closedby="any" aria-labelledby="picker-title">
+    <div class="dialog-head">
+      <h3 id="picker-title">选择授权文件夹</h3>
+      <button class="btn secondary sm" id="browse-up" type="button">上一级</button>
+    </div>
+    <div class="dialog-body">
+      <div class="folder-chip" id="browse-path">读取中…</div>
+      <p class="banner danger" id="browse-error" role="alert" hidden></p>
+      <div id="browse-dirs"></div>
+    </div>
+    <div class="dialog-foot">
+      <button class="btn secondary" id="browse-cancel" type="button" autofocus>取消</button>
+      <button class="btn primary" id="browse-use" type="button">授权这个文件夹</button>
     </div>
   </dialog>
+
+  <!-- 退出确认弹窗 -->
+  <dialog id="quit-dialog" closedby="any" aria-labelledby="quit-title">
+    <div class="dialog-head">
+      <h3 id="quit-title">退出 ATLink？</h3>
+    </div>
+    <div class="dialog-body">
+      <p class="hint" style="margin: 0;">退出后会停止这台电脑上的全部助手并关闭顶部菜单栏图标。下次使用只需重新启动 ATLink。</p>
+    </div>
+    <div class="dialog-foot">
+      <button class="btn secondary" id="quit-cancel" type="button" autofocus>取消</button>
+      <button class="btn danger-solid" id="quit-confirm" type="button">确认退出</button>
+    </div>
+  </dialog>
+
+  <!-- 确认更新弹窗 -->
+  <dialog id="update-dialog" closedby="any" aria-labelledby="update-dialog-title">
+    <div class="dialog-head">
+      <h3 id="update-dialog-title">确认更新 ATLink？</h3>
+    </div>
+    <div class="dialog-body">
+      <p class="hint" id="update-dialog-body" style="margin: 0;">更新期间会校验 Ed25519 签名与压缩包哈希、等待助手空闲后自动切换并重启；若新版本自检失败会自动回退到当前版本。</p>
+    </div>
+    <div class="dialog-foot">
+      <button class="btn secondary" id="update-cancel" type="button" autofocus>稍后再说</button>
+      <button class="btn primary" id="update-confirm" type="button">开始更新</button>
+    </div>
+  </dialog>
+
+  <!-- 修订冲突弹窗 -->
+  <dialog id="conflict" aria-labelledby="conflict-title">
+    <div class="dialog-head">
+      <h3 id="conflict-title">配置已更新</h3>
+    </div>
+    <div class="dialog-body">
+      <p class="hint" style="margin: 0;">设置已在其他页面改过，请刷新后再继续。</p>
+    </div>
+    <div class="dialog-foot">
+      <button class="btn primary" type="button" id="conflict-refresh" autofocus>刷新页面</button>
+    </div>
+  </dialog>
+
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
   <script>
     window.ATLINK_BOOT = {"demo":true,"csrf":"","revision":1};
     /*ATLINK_BOOT*/
+    if ("switch" in HTMLInputElement.prototype) {
+      document.documentElement.classList.add("has-native-switch");
+    }
+    const HAS_NATIVE_SWITCH = document.documentElement.classList.contains("has-native-switch");
     const $ = (id) => document.getElementById(id);
     const boot = window.ATLINK_BOOT || { demo: true, csrf: "", revision: 1 };
     const LIVE = boot.demo !== true;
+
     const STATUS = {
       uninstalled: "未安装", need_login: "需登录", closed: "已关闭", connecting: "连接中",
-      online: "在线", running: "运行中", waiting: "等待确认", reconnecting: "重新连接中",
-      paused: "已暂停", rebind: "需重新确认", error: "异常", starting: "正在启动",
+      online: "在线", running: "运行中", waiting: "等待确认", reconnecting: "重连中",
+      paused: "已暂停", rebind: "需重新确认", error: "异常", starting: "启动中",
       stopped: "已停止", blocked: "暂不可用", failed: "异常"
     };
+
     const CATALOG = [
-      { id: "codex", label: "Codex" }, { id: "claude", label: "Claude Code" },
-      { id: "grok", label: "Grok" }, { id: "agy", label: "agy" },
-      { id: "gemini", label: "Gemini" }, { id: "opencode", label: "OpenCode" },
-      { id: "pi", label: "Pi" }, { id: "deepseek", label: "DeepSeek" },
-      { id: "qoder", label: "Qoder" }, { id: "minimax", label: "MiniMax" },
-      { id: "kimi", label: "Kimi" }
+      { id: "codex", label: "Codex", mono: "Cx" },
+      { id: "claude", label: "Claude Code", mono: "Cl" },
+      { id: "grok", label: "Grok", mono: "Gk" },
+      { id: "agy", label: "agy", mono: "Ag" },
+      { id: "gemini", label: "Gemini", mono: "Gm" },
+      { id: "opencode", label: "OpenCode", mono: "Oc" },
+      { id: "pi", label: "Pi", mono: "Pi" },
+      { id: "deepseek", label: "DeepSeek", mono: "Ds" },
+      { id: "qoder", label: "Qoder", mono: "Qd" },
+      { id: "minimax", label: "MiniMax", mono: "Mm" },
+      { id: "kimi", label: "Kimi", mono: "Km" }
     ];
+
     const LONG_CN = "/Users/demo/项目/很长的中文文件夹名称用于检查换行是否正常/工作区";
     const WIN_PATH = "C:\\Users\\demo\\Documents\\工作 文件\\项目";
-    let scene = "eleven";
+
     let revision = boot.revision || 1;
     let pickingFor = "";
     let browsePath = "";
     let selectedJobKey = "";
+    let enableAfterPick = false;
+    let lastLiveDigest = "";
+    let toastTimer = null;
+    let pendingUpdateVersion = "";
+    let initialVersion = "";
+    let awaitingRestart = false;
     let state = emptyState();
+
+    const UPDATE_STAGES = {
+      checking: "正在检查更新清单…",
+      downloading: "正在下载安装包…",
+      verified: "签名与哈希校验通过",
+      waitingIdle: "等待助手完成当前对话…",
+      draining: "正在安全排空连接…",
+      stopping: "正在切换至新版本…",
+      switched: "已切换版本，准备自检…",
+      selfChecking: "正在自检新版本…",
+      accepted: "更新完成",
+      rollingBack: "新版本自检未通过，正在回退旧版…",
+      restored: "已自动回退并保留原版本",
+      postponed: "助手忙碌，已延后更新",
+      failed: "上次更新未完成，当前版本不受影响"
+    };
 
     function emptyState() {
       return {
         computer: "书房的电脑",
         account: "a***@example.com",
+        version: "",
+        updateJournal: null,
+        bound: false,
         paused: false,
+        online: false,
+        disconnected: false,
         firstRun: true,
         mode: "resident",
         assistants: [],
         instances: []
       };
     }
+
+    function metaFor(adapterId) {
+      return CATALOG.find((item) => item.id === adapterId) || {
+        id: adapterId || "agent",
+        label: adapterId || "助手",
+        mono: (adapterId || "AI").slice(0, 2).toUpperCase()
+      };
+    }
+
+    function labelFor(adapterId) {
+      return metaFor(adapterId).label;
+    }
+
+    function assistantById(id) {
+      return state.assistants.find((item) => item.adapterId === id || item.instanceKey === id);
+    }
+
+    function mapStatus(item) {
+      if (item.paused) return "paused";
+      return item.actualState || (item.online ? "online" : "closed");
+    }
+
+    function statusTone(status) {
+      if (status === "online" || status === "running") return "ok";
+      if (status === "paused" || status === "connecting" || status === "starting" || status === "reconnecting" || status === "waiting") return "warn";
+      if (status === "error" || status === "failed" || status === "need_login" || status === "rebind" || status === "blocked") return "danger";
+      return "";
+    }
+
+    function folderSvg() {
+      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      svg.setAttribute("viewBox", "0 0 16 16");
+      svg.setAttribute("fill", "none");
+      svg.setAttribute("stroke", "currentColor");
+      svg.setAttribute("stroke-width", "1.5");
+      svg.setAttribute("aria-hidden", "true");
+      const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      path.setAttribute("d", "M2.2 4.3C2.2 3.6 2.8 3 3.5 3H6.2L7.5 4.4H12.5C13.2 4.4 13.8 5 13.8 5.7V11.7C13.8 12.4 13.2 13 12.5 13H3.5C2.8 13 2.2 12.4 2.2 11.7V4.3Z");
+      svg.append(path);
+      return svg;
+    }
+
+    function showToast(text) {
+      const el = $("toast");
+      el.textContent = text;
+      el.hidden = false;
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => { el.hidden = true; }, 2600);
+    }
+
+    function anyDialogOpen() {
+      return [$("picker-dialog"), $("quit-dialog"), $("update-dialog"), $("conflict")].some((d) => d && d.open);
+    }
+
+    function enableBackdropClose(dialog, onCancel) {
+      let downOnBackdrop = false;
+      dialog.addEventListener("pointerdown", (e) => { downOnBackdrop = e.target === dialog; });
+      dialog.addEventListener("pointerup", (e) => {
+        if (downOnBackdrop && e.target === dialog) {
+          if (onCancel) onCancel();
+          dialog.close("cancel");
+        }
+        downOnBackdrop = false;
+      });
+    }
+
     function sceneAssistants(name) {
       if (name === "none") return [];
       return CATALOG.map((item, index) => {
-        const enabled = name !== "none" && index < 3;
+        const enabled = index < 3;
         let status = enabled ? "online" : "closed";
         if (name === "partial" && item.id === "claude") status = "need_login";
         if (name === "partial" && item.id === "grok") status = "error";
@@ -341,28 +1421,20 @@
           files: true,
           tasks: item.id === "codex" || item.id === "claude",
           status,
+          paused: status === "paused",
           generation: 1,
           actualState: status
         };
       });
     }
+
     function loadScene(name) {
-      scene = name;
       state = emptyState();
       state.assistants = sceneAssistants(name);
       state.firstRun = name !== "partial";
       render();
     }
-    function assistantById(id) {
-      return state.assistants.find((item) => item.adapterId === id || item.instanceKey === id);
-    }
-    function labelFor(adapterId) {
-      return (CATALOG.find((item) => item.id === adapterId) || {}).label || adapterId || "助手";
-    }
-    function mapStatus(item) {
-      if (item.paused) return "paused";
-      return item.actualState || (item.online ? "online" : "closed");
-    }
+
     function showView(name) {
       for (const button of document.querySelectorAll("nav.tabs button")) {
         button.classList.toggle("on", button.dataset.view === name);
@@ -374,96 +1446,295 @@
       }
       if (state.firstRun && name === "home") $("view-home").classList.add("on");
     }
+
+    function renderHeaderAndMetrics() {
+      const enabledCount = state.assistants.filter((a) => a.enabled).length;
+      const onlineCount = state.assistants.filter((a) => a.status === "online" || a.status === "running").length;
+      const totalCount = state.assistants.length;
+
+      $("computer-title").textContent = state.computer || "这台电脑";
+      $("tab-agent-count").textContent = String(enabledCount);
+      $("agents-count-pill").textContent = "共 " + totalCount + " 个";
+
+      const pill = $("service-pill");
+      const pillText = $("service-pill-text");
+      if (state.disconnected) {
+        pill.className = "pill danger";
+        pillText.textContent = "服务已停止";
+        $("computer-line").textContent = "本机 ATLink 后台服务已退出，你可以重新启动后再刷新。";
+      } else if (state.paused) {
+        pill.className = "pill warn";
+        pillText.textContent = "已暂停";
+        $("computer-line").textContent = state.account + " · 全部助手已暂停，不接收新任务";
+      } else if (!LIVE) {
+        pill.className = "pill accent";
+        pillText.textContent = "预览模式";
+        $("computer-line").textContent = "账号 " + state.account + " · 离线界面预览";
+      } else if (onlineCount > 0) {
+        pill.className = "pill ok";
+        pillText.textContent = onlineCount + " 个助手在线";
+        $("computer-line").textContent = state.account + " · 与顶部菜单栏实时同步";
+      } else {
+        pill.className = "pill ok";
+        pillText.textContent = "运行中";
+        $("computer-line").textContent = state.account + " · 后台服务就绪，开启下方助手即可连接";
+      }
+
+      $("pause-all").disabled = state.disconnected || state.paused;
+      $("resume-all").disabled = state.disconnected || !state.paused;
+      $("resume-all").classList.toggle("primary", state.paused && !state.disconnected);
+      $("resume-all").classList.toggle("secondary", !state.paused || state.disconnected);
+      $("quit-service").disabled = state.disconnected;
+
+      $("metric-enabled").textContent = enabledCount + " / " + totalCount;
+      $("metric-enabled-sub").textContent = totalCount > 0
+        ? (onlineCount > 0 ? (onlineCount + " 个当前在线") : "每个助手可独立开启与授权")
+        : "尚未检测到本地助手";
+
+      $("metric-state").textContent = state.disconnected ? "已停止" : (state.paused ? "已暂停" : "运行中");
+      $("metric-state-sub").textContent = state.disconnected
+        ? "后台进程已退出"
+        : (state.paused ? "点击恢复即可重新上线" : "与顶部菜单栏实时同步");
+
+      $("metric-account").textContent = state.account || "尚未绑定";
+      $("metric-account-sub").textContent = state.bound ? "已建立本机安全会话" : "可通过终端 atlink bind 绑定";
+
+      $("account-pill").textContent = state.bound ? "已绑定" : "尚未绑定";
+      $("account-pill").className = "pill " + (state.bound ? "ok" : "");
+      $("account-line").textContent = state.bound
+        ? ("当前设备：" + state.computer + " · " + state.account + "。这里仅展示脱敏标识。")
+        : "这台电脑还没有绑定账号。运行下方终端命令即可安全配对。";
+
+      $("current-version-pill").textContent = state.version ? ("当前 v" + state.version) : "预览版";
+      const journal = state.updateJournal;
+      const stagePill = $("update-stage-pill");
+      if (journal && journal.stage && journal.stage !== "idle" && UPDATE_STAGES[journal.stage]) {
+        stagePill.hidden = false;
+        stagePill.textContent = UPDATE_STAGES[journal.stage];
+        stagePill.className = "pill " + (
+          journal.stage === "accepted" ? "ok"
+          : (journal.stage === "failed" || journal.stage === "rollingBack" ? "danger" : "accent")
+        );
+      } else {
+        stagePill.hidden = true;
+      }
+    }
+
     function renderAssistants() {
       $("agents-empty").hidden = state.assistants.length > 0;
       $("assistants").replaceChildren(...state.assistants.map((item) => {
-        const row = document.createElement("article");
-        row.className = "assistant";
-        row.dataset.adapterId = item.adapterId;
-        if (item.instanceKey) row.dataset.instanceKey = item.instanceKey;
-        const head = document.createElement("header");
+        const card = document.createElement("article");
+        card.className = "assistant" + (item.enabled ? " enabled" : "");
+        card.dataset.adapterId = item.adapterId;
+        if (item.instanceKey) card.dataset.instanceKey = item.instanceKey;
+
+        const head = document.createElement("div");
+        head.className = "assistant-head";
+
+        const idWrap = document.createElement("div");
+        idWrap.className = "assistant-id";
+
+        const avatar = document.createElement("div");
+        avatar.className = "avatar";
+        avatar.textContent = metaFor(item.adapterId).mono;
+
+        const meta = document.createElement("div");
+        meta.className = "assistant-meta";
         const title = document.createElement("h3");
         title.textContent = item.label;
+
+        const sub = document.createElement("div");
+        sub.className = "assistant-sub";
+        const badge = document.createElement("span");
+        const tone = statusTone(item.status);
+        badge.className = "pill" + (tone ? " " + tone : "");
+        const dot = document.createElement("span");
+        dot.className = "dot";
+        badge.append(dot, document.createTextNode(STATUS[item.status] || item.status));
+        sub.append(badge);
+        meta.append(title, sub);
+        idWrap.append(avatar, meta);
+
         const toggle = document.createElement("input");
         toggle.type = "checkbox";
+        toggle.setAttribute("switch", "");
+        if (!HAS_NATIVE_SWITCH) toggle.setAttribute("role", "switch");
+        toggle.className = "toggle-input";
         toggle.checked = item.enabled;
+        toggle.disabled = state.disconnected;
         toggle.setAttribute("aria-label", "启用 " + item.label);
         toggle.onchange = () => { void setAssistantEnabled(item, toggle.checked); };
-        head.append(title, toggle);
-        const status = document.createElement("p");
-        status.className = "status" + (item.status === "error" || item.status === "need_login" ? " bad" : "");
-        status.textContent = (STATUS[item.status] || item.status)
-          + (item.actualState ? " · " + item.actualState : "")
-          + (item.generation ? " · 代次 " + item.generation : "");
-        const path = document.createElement("p");
-        path.className = "path";
-        path.textContent = item.folder || "还没有授权文件夹";
-        const caps = document.createElement("p");
-        caps.className = "note";
-        caps.textContent = item.lastFailure || [
-          item.history ? "可读取历史" : "历史能力未知",
-          item.files ? "可接收附件" : "附件能力未知",
-          item.tasks ? "可运行任务" : "任务能力未知"
-        ].join(" · ");
+
+        head.append(idWrap, toggle);
+
+        const folder = document.createElement("div");
+        folder.className = "folder-chip" + (item.folder ? "" : " empty");
+        folder.append(folderSvg(), document.createTextNode(item.folder || "尚未授权工作文件夹"));
+
+        card.append(head, folder);
+
+        if (item.lastFailure) {
+          const fail = document.createElement("div");
+          fail.className = "failure-box";
+          fail.textContent = item.lastFailure;
+          card.append(fail);
+        }
+
+        const foot = document.createElement("div");
+        foot.className = "assistant-foot";
+
+        const caps = document.createElement("div");
+        caps.className = "caps";
+        const capLabels = [];
+        if (item.files) capLabels.push("文件附件");
+        if (item.tasks) capLabels.push("定时任务");
+        if (item.history) capLabels.push("对话历史");
+        for (const text of capLabels) {
+          const tag = document.createElement("span");
+          tag.className = "cap-tag";
+          tag.textContent = text;
+          caps.append(tag);
+        }
+
         const actions = document.createElement("div");
         actions.className = "actions";
         const pick = document.createElement("button");
         pick.type = "button";
-        pick.className = "pick";
-        pick.textContent = "选择文件夹";
-        pick.onclick = () => openPicker(item.instanceKey || item.adapterId);
+        pick.className = "btn outline sm";
+        pick.disabled = state.disconnected;
+        pick.textContent = item.folder ? "更改文件夹" : "选择文件夹";
+        pick.onclick = () => openPicker(item.instanceKey || item.adapterId, false);
         actions.append(pick);
+
         if (LIVE && item.instanceKey) {
           const pause = document.createElement("button");
           pause.type = "button";
-          pause.className = "ghost";
-          pause.textContent = item.paused ? "恢复这个助手" : "暂停这个助手";
+          pause.className = "btn secondary sm";
+          pause.disabled = state.disconnected;
+          pause.textContent = item.paused ? "恢复" : "暂停";
           pause.onclick = () => control(item.paused ? "start" : "pause", item.instanceKey);
           actions.append(pause);
         }
-        row.append(head, status, path, caps, actions);
+
+        foot.append(caps, actions);
+        card.append(foot);
+        return card;
+      }));
+    }
+
+    function renderFiles() {
+      const enabled = state.assistants.filter((item) => item.enabled || item.folder);
+      $("files-empty").hidden = enabled.length > 0;
+      $("file-grants").replaceChildren(...enabled.map((item) => {
+        const row = document.createElement("div");
+        row.className = "list-row";
+        const main = document.createElement("div");
+        main.className = "list-row-main";
+        const title = document.createElement("div");
+        title.className = "list-row-title";
+        title.textContent = item.label;
+        const path = document.createElement("div");
+        path.className = "list-row-path";
+        path.textContent = item.folder || "尚未授权文件夹";
+        main.append(title, path);
+
+        const actions = document.createElement("div");
+        actions.className = "actions";
+        if (item.folder) {
+          const copyBtn = document.createElement("button");
+          copyBtn.type = "button";
+          copyBtn.className = "btn secondary sm";
+          copyBtn.textContent = "复制路径";
+          copyBtn.onclick = () => copyText(item.folder, "已复制文件夹路径");
+          actions.append(copyBtn);
+        }
+        const changeBtn = document.createElement("button");
+        changeBtn.type = "button";
+        changeBtn.className = "btn outline sm";
+        changeBtn.textContent = "更改文件夹";
+        changeBtn.onclick = () => openPicker(item.instanceKey || item.adapterId, false);
+        actions.append(changeBtn);
+
+        row.append(main, actions);
         return row;
       }));
     }
-    function renderFiles() {
-      $("file-grants").replaceChildren(...state.assistants.filter((item) => item.enabled).map((item) => {
-        const p = document.createElement("p");
-        p.className = "path";
-        p.textContent = item.label + " · " + (item.folder || "还没有授权文件夹");
-        return p;
-      }));
-    }
+
     function renderStatus() {
       const enabled = state.assistants.filter((item) => item.enabled);
-      $("status-summary").textContent = state.paused
-        ? "已全部暂停。恢复前不会接新工作。"
-        : ("已打开 " + enabled.length + " 个助手。进程在不代表已经在线。");
+      $("status-summary").textContent = state.disconnected
+        ? "后台服务已停止，当前无法与助手通信。"
+        : (state.paused
+          ? "已全部暂停。恢复之前不会接新工作。"
+          : ("已启用 " + enabled.length + " 个助手。仅显示实时连接状态，进程存活不代表已在线。"));
+
       $("status-list").replaceChildren(...state.assistants.map((item) => {
         const li = document.createElement("li");
-        li.textContent = item.label + " · " + (STATUS[item.status] || item.status);
+        li.className = "list-row";
+        const main = document.createElement("div");
+        main.className = "list-row-main";
+        const title = document.createElement("div");
+        title.className = "list-row-title";
+        title.textContent = item.label;
+        main.append(title);
+        if (item.lastFailure) {
+          const detail = document.createElement("div");
+          detail.className = "hint";
+          detail.textContent = item.lastFailure;
+          main.append(detail);
+        }
+        const right = document.createElement("div");
+        right.className = "actions";
+        const badge = document.createElement("span");
+        const tone = statusTone(item.status);
+        badge.className = "pill" + (tone ? " " + tone : "");
+        const dot = document.createElement("span");
+        dot.className = "dot";
+        badge.append(dot, document.createTextNode(STATUS[item.status] || item.status));
+        right.append(badge);
+        if (item.generation) {
+          const gen = document.createElement("span");
+          gen.className = "cap-tag";
+          gen.textContent = "代次 " + item.generation;
+          right.append(gen);
+        }
+        li.append(main, right);
         return li;
       }));
     }
+
+    function renderTaskTargets() {
+      const keys = state.assistants.filter((item) => item.instanceKey);
+      $("task-instances").replaceChildren(...keys.map((item) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = selectedJobKey === item.instanceKey ? "btn primary sm" : "btn secondary sm";
+        button.textContent = item.label;
+        button.onclick = () => { selectedJobKey = item.instanceKey; loadJobs(); };
+        return button;
+      }));
+      $("task-need-key").hidden = !(LIVE && keys.length > 1 && !selectedJobKey);
+    }
+
     function render() {
-      $("computer-line").textContent = state.computer + " · 账号 " + state.account + " · " + (state.paused ? "已暂停" : (LIVE ? (state.online ? "在线" : "未在线") : "演示中"));
       $("demo-banner").hidden = LIVE;
       $("demo-scenes").hidden = LIVE;
-      $("live-banner").hidden = !LIVE;
-      if (LIVE) $("live-banner").textContent = "正在显示这台电脑上的真实服务状态。进程在不代表已经在线。";
-      $("account-line").textContent = "当前账号 " + state.account + "。这里只显示脱敏后的标识。";
+      $("tray-preview-card").hidden = LIVE;
       $("mode-resident").classList.toggle("on", state.mode === "resident");
       $("mode-once").classList.toggle("on", state.mode === "once");
       $("mode-resident").setAttribute("aria-checked", state.mode === "resident" ? "true" : "false");
       $("mode-once").setAttribute("aria-checked", state.mode === "once" ? "true" : "false");
       $("mode-detail").textContent = state.mode === "resident"
-        ? "后台持续运行会在你确认后才安装。开放范围只包括你勾选的助手和各自授权的文件夹。退出请用管理页或托盘里的退出，不要只关网页。"
+        ? "后台持续运行会在你确认后生效。开放范围只包括你开启的助手和各自授权的文件夹。退出请用顶部按钮或菜单栏里的退出。"
         : "仅本次运行不会安装后台服务。关掉窗口后手机将无法继续使用这台电脑上的助手。";
+      renderHeaderAndMetrics();
       renderAssistants();
       renderFiles();
       renderStatus();
       renderTaskTargets();
       showView(document.querySelector("nav.tabs button.on")?.dataset.view || "home");
     }
+
     function demoTree(path) {
       const windows = path.includes("\\") || /^[A-Za-z]:/.test(path);
       if (windows) {
@@ -483,10 +1754,12 @@
       }
       return { path: "/Users/demo/项目", parent: "/Users/demo", dirs: ["很长的中文文件夹名称用于检查换行是否正常"] };
     }
+
     function setBrowseError(text) {
       $("browse-error").textContent = text || "";
       $("browse-error").hidden = !text;
     }
+
     async function loadDirs(path) {
       setBrowseError("");
       let data;
@@ -494,7 +1767,7 @@
         const query = path ? ("?path=" + encodeURIComponent(path)) : "";
         const res = await fetch("/dirs" + query);
         data = await res.json();
-        if (!data.ok) { setBrowseError("这个文件夹现在不可用。"); return; }
+        if (!data.ok) { setBrowseError("这个文件夹现在不可访问。"); return; }
       } else {
         data = demoTree(path || (pickingFor && assistantById(pickingFor)?.folder) || "/Users/demo");
       }
@@ -502,11 +1775,18 @@
       $("browse-path").textContent = data.path;
       $("browse-up").disabled = !data.parent;
       $("browse-up").onclick = () => data.parent && loadDirs(data.parent);
+      if (!data.dirs || data.dirs.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "empty-state";
+        empty.textContent = "当前目录下没有更多子文件夹，可直接点击下方按钮授权。";
+        $("browse-dirs").replaceChildren(empty);
+        return;
+      }
       $("browse-dirs").replaceChildren(...data.dirs.map((name) => {
         const button = document.createElement("button");
-        button.className = "ghost";
+        button.className = "dir-btn";
         button.type = "button";
-        button.textContent = name;
+        button.append(folderSvg(), document.createTextNode(name));
         button.onclick = () => {
           const sep = data.path.includes("\\") ? "\\" : "/";
           loadDirs(data.path.replace(/[\\/]$/, "") + sep + name);
@@ -514,16 +1794,31 @@
         return button;
       }));
     }
-    let enableAfterPick = false;
+
     function openPicker(adapterId, enableAfter) {
       enableAfterPick = !!enableAfter;
       pickingFor = adapterId;
-      $("picker").hidden = false;
-      loadDirs(assistantById(adapterId)?.folder || "");
+      const target = assistantById(adapterId);
+      $("picker-title").textContent = "为 " + (target ? target.label : "助手") + " 授权文件夹";
+      const dlg = $("picker-dialog");
+      if (!dlg.open) dlg.showModal();
+      void loadDirs(target?.folder || "");
     }
+
+    function cancelPicker() {
+      if (enableAfterPick) {
+        const item = assistantById(pickingFor);
+        if (item) item.enabled = false;
+        enableAfterPick = false;
+        render();
+      }
+    }
+
     function askRefresh() {
-      $("conflict").showModal();
+      const dlg = $("conflict");
+      if (!dlg.open) dlg.showModal();
     }
+
     function writeHeaders() {
       return {
         "X-ATLink-CSRF": boot.csrf || "",
@@ -531,70 +1826,168 @@
         "X-ATLink-Operation-Id": "op-" + Date.now() + "-" + Math.random().toString(16).slice(2)
       };
     }
-    async function writeDemo() {
-      if (!LIVE) return true;
-      return true;
-    }
+
     async function setAssistantEnabled(item, enabled) {
       item.enabled = enabled;
-      if (!LIVE) { render(); return; }
+      if (!LIVE) {
+        item.status = enabled ? "online" : "closed";
+        render();
+        showToast(enabled ? ("已开启 " + item.label) : ("已关闭 " + item.label));
+        return;
+      }
       if (enabled && !item.folder) { openPicker(item.adapterId, true); return; }
-      let url = "/control?op=configure&adapterId=" + encodeURIComponent(item.adapterId)
+      const url = "/control?op=configure&adapterId=" + encodeURIComponent(item.adapterId)
         + "&enabled=" + (enabled ? "true" : "false")
         + "&projectId=default"
         + "&projectDir=" + encodeURIComponent(item.folder || "");
       const res = await fetch(url, { method: "POST", headers: writeHeaders() });
+      const data = await res.json().catch(() => ({}));
       if (res.status === 409) { askRefresh(); return; }
-      await loadLive();
+      if (!res.ok || data.ok === false) {
+        $("live-banner").hidden = false;
+        $("live-banner").className = "banner danger";
+        $("live-banner").textContent = data.error || "保存助手配置失败。";
+        await loadLive(true);
+        return;
+      }
+      $("live-banner").hidden = true;
+      await loadLive(true);
+      showToast(enabled ? ("已开启 " + item.label) : ("已关闭 " + item.label));
     }
-    async function control(op, instanceKey) {
+
+    async function control(op, instanceKey, updateAction) {
       if (!LIVE) {
         if (op === "pause") { state.paused = !instanceKey; }
         if (op === "start") { state.paused = false; }
         render();
+        showToast(op === "pause" ? "已暂停全部助手" : "已恢复运行");
         return true;
       }
       let url = "/control?op=" + encodeURIComponent(op);
       if (instanceKey) url += "&instanceKey=" + encodeURIComponent(instanceKey);
-      if (op === "update") url += "&action=check";
+      if (op === "update") url += "&action=" + encodeURIComponent(updateAction || "check");
       const res = await fetch(url, { method: "POST", headers: writeHeaders() });
       const data = await res.json().catch(() => ({}));
       if (res.status === 409) { askRefresh(); return false; }
       if (data.revision) revision = data.revision;
       if (!res.ok || data.ok === false) {
         $("live-banner").hidden = false;
+        $("live-banner").className = "banner danger";
         $("live-banner").textContent = data.error || "这次操作没有完成。";
         return false;
       }
-      if (op === "update") showUpdate(data.result || data);
-      else await loadLive();
+      $("live-banner").hidden = true;
+      if (op === "update") {
+        showUpdate(data.result || data);
+      } else if (op === "quit") {
+        state.disconnected = true;
+        render();
+        showToast("ATLink 已安全退出");
+      } else {
+        await loadLive(true);
+        if (op === "pause") showToast(instanceKey ? "已暂停该助手" : "已暂停全部助手");
+        if (op === "start") showToast(instanceKey ? "已恢复该助手" : "已恢复全部助手");
+      }
       return true;
     }
+
+    function formatUpdateReason(reason, notes) {
+      if (reason === "up-to-date" || reason === "not-newer") return "当前已是最新版本。";
+      if (reason === "no-manifest") return "更新源尚未发布清单，请稍后重试或通过 npm 获取新版本。";
+      if (reason === "empty-trust-root") return "正式生产签名公钥尚未嵌入内置信任根，在线更新通道暂未开启。";
+      if (reason === "network-interrupt" || reason === "download-failed") return "连接更新源失败，请检查网络后重试。";
+      if (reason === "test-trust-root-rejected" || reason === "unknown-key" || reason === "bad-signature") {
+        return "更新清单签名校验未通过，已拒绝安装并保留当前版本。";
+      }
+      return notes ? ("没有可安装的更新：" + notes) : "当前没有可安装的更新。";
+    }
+
     function showUpdate(result) {
       const installed = result.installed === true;
       const available = result.available === true;
+      const started = result.started === true;
       if (installed) {
         $("update-line").textContent = "检查结果异常：校验未完成时不能显示已经安装。";
         return;
       }
-      $("update-line").textContent = available
-        ? ("发现可用版本 " + (result.version || "") + "。安装前需要你确认，当前检查不会自动替换程序。")
-        : ("没有可安装的更新。" + (result.reason ? " 原因：" + result.reason : "") + (result.notes ? " " + result.notes : ""));
+      if (started) {
+        awaitingRestart = true;
+        $("apply-update").hidden = true;
+        $("update-line").textContent = "已启动更新流程（目标 v" + (result.version || pendingUpdateVersion) + "），后台正在校验签名与切换版本…";
+        showToast("已开始后台更新，完成后将自动重连");
+        return;
+      }
+      if (available) {
+        pendingUpdateVersion = result.version || "";
+        $("update-line").textContent = "发现可用版本 v" + pendingUpdateVersion + "。点击右侧「立即更新」确认后将自动校验并切换。";
+        $("apply-update").hidden = false;
+        $("apply-update").textContent = "立即更新至 v" + pendingUpdateVersion;
+        if (result.notes) {
+          $("update-notes").hidden = false;
+          $("update-notes").textContent = "更新内容：" + result.notes;
+        } else {
+          $("update-notes").hidden = true;
+        }
+        showToast("发现可用新版本 v" + pendingUpdateVersion);
+      } else {
+        pendingUpdateVersion = "";
+        $("apply-update").hidden = true;
+        $("update-notes").hidden = true;
+        $("update-line").textContent = formatUpdateReason(result.reason || "", result.notes || "");
+        showToast("已完成更新检查");
+      }
     }
-    async function loadLive() {
-      const res = await fetch("/snapshot");
+
+    async function loadLive(forceRender) {
+      let res;
+      try {
+        res = await fetch("/snapshot");
+      } catch (_err) {
+        if (!state.disconnected) {
+          state.disconnected = true;
+          $("live-banner").hidden = false;
+          $("live-banner").className = awaitingRestart ? "banner" : "banner danger";
+          $("live-banner").textContent = awaitingRestart
+            ? "正在切换到新版本并重启本机服务，请稍候…"
+            : "ATLink 后台服务已停止。你可以关闭此页面，或重新启动 ATLink。";
+          render();
+        }
+        return;
+      }
       if (res.status === 401 || res.status === 403) {
-        $("computer-line").textContent = "请从本机 ATLink 打开管理页。";
+        $("live-banner").hidden = false;
+        $("live-banner").className = "banner";
+        if (awaitingRestart) {
+          awaitingRestart = false;
+          $("live-banner").textContent = "新版本已启动，请点击顶部菜单栏「打开管理界面」重新进入。";
+          showToast("新版本已就绪，请从菜单栏重新打开管理页");
+        } else {
+          $("live-banner").textContent = "会话已过期，请从顶部菜单栏重新点击「打开管理界面」。";
+        }
         return;
       }
       const snap = await res.json();
+      const digest = JSON.stringify(snap);
+      if (!forceRender && !state.disconnected && digest === lastLiveDigest) return;
+      lastLiveDigest = digest;
+
       revision = snap.revision || revision;
+      state.disconnected = false;
+      state.version = snap.version || state.version;
+      state.updateJournal = snap.update || null;
+      if (!initialVersion && state.version) initialVersion = state.version;
+      if (initialVersion && state.version && state.version !== initialVersion) {
+        showToast("已升级到 v" + state.version + "，正在刷新页面…");
+        setTimeout(() => location.reload(), 900);
+      }
       state.computer = snap.computer || "这台电脑";
       state.account = snap.account || "尚未绑定";
+      state.bound = !!snap.bound;
       state.paused = !!snap.paused;
       state.online = !!snap.online;
       state.actualState = snap.actualState;
       state.generation = snap.generation;
+
       const projects = snap.projects || {};
       const instances = Array.isArray(snap.instances) ? snap.instances : [];
       state.instances = instances;
@@ -619,27 +2012,23 @@
       for (const agent of discovered) {
         if (rows.some((item) => item.adapterId === agent.id)) continue;
         rows.push({
-          adapterId: agent.id, instanceKey: "", label: agent.label || labelFor(agent.id),
-          enabled: false, folder: "", history: false, files: true, tasks: false,
-          status: "closed", actualState: "closed", generation: snap.generation || 1, paused: false
+          adapterId: agent.id,
+          instanceKey: "",
+          label: agent.label || labelFor(agent.id),
+          enabled: false,
+          folder: "",
+          history: false, files: true, tasks: false,
+          status: "closed",
+          actualState: "closed",
+          generation: snap.generation || 1,
+          paused: false
         });
       }
       state.assistants = rows;
       state.firstRun = instances.length === 0 && !snap.bound && sessionStorage.getItem("atlink-mode") == null;
       render();
     }
-    function renderTaskTargets() {
-      const keys = state.assistants.filter((item) => item.instanceKey);
-      $("task-instances").replaceChildren(...keys.map((item) => {
-        const button = document.createElement("button");
-        button.type = "button";
-        button.className = selectedJobKey === item.instanceKey ? "primary" : "ghost";
-        button.textContent = item.label;
-        button.onclick = () => { selectedJobKey = item.instanceKey; loadJobs(); };
-        return button;
-      }));
-      $("task-need-key").hidden = !(LIVE && keys.length > 1 && !selectedJobKey);
-    }
+
     async function loadJobs() {
       $("task-list").replaceChildren();
       if (!LIVE) { $("task-status").textContent = "演示模式不读取真实任务。"; return; }
@@ -649,41 +2038,88 @@
         return;
       }
       const target = keys.find((item) => item.instanceKey === selectedJobKey) || keys[0];
-      if (!target) { $("task-status").textContent = "还没有可查看任务的助手。"; return; }
+      if (!target) { $("task-status").textContent = "还没有已启用的助手可查看定时任务。"; return; }
       selectedJobKey = target.instanceKey;
+      renderTaskTargets();
       const url = "/jobs/list?instanceKey=" + encodeURIComponent(target.instanceKey);
       const res = await fetch(url, { method: "POST", headers: writeHeaders() });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) { $("task-status").textContent = data.error || "现在读不到任务。"; return; }
       const tasks = data.tasks || [];
-      $("task-status").textContent = tasks.length ? ("共 " + tasks.length + " 个任务") : "这个助手还没有定时任务。";
+      $("task-status").textContent = tasks.length ? ("共 " + tasks.length + " 个定时任务") : "这个助手还没有定时任务。";
       $("task-list").replaceChildren(...tasks.map((task) => jobRow(task, target)));
     }
+
     function jobRow(task, target) {
       const li = document.createElement("li");
-      li.textContent = (task.title || task.id) + " · " + (task.phase || "");
+      li.className = "list-row";
+      const main = document.createElement("div");
+      main.className = "list-row-main";
+      const title = document.createElement("div");
+      title.className = "list-row-title";
+      title.textContent = task.title || task.id;
+      const phase = document.createElement("div");
+      phase.className = "hint";
+      phase.textContent = task.phase || "等待调度";
+      main.append(title, phase);
+
+      const actions = document.createElement("div");
+      actions.className = "actions";
       const enable = document.createElement("button");
       enable.type = "button";
-      enable.className = "ghost";
+      enable.className = "btn secondary sm";
       enable.textContent = "启用";
       enable.onclick = () => jobWrite("enable", task, target);
       const pause = document.createElement("button");
       pause.type = "button";
-      pause.className = "ghost";
+      pause.className = "btn outline sm";
       pause.textContent = "暂停";
       pause.onclick = () => jobWrite("pause", task, target);
-      li.append(enable, pause);
+      actions.append(enable, pause);
+      li.append(main, actions);
       return li;
     }
+
     async function jobWrite(action, task, target) {
       const url = "/jobs/" + action + "/" + encodeURIComponent(task.id) + "/" + encodeURIComponent(task.revision)
         + "?instanceKey=" + encodeURIComponent(target.instanceKey);
       const res = await fetch(url, { method: "POST", headers: writeHeaders() });
       if (res.status === 409) { askRefresh(); return; }
+      showToast(action === "enable" ? "已启用定时任务" : "已暂停定时任务");
       await loadJobs();
     }
+
+    async function copyText(text, okMsg) {
+      try {
+        await navigator.clipboard.writeText(text);
+        showToast(okMsg || "已复制到剪贴板");
+      } catch (_err) {
+        showToast("请手动选中复制：" + text);
+      }
+    }
+
+    const navTabs = document.querySelector("nav.tabs");
+    const metricsEl = document.querySelector(".metrics");
+    if (navTabs && metricsEl && "IntersectionObserver" in window) {
+      const stickyObserver = new IntersectionObserver(
+        (entries) => {
+          const entry = entries[0];
+          navTabs.classList.toggle("stuck", !entry.isIntersecting && entry.boundingClientRect.top < 0);
+        },
+        { rootMargin: "-12px 0px 0px 0px", threshold: 0 }
+      );
+      stickyObserver.observe(metricsEl);
+    }
+
     document.querySelectorAll("nav.tabs button").forEach((button) => {
-      button.onclick = () => showView(button.dataset.view);
+      button.onclick = () => {
+        showView(button.dataset.view);
+        if (navTabs && navTabs.classList.contains("stuck")) {
+          const top = Math.max(0, $("main").getBoundingClientRect().top + window.scrollY - navTabs.offsetHeight - 24);
+          window.scrollTo({ top, behavior: "smooth" });
+        }
+        if (button.dataset.view === "tasks") void loadJobs();
+      };
     });
     document.querySelectorAll("[data-mode]").forEach((button) => {
       button.onclick = () => { state.mode = button.dataset.mode; render(); };
@@ -691,51 +2127,89 @@
     document.querySelectorAll("[data-scene]").forEach((button) => {
       button.onclick = () => loadScene(button.dataset.scene);
     });
-    $("confirm-mode").onclick = async () => {
+    document.querySelectorAll("[data-copy]").forEach((button) => {
+      button.onclick = () => copyText(button.dataset.copy, "已复制命令");
+    });
+
+    $("confirm-mode").onclick = () => {
       sessionStorage.setItem("atlink-mode", state.mode);
       state.firstRun = false;
       render();
+      showToast("已确认运行方式");
     };
-    $("pause-all").onclick = async () => {
-      if (LIVE) { await control("pause"); return; }
-      state.paused = true;
-      state.assistants.forEach((item) => { if (item.enabled) item.status = "paused"; });
-      render();
+    $("pause-all").onclick = () => { void control("pause"); };
+    $("resume-all").onclick = () => { void control("start"); };
+
+    $("quit-service").onclick = () => {
+      if (!LIVE) { showToast("预览模式不会退出真实服务"); return; }
+      $("quit-dialog").showModal();
     };
-    $("resume-all").onclick = async () => {
-      if (LIVE) { await control("start"); return; }
-      state.paused = false;
-      render();
-    };
-    $("quit-service").onclick = async () => {
-      if (!LIVE) { $("live-banner").hidden = false; $("live-banner").textContent = "演示模式不会退出真实服务。"; return; }
-      if (!confirm("退出后这台电脑会停止全部助手。下次需要重新打开。")) return;
+    $("quit-cancel").onclick = () => { $("quit-dialog").close("cancel"); };
+    $("quit-confirm").onclick = async () => {
+      $("quit-dialog").close("confirm");
       await control("quit");
     };
-    $("browse-cancel").onclick = () => { $("picker").hidden = true; };
+
+    $("browse-cancel").onclick = () => {
+      cancelPicker();
+      $("picker-dialog").close("cancel");
+    };
+    $("picker-dialog").addEventListener("cancel", () => cancelPicker());
     $("browse-use").onclick = () => {
       const item = assistantById(pickingFor);
       if (item) item.folder = browsePath;
-      $("picker").hidden = true;
+      $("picker-dialog").close("confirm");
       const turnOn = !!(item && (item.enabled || enableAfterPick));
       enableAfterPick = false;
       if (LIVE && item) void setAssistantEnabled(item, turnOn);
-      else render();
+      else {
+        render();
+        showToast("已授权文件夹");
+      }
     };
+
+    enableBackdropClose($("picker-dialog"), cancelPicker);
+    enableBackdropClose($("quit-dialog"));
+    enableBackdropClose($("update-dialog"));
+
     $("simulate-conflict").onclick = () => askRefresh();
     $("conflict-refresh").onclick = () => location.reload();
     $("check-update").onclick = async () => {
-      if (!LIVE) { $("update-line").textContent = "演示结果：当前已是可展示的页面版本，没有可安装的更新。"; return; }
-      await control("update");
+      if (!LIVE) {
+        $("update-line").textContent = "演示结果：当前已是预览版本，没有可安装的更新。";
+        return;
+      }
+      await control("update", "", "check");
     };
-    $("open-confirm").onclick = () => { $("bind-code").textContent = "请从本机确认流程打开确认页。确认码不会放进地址栏。"; };
-    $("unbind").onclick = () => { $("account-line").textContent = "解除这台电脑需要你再次确认。这里不会改动真实账号。"; };
-    $("uninstall").onclick = () => {
-      $("account-line").textContent = "卸载会移除启动项和程序，默认保留本机数据。现在没有删除用户数据。";
+    $("apply-update").onclick = () => {
+      if (!pendingUpdateVersion) return;
+      $("update-dialog-title").textContent = "确认更新到 v" + pendingUpdateVersion + "？";
+      $("update-dialog").showModal();
     };
-    document.querySelector('nav.tabs button[data-view="tasks"]').addEventListener("click", () => loadJobs());
-    if (LIVE) loadLive();
-    else loadScene("eleven");
+    $("update-cancel").onclick = () => { $("update-dialog").close("cancel"); };
+    $("update-confirm").onclick = async () => {
+      $("update-dialog").close("confirm");
+      await control("update", "", "apply");
+    };
+
+    if (LIVE) {
+      void loadLive(true);
+      setInterval(() => {
+        if (document.visibilityState === "visible" && !anyDialogOpen() && (!state.disconnected || awaitingRestart)) {
+          void loadLive(false);
+        }
+      }, 2500);
+      window.addEventListener("focus", () => {
+        if (!anyDialogOpen() && (!state.disconnected || awaitingRestart)) void loadLive(false);
+      });
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible" && !anyDialogOpen() && (!state.disconnected || awaitingRestart)) {
+          void loadLive(false);
+        }
+      });
+    } else {
+      loadScene("eleven");
+    }
   </script>
 </body>
 </html>

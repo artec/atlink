@@ -25,6 +25,7 @@ import {
 } from "../cli.mjs";
 import {
   PRODUCTION_TRUST_ROOT,
+  derivedKeyId,
   evaluateOffer,
   verifyManifest,
 } from "../update-verify.mjs";
@@ -293,9 +294,12 @@ test("held service lock blocks old CLI writer without takeover", async () => {
   }
 });
 
-test("production trust root stays empty and same-url digest is not independent trust", () => {
+test("production trust root embeds valid production key and rejects invalid manifests", () => {
   assert.equal(PRODUCTION_TRUST_ROOT.purpose, "production");
-  assert.deepEqual(PRODUCTION_TRUST_ROOT.keys, []);
+  assert.equal(PRODUCTION_TRUST_ROOT.keys.length, 1);
+  const key = PRODUCTION_TRUST_ROOT.keys[0];
+  assert.equal(key.keyId, "ed25519:ac6c2d76d3f34edf0768c839243d4fc8");
+  assert.equal(derivedKeyId(key.publicKeyHex), key.keyId);
   const pkg = JSON.parse(readFileSync(resolve(SELF_DIR, "../package.json"), "utf8"));
   assert.deepEqual(pkg.files, ["cli.mjs", "update-verify.mjs"]);
   const rejected = evaluateOffer({

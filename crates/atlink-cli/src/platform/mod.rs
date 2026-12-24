@@ -18,6 +18,14 @@ pub mod windows;
 #[cfg(target_os = "macos")]
 pub use macos::MacosPlatform;
 
+#[cfg(target_os = "macos")]
+pub fn run_macos_tray(
+    config_root: &Path,
+    stop_flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> Result<(), String> {
+    macos::run_menu_bar_tray(config_root, stop_flag)
+}
+
 #[cfg(target_os = "linux")]
 pub use linux::LinuxPlatform;
 
@@ -478,7 +486,7 @@ fn print_platform_status(status: &PlatformStatus) {
         if status.login_start { "yes" } else { "no" }
     );
     #[cfg(target_os = "macos")]
-    println!("loginStartNote         : macOS 登录自启尚未接入 launchctl，需手动启动服务");
+    println!("loginStartNote         : macOS 可通过顶部菜单栏「登录时启动」随时开关");
     println!("managementUrl          : http://127.0.0.1:9527/");
 }
 

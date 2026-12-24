@@ -1,5 +1,11 @@
 import { spawnSync } from "node:child_process";
-import { createHash, createPrivateKey, sign as signEd25519 } from "node:crypto";
+import {
+  createHash,
+  createPrivateKey,
+  createPublicKey,
+  generateKeyPairSync,
+  sign as signEd25519,
+} from "node:crypto";
 import {
   chmodSync,
   copyFileSync,
@@ -10,12 +16,15 @@ import {
   readFileSync,
   writeFileSync,
 } from "node:fs";
-import { join, resolve } from "node:path";
+import { homedir } from "node:os";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import {
   LAUNCHER_PACK_FILES,
   MAIN_PACKAGE,
   PLATFORM_PACKAGES,
+  PRODUCTION_TRUST_ROOT,
   RELEASE_PACKAGES,
+  derivedKeyId,
   evaluateOffer,
   evaluatePublisherRelease,
   sha256Hex,
@@ -26,6 +35,7 @@ import {
 
 const root = resolve(import.meta.dir, "..");
 const registry = "https://registry.npmjs.org/";
+const defaultManifestUrl = "https://cdn.artec.net/atlink/latest.json";
 const main = "@artec/atlink";
 const platforms = {
   "darwin-arm64": "aarch64-apple-darwin",
@@ -506,15 +516,161 @@ export function testTrustRoot() {
   };
 }
 
-function testPrivateKey(seedHex: string) {
+function ed25519PrivateKeyFromSeed(seedHex: string) {
+  if (!/^[0-9a-f]{64}$/.test(seedHex)) throw Error("Ed25519 私钥种子必须为 64 位小写 hex");
   const seed = Buffer.from(seedHex, "hex");
-  if (seed.length !== 32) throw Error("测试种子长度异常");
   const prefix = Buffer.from("302e020100300506032b657004220420", "hex");
   return createPrivateKey({
     key: Buffer.concat([prefix, seed]),
     format: "der",
     type: "pkcs8",
   });
+}
+
+export type ProductionSigningKey = {
+  purpose: "production";
+  alg: "ed25519";
+  keyId: string;
+  seedHex: string;
+  publicKeyHex: string;
+  createdAt: string;
+};
+
+export function defaultProductionKeyPath() {
+  return (
+    process.env.ATLINK_UPDATE_SIGNING_KEY?.trim() ||
+    join(homedir(), ".atlink-release", "atlink-update-signing-key.json")
+  );
+}
+
+/** 生成 ATLink 专属离线生产 Ed25519 密钥对，严格拒绝写入代码仓库内并强制 0700/0600 权限。 */
+export function generateProductionSigningKey(
+  outPath = defaultProductionKeyPath(),
+  repoRoot = root,
+) {
+  const absOut = resolve(outPath);
+  const rel = relative(resolve(repoRoot), absOut);
+  if (!rel.startsWith("..") && !isAbsolute(rel)) {
+    throw Error("拒绝将生产私钥写入代码仓库内，请放到仓库外目录（如 ~/.atlink-release/）");
+  }
+  if (existsSync(absOut)) {
+    throw Error("密钥文件已存在，拒绝覆盖：" + absOut);
+  }
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const seedHex = Buffer.from(
+    privateKey.export({ format: "der", type: "pkcs8" }),
+  )
+    .subarray(-32)
+    .toString("hex");
+  const publicKeyHex = Buffer.from(
+    publicKey.export({ format: "der", type: "spki" }),
+  )
+    .subarray(-32)
+    .toString("hex");
+  const keyId = derivedKeyId(publicKeyHex);
+  const record: ProductionSigningKey = {
+    purpose: "production",
+    alg: "ed25519",
+    keyId,
+    seedHex,
+    publicKeyHex,
+    createdAt: new Date().toISOString(),
+  };
+  mkdirSync(dirname(absOut), { recursive: true, mode: 0o700 });
+  chmodSync(dirname(absOut), 0o700);
+  writeFileSync(absOut, JSON.stringify(record, null, 2) + "\n", { mode: 0o600 });
+  chmodSync(absOut, 0o600);
+  return { path: absOut, keyId, publicKeyHex };
+}
+
+export function loadProductionSigningKey(keyPath: string): ProductionSigningKey {
+  const data = JSON.parse(read(keyPath)) as Partial<ProductionSigningKey> & {
+    label?: string;
+  };
+  if (data.label === TEST_KEY_LABEL || data.purpose !== "production") {
+    throw Error("拒绝将测试密钥或非生产密钥用于正式签名");
+  }
+  if (
+    data.alg !== "ed25519" ||
+    !data.seedHex ||
+    !data.publicKeyHex ||
+    !data.keyId
+  ) {
+    throw Error("生产签名密钥文件缺少必要字段");
+  }
+  const priv = ed25519PrivateKeyFromSeed(data.seedHex);
+  const derivedPub = Buffer.from(
+    createPublicKey(priv).export({ format: "der", type: "spki" }),
+  )
+    .subarray(-32)
+    .toString("hex");
+  if (derivedPub !== data.publicKeyHex || derivedKeyId(derivedPub) !== data.keyId) {
+    throw Error("生产签名密钥文件公钥或 keyId 与私钥不匹配");
+  }
+  return data as ProductionSigningKey;
+}
+
+/** 使用负责人离线生产私钥对 5 个打包产物生成可上传至 CDN 的 `latest.json` 清单。 */
+export function signProductionManifest(input: {
+  outDir: string;
+  version: string;
+  keyPath: string;
+  sequence: number;
+  releaseNotes: string;
+  minLauncherVersion?: string;
+  storage?: { min: number; max: number };
+  signedAt?: string;
+  outFile?: string;
+  yank?: {
+    yankedVersions: string[];
+    revokedVersions: string[];
+    revokedKeyIds: string[];
+  };
+}) {
+  if (!Number.isSafeInteger(input.sequence) || input.sequence < 1) {
+    throw Error("sequence 必须为正整数");
+  }
+  const key = loadProductionSigningKey(input.keyPath);
+  const packages = readPackedBytes(input.outDir, input.version);
+  const unsigned = {
+    schema: "atlink.update.v1",
+    version: input.version,
+    channel: "stable",
+    sequence: input.sequence,
+    minLauncherVersion: input.minLauncherVersion ?? "0.2.1",
+    storage: input.storage ?? { min: 1, max: 1 },
+    releaseNotes: input.releaseNotes,
+    packages: RELEASE_PACKAGES.map((name) =>
+      packageManifestEntry(name, input.version, packages[name]),
+    ),
+    yank: input.yank ?? {
+      yankedVersions: [],
+      revokedVersions: [],
+      revokedKeyIds: [],
+    },
+    signedAt: input.signedAt ?? new Date().toISOString(),
+    keyId: key.keyId,
+  };
+  const signature = signEd25519(
+    null,
+    signingBytes(unsigned),
+    ed25519PrivateKeyFromSeed(key.seedHex),
+  );
+  const signed = {
+    ...unsigned,
+    signature: { alg: "ed25519", value: Buffer.from(signature).toString("base64") },
+  };
+  verifyManifest(
+    signed,
+    {
+      purpose: "production",
+      keys: [{ keyId: key.keyId, alg: "ed25519", publicKeyHex: key.publicKeyHex }],
+    },
+    { allowTestTrustRoot: false },
+  );
+  const outFile = input.outFile ?? join(input.outDir, "latest.json");
+  writeFileSync(outFile, JSON.stringify(signed, null, 2) + "\n");
+  return { signed, outFile };
 }
 
 function packageManifestEntry(name: string, version: string, bytes: Uint8Array) {
@@ -581,7 +737,7 @@ export function signManifestWithTestKey(unsigned: Record<string, unknown>) {
   const signature = signEd25519(
     null,
     signingBytes(unsigned),
-    testPrivateKey(signer.seedHex),
+    ed25519PrivateKeyFromSeed(signer.seedHex),
   );
   return {
     ...unsigned,
@@ -640,9 +796,163 @@ function ensureLogin() {
   run(["npm", "whoami", registryFlag]);
 }
 
+/** 根据线上 latest.json 自动计算下一个单调递增 sequence：首次 404 返回 1，同版本续发复用原序号，新版本 +1。 */
+export async function resolveNextSequence(
+  version: string,
+  manifestUrl = process.env.ATLINK_UPDATE_MANIFEST_URL?.trim() || defaultManifestUrl,
+  fetcher: typeof fetch = fetch,
+): Promise<number> {
+  const resp = await fetcher(manifestUrl, {
+    headers: { Accept: "application/json", "Cache-Control": "no-cache" },
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (resp.status === 404) return 1;
+  if (!resp.ok) {
+    throw Error(`无法查询线上更新清单（HTTP ${resp.status}），为防序号回退已中止发布 CDN`);
+  }
+  const live = (await resp.json()) as { version?: unknown; sequence?: unknown };
+  if (
+    typeof live.sequence !== "number" ||
+    !Number.isSafeInteger(live.sequence) ||
+    live.sequence < 1
+  ) {
+    throw Error("线上 latest.json 的 sequence 字段异常，已中止发布 CDN");
+  }
+  return live.version === version ? live.sequence : live.sequence + 1;
+}
+
+/** 将已签名的 latest.json 挂到 GitHub Release，自动触发 mirror-r2.yml 上传至 R2 CDN。 */
+export function publishGithubReleaseManifest(
+  version: string,
+  manifestFile: string,
+  notes: string,
+  exec: (args: string[], capture?: boolean) => string = (args, capture) =>
+    run(args, capture),
+) {
+  const tag = "v" + version;
+  let exists = false;
+  try {
+    exec(["gh", "release", "view", tag], true);
+    exists = true;
+  } catch {
+    exists = false;
+  }
+  if (!exists) {
+    exec([
+      "gh",
+      "release",
+      "create",
+      tag,
+      manifestFile,
+      "--title",
+      "ATLink " + tag,
+      "--notes",
+      notes,
+    ]);
+    return "created";
+  }
+  exec(["gh", "release", "upload", tag, manifestFile, "--clobber"]);
+  exec(["gh", "workflow", "run", "mirror-r2.yml", "-f", "tag=" + tag]);
+  return "updated";
+}
+
+async function publishCdnUpdate(out: string, version: string, notes: string) {
+  const keyPath = defaultProductionKeyPath();
+  if (!existsSync(keyPath)) {
+    console.warn(
+      `⚠ 未找到生产签名私钥 ${keyPath}，已跳过 CDN 更新清单推送（先运行 bun run update:keygen 或设置 ATLINK_UPDATE_SIGNING_KEY）`,
+    );
+    return;
+  }
+  const sequence = await resolveNextSequence(version);
+  const { outFile, signed } = signProductionManifest({
+    outDir: out,
+    version,
+    keyPath,
+    sequence,
+    releaseNotes: notes,
+  });
+  verifyManifest(signed, PRODUCTION_TRUST_ROOT, { allowTestTrustRoot: false });
+  console.log("✓ 已自动签名更新清单", outFile, `(sequence=${sequence})`);
+  const mode = publishGithubReleaseManifest(version, outFile, notes);
+  console.log(
+    mode === "created"
+      ? `✓ 已发布 GitHub Release v${version}，GitHub Actions 将自动验签并更新 cdn.artec.net/atlink/latest.json`
+      : `✓ 已更新 GitHub Release v${version} 并触发 mirror-r2.yml 同步至 CDN`,
+  );
+}
+
+function parseFlagValue(args: string[], flag: string): string | undefined {
+  const idx = args.indexOf(flag);
+  if (idx < 0) return undefined;
+  const val = args[idx + 1];
+  if (!val || val.startsWith("--")) throw Error("参数 " + flag + " 缺少取值");
+  return val;
+}
+
+function stripFlagPairs(args: string[], flags: string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    if (flags.includes(args[i])) {
+      i++;
+      continue;
+    }
+    out.push(args[i]);
+  }
+  return out;
+}
+
+function handleKeygen(rest: string[]) {
+  const outPath = parseFlagValue(rest, "--out") ?? defaultProductionKeyPath();
+  const created = generateProductionSigningKey(outPath);
+  console.log("✓ 已生成 ATLink 生产更新 Ed25519 密钥对（私钥仅保存在仓库外，严禁提交到 Git）");
+  console.log("私钥文件      :", created.path);
+  console.log("keyId         :", created.keyId);
+  console.log("publicKeyHex  :", created.publicKeyHex);
+  console.log("\n请将以下公钥片段嵌入 crates/atlink-cli/src/update/trust.rs -> production_trust_root():");
+  console.log(`TrustKey {\n    key_id: "${created.keyId}".into(),\n    alg: "ed25519".into(),\n    public_key_hex: "${created.publicKeyHex}".into(),\n}`);
+  console.log("\n以及 npm/@artec/atlink/update-verify.mjs -> PRODUCTION_TRUST_ROOT.keys:");
+  console.log(`{ keyId: "${created.keyId}", alg: "ed25519", publicKeyHex: "${created.publicKeyHex}" }`);
+}
+
+async function handleSignManifest(rest: string[], version: string) {
+  const keyPath = parseFlagValue(rest, "--key") ?? defaultProductionKeyPath();
+  const seqRaw = parseFlagValue(rest, "--sequence");
+  const sequence = seqRaw ? Number(seqRaw) : await resolveNextSequence(version);
+  const notes = parseFlagValue(rest, "--notes") ?? `ATLink ${version}`;
+  const outDir = parseFlagValue(rest, "--dir") ?? join(root, "dist/npm", version);
+  const outFile = parseFlagValue(rest, "--out");
+  const { outFile: written, signed } = signProductionManifest({
+    outDir,
+    version,
+    keyPath,
+    sequence,
+    releaseNotes: notes,
+    outFile,
+  });
+  console.log("✓ 已使用生产私钥签名并自验通过：", written);
+  console.log("version  :", signed.version, "sequence :", signed.sequence, "keyId :", signed.keyId);
+}
+
 async function mainCommand() {
   process.chdir(root);
-  const [action, arg, ...extra] = Bun.argv.slice(2);
+  const [action, ...rest] = Bun.argv.slice(2);
+  if (action === "keygen") {
+    handleKeygen(rest);
+    return;
+  }
+  if (action === "sign-manifest") {
+    const current = syncVersion(root);
+    await handleSignManifest(rest, current);
+    return;
+  }
+  const notesOpt = parseFlagValue(rest, "--notes");
+  const skipCdn = rest.includes("--no-cdn");
+  const positional = stripFlagPairs(
+    rest.filter((item) => item !== "--no-cdn"),
+    ["--notes"],
+  );
+  const [arg, ...extra] = positional;
   const resume = action === "publish" && arg === "--resume";
   if (
     !["bump", "pack", "publish", "manifest"].includes(action) ||
@@ -652,7 +962,7 @@ async function mainCommand() {
     arg === "--help"
   ) {
     console.log(
-      "bun run bump patch|minor|major|X.Y.Z\nbun run pack:npm\nbun scripts/release.ts manifest\nbun run release [X.Y.Z|patch|minor|major|--resume|--status]",
+      "bun run bump patch|minor|major|X.Y.Z\nbun run pack:npm\nbun run update:keygen [--out <path>]\nbun run release [X.Y.Z|patch|minor|major|--resume|--status] [--notes <说明>] [--no-cdn]",
     );
     if (arg !== "--help") process.exitCode = 1;
     return;
@@ -698,6 +1008,9 @@ async function mainCommand() {
   if (action === "publish") {
     try {
       await publish(out, version, resume);
+      if (!skipCdn) {
+        await publishCdnUpdate(out, version, notesOpt ?? `ATLink ${version}`);
+      }
     } catch (e) {
       console.error(
         "请保留本次产物，用 bun run release --status 核对，排除问题后执行 bun run release --resume",

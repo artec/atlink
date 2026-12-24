@@ -212,10 +212,17 @@ fn request_for(root: &Path, work: &Path) -> UpdateRequest {
 }
 
 #[test]
-fn production_trust_root_stays_empty_and_sample_manifest_verifies_with_test_key() {
+fn production_trust_root_embeds_valid_key_and_rejects_test_signed_manifest() {
     let root = production_trust_root();
     assert_eq!(root.purpose, "production");
-    assert!(root.keys.is_empty());
+    assert_eq!(root.keys.len(), 1);
+    let prod_key = &root.keys[0];
+    assert_eq!(prod_key.alg, "ed25519");
+    assert_eq!(prod_key.key_id, "ed25519:ac6c2d76d3f34edf0768c839243d4fc8");
+    assert_ne!(prod_key.public_key_hex, TEST_PUB_HEX);
+    let prod_pub = Ed25519PublicKey::from_hex(&prod_key.public_key_hex).unwrap();
+    assert_eq!(prod_pub.default_key_id(), prod_key.key_id);
+
     let sample: Value = serde_json::from_str(include_str!(
         "../../../docs/todo/atlink-0.3.0-w18-sample-manifest.json"
     ))
@@ -231,9 +238,15 @@ fn production_trust_root_stays_empty_and_sample_manifest_verifies_with_test_key(
         atlink_core::Ed25519Signature::from_base64(sample["signature"]["value"].as_str().unwrap())
             .unwrap();
     verify_ed25519(&pub_key, payload.as_bytes(), &sig).unwrap();
-    let denied = check_update(&UpdateRequest::production(short_root("empty")));
+
+    // 生产信任根必须拒绝测试密钥签名的样本清单。
+    let mut prod_req = UpdateRequest::production(short_root("prod-reject-test"));
+    prod_req.manifest = Some(sample);
+    prod_req.remote = None;
+    let denied = check_update(&prod_req);
     assert!(!denied.available);
     assert!(!denied.installed);
+    assert_eq!(denied.reason, "unknown-key");
 }
 
 #[test]
@@ -474,12 +487,18 @@ fn control_update_check_does_not_claim_install_when_verification_fails() {
 }
 
 #[test]
-fn cli_update_check_uses_isolated_state_and_empty_production_root() {
+fn cli_update_check_uses_isolated_state_and_production_root() {
     let root = short_root("cli");
     let bin = PathBuf::from(env!("CARGO_BIN_EXE_atlink"));
     let out = Command::new(bin)
-        .args(["update", "--check", "--state-dir"])
-        .arg(&root)
+        .args([
+            "update",
+            "--check",
+            "--state-dir",
+            root.to_str().unwrap(),
+            "--manifest-url",
+            "http://127.0.0.1:1/non-https-rejected.json",
+        ])
         .env("ATLINK_STATE_DIR", &root)
         .env("HOME", root.join("home"))
         .output()
@@ -632,4 +651,188 @@ fn ipc_gate_start_fails_when_child_exits_before_ipc_ready() {
         "{err:?}"
     );
     let _ = fs::remove_dir_all(&root);
+}
+
+fn spawn_mock_update_http(routes: BTreeMap<String, (u16, Vec<u8>)>) -> String {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://{addr}");
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut stream = stream;
+            let mut buf = [0_u8; 4096];
+            let Ok(n) = stream.read(&mut buf) else {
+                continue;
+            };
+            let req = String::from_utf8_lossy(&buf[..n]);
+            let path = req
+                .lines()
+                .next()
+                .and_then(|line| line.split_whitespace().nth(1))
+                .unwrap_or("/");
+            let (status, body) = routes
+                .get(path)
+                .cloned()
+                .unwrap_or_else(|| (404, b"{\"error\":\"not found\"}".to_vec()));
+            let reason = if status == 200 { "OK" } else { "Not Found" };
+            let head = format!(
+                "HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(&body);
+        }
+    });
+    base
+}
+
+fn build_mock_remote_routes(
+    manifest: &Value,
+    registry: &BTreeMap<String, PackageBytes>,
+    version: &str,
+    omit_main: bool,
+    tamper_host_tarball: bool,
+) -> BTreeMap<String, (u16, Vec<u8>)> {
+    let host = host_target().unwrap();
+    let mut routes = BTreeMap::new();
+    routes.insert(
+        "/atlink/latest.json".into(),
+        (200, serde_json::to_vec(manifest).unwrap()),
+    );
+    for name in atlink_cli::update::RELEASE_PACKAGES {
+        if omit_main && name == "@artec/atlink" {
+            continue;
+        }
+        let unscoped = name.split('/').next_back().unwrap_or(name);
+        let tarball_path = format!("/{name}/-/{unscoped}-{version}.tgz");
+        let meta = json!({
+            "name": name,
+            "version": version,
+            "dist": {
+                "tarball": format!("https://registry.npmjs.org{tarball_path}"),
+                "integrity": "sha512-FORGED_SAME_ORIGIN_DIGEST_MUST_BE_IGNORED"
+            }
+        });
+        routes.insert(
+            format!("/{name}/{version}"),
+            (200, serde_json::to_vec(&meta).unwrap()),
+        );
+        let mut tgz = registry
+            .get(name)
+            .map(|p| p.bytes.clone())
+            .unwrap_or_default();
+        if tamper_host_tarball && name == host.package && !tgz.is_empty() {
+            tgz[0] ^= 0xFF;
+        }
+        routes.insert(tarball_path, (200, tgz));
+    }
+    routes
+}
+
+#[test]
+fn online_http_manifest_and_npm_tarball_upgrade_and_tamper_rejection() {
+    let root = short_root("online");
+    let work = root.join("work");
+    fs::create_dir_all(&work).unwrap();
+    let (manifest, registry) = candidate(&work, NEXT);
+
+    // 1. 正常在线检查与升级：远端拉取签名清单 → 查 npmjs 五包 → 下载本机 tgz → 验签验哈希 → 原子切换。
+    let base = spawn_mock_update_http(build_mock_remote_routes(
+        &manifest, &registry, NEXT, false, false,
+    ));
+    let mut req = UpdateRequest::production(root.clone());
+    req.program_dir = root.join("program");
+    req.current_version = "0.2.1".into();
+    req.launcher_version = "0.2.1".into();
+    req.trust = test_trust_root(TEST_KEY_ID, TEST_PUB_HEX);
+    req.allow_test_trust_root = true;
+    req.consent = true;
+    req.drain_deadline_ms = 0;
+    req.remote = Some(atlink_cli::update::RemoteUpdateConfig {
+        manifest_url: format!("{base}/atlink/latest.json"),
+        registry_url: base.clone(),
+        allow_loopback: true,
+    });
+    seed_current(&req.program_dir, "0.2.1");
+
+    let checked = check_update(&req);
+    assert!(checked.available, "{checked:?}");
+    assert!(!checked.installed);
+    assert_eq!(checked.version.as_deref(), Some(NEXT));
+
+    let applied = apply_update(&req, &idle_gate(true)).unwrap();
+    assert!(applied.installed, "{applied:?}");
+    assert_eq!(applied.version.as_deref(), Some(NEXT));
+    let layout = ProgramLayout::open(&req.program_dir).unwrap();
+    assert_eq!(layout.current_version().as_deref(), Some(NEXT));
+    assert_eq!(layout.previous_version().as_deref(), Some("0.2.1"));
+
+    // 2. npmjs tarball 遭篡改：即使 HTTP 200 且同源 integrity 伪造，也必须被签名清单哈希拦截且不覆盖旧版。
+    let tamper_root = short_root("online-tamper");
+    let tamper_base = spawn_mock_update_http(build_mock_remote_routes(
+        &manifest, &registry, NEXT, false, true,
+    ));
+    let mut tamper_req = req.clone();
+    tamper_req.config_root = tamper_root.clone();
+    tamper_req.program_dir = tamper_root.join("program");
+    tamper_req.remote = Some(atlink_cli::update::RemoteUpdateConfig {
+        manifest_url: format!("{tamper_base}/atlink/latest.json"),
+        registry_url: tamper_base,
+        allow_loopback: true,
+    });
+    seed_current(&tamper_req.program_dir, "0.2.1");
+    let err = apply_update(&tamper_req, &idle_gate(true)).unwrap_err();
+    assert_eq!(err.code, "content-mismatch");
+    let tamper_layout = ProgramLayout::open(&tamper_req.program_dir).unwrap();
+    assert_eq!(tamper_layout.current_version().as_deref(), Some("0.2.1"));
+
+    // 3. 主包尚未在 npmjs 公开：拒绝推送升级。
+    let incomplete_base = spawn_mock_update_http(build_mock_remote_routes(
+        &manifest, &registry, NEXT, true, false,
+    ));
+    let mut incomplete_req = req.clone();
+    incomplete_req.config_root = short_root("online-incomplete");
+    incomplete_req.remote = Some(atlink_cli::update::RemoteUpdateConfig {
+        manifest_url: format!("{incomplete_base}/atlink/latest.json"),
+        registry_url: incomplete_base,
+        allow_loopback: true,
+    });
+    let denied = check_update(&incomplete_req);
+    assert!(!denied.available, "{denied:?}");
+    assert_eq!(denied.reason, "main-unconfirmed");
+
+    // 4. 空生产信任根：零网络请求直接返回 empty-trust-root；已嵌入生产公钥时拒绝测试签名清单。
+    let mut empty_prod = UpdateRequest::production(short_root("online-empty-prod"));
+    empty_prod.trust = atlink_cli::update::TrustRoot {
+        purpose: "production".into(),
+        label: String::new(),
+        keys: Vec::new(),
+    };
+    empty_prod.remote = Some(atlink_cli::update::RemoteUpdateConfig {
+        manifest_url: "http://127.0.0.1:1/unreachable.json".into(),
+        registry_url: "http://127.0.0.1:1".into(),
+        allow_loopback: true,
+    });
+    let empty_outcome = check_update(&empty_prod);
+    assert!(!empty_outcome.available);
+    assert_eq!(empty_outcome.reason, "empty-trust-root");
+
+    let mut prod_reject_online = UpdateRequest::production(short_root("online-prod-reject"));
+    prod_reject_online.remote = Some(atlink_cli::update::RemoteUpdateConfig {
+        manifest_url: format!("{base}/atlink/latest.json"),
+        registry_url: base,
+        allow_loopback: true,
+    });
+    let prod_rejected = check_update(&prod_reject_online);
+    assert!(!prod_rejected.available);
+    assert_eq!(prod_rejected.reason, "unknown-key");
+
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&tamper_root);
+    let _ = fs::remove_dir_all(&incomplete_req.config_root);
+    let _ = fs::remove_dir_all(&empty_prod.config_root);
+    let _ = fs::remove_dir_all(&prod_reject_online.config_root);
 }

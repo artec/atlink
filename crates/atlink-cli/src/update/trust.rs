@@ -1,7 +1,11 @@
-//! 更新清单信任根。生产根在负责人嵌入公钥前保持为空；测试根必须显式注入。
+//! 更新清单信任根。生产根已嵌入负责人离线签发的正式 Ed25519 公钥；测试根必须显式注入。
 
 use super::error::{Result, UpdateError};
 use serde::{Deserialize, Serialize};
+
+pub const PRODUCTION_KEY_ID: &str = "ed25519:ac6c2d76d3f34edf0768c839243d4fc8";
+pub const PRODUCTION_PUBLIC_KEY_HEX: &str =
+    "7b19066b900118f24ca90a23ca280fba7b1707aac5710a2cd0074a4d7b6bb658";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -20,12 +24,16 @@ pub struct TrustRoot {
     pub keys: Vec<TrustKey>,
 }
 
-/// 生产信任根。当前为空，校验失败即关闭。不得写入测试公钥。
+/// 生产信任根（已嵌入正式离线 Ed25519 公钥，严禁写入测试公钥）。
 pub fn production_trust_root() -> TrustRoot {
     TrustRoot {
         purpose: "production".into(),
         label: String::new(),
-        keys: Vec::new(),
+        keys: vec![TrustKey {
+            key_id: PRODUCTION_KEY_ID.into(),
+            alg: "ed25519".into(),
+            public_key_hex: PRODUCTION_PUBLIC_KEY_HEX.into(),
+        }],
     }
 }
 
