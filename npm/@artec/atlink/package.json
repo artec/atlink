@@ -1,6 +1,6 @@
 {
   "name": "@artec/atlink",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "ATLink v0 reverse-dial CLI for bridging local stdio ACP agents",
   "license": "MIT",
   "type": "module",
@@ -12,10 +12,10 @@
     "update-verify.mjs"
   ],
   "optionalDependencies": {
-    "@artec/atlink-darwin-arm64": "0.2.1",
-    "@artec/atlink-darwin-x64": "0.2.1",
-    "@artec/atlink-linux-x64": "0.2.1",
-    "@artec/atlink-win32-x64": "0.2.1"
+    "@artec/atlink-darwin-arm64": "0.3.0",
+    "@artec/atlink-darwin-x64": "0.3.0",
+    "@artec/atlink-linux-x64": "0.3.0",
+    "@artec/atlink-win32-x64": "0.3.0"
   },
   "scripts": {
     "test": "node --test test/*.test.mjs"

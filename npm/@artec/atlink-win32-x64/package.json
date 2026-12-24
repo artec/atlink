@@ -1,6 +1,6 @@
 {
   "name": "@artec/atlink-win32-x64",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Prebuilt ATLink CLI binary for Windows x64",
   "license": "MIT",
   "os": ["win32"],
