@@ -40,6 +40,7 @@ const main = "@artec/atlink";
 const DEFAULT_MACOS_SIGNING_IDENTITY =
   "Developer ID Application: Artec Inc. (VJUBRKV7K9)";
 const MACOS_BUNDLE_ID = "cn.at.atlink";
+const SIGN_WINDOWS_WORKFLOW = "sign-windows.yml";
 const MACOS_APP_REQUIRED_FILES = [
   "package.json",
   "bin/atlink",
@@ -222,14 +223,222 @@ function build(platform: string, target: string) {
     : "target/" + target + "/release/atlink";
 }
 
-function pack(version: string, out: string) {
+export interface WindowsBuildOptions {
+  /** 显式传入已签名的本地 atlink.exe 路径。 */
+  winBinPath?: string;
+  /** 是否跳过云端 Certum 签名，退回本地 cargo xwin 编译。 */
+  unsignedWin?: boolean;
+}
+
+/**
+ * 在 macOS/Linux 本地字节级校验 Windows PE32+ 二进制确实包含有效的 Authenticode PKCS#7 签名表
+ * （IMAGE_DIRECTORY_ENTRY_SECURITY，index=4，wCertificateType=0x0002），拦截未签名或被截断的 exe。
+ */
+export function verifyPeHasAuthenticodeSignature(bytes: Uint8Array): {
+  certOffset: number;
+  certSize: number;
+} {
+  if (bytes.length < 0x100) {
+    throw Error("Windows PE 文件过小，不是合法的可执行文件");
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (view.getUint16(0, true) !== 0x5a4d) {
+    throw Error("Windows 二进制缺少 MZ 文件头");
+  }
+  const peOffset = view.getUint32(0x3c, true);
+  if (peOffset + 4 + 20 + 240 > bytes.length) {
+    throw Error("Windows PE 头偏移越界");
+  }
+  if (view.getUint32(peOffset, true) !== 0x00004550) {
+    throw Error("Windows 二进制缺少 PE\\0\\0 魔数");
+  }
+  const optOffset = peOffset + 24;
+  const magic = view.getUint16(optOffset, true);
+  if (magic !== 0x20b) {
+    throw Error(`Windows 二进制不是 PE32+ x64 格式（magic=0x${magic.toString(16)}）`);
+  }
+  const numRvaAndSizes = view.getUint32(optOffset + 108, true);
+  if (numRvaAndSizes <= 4) {
+    throw Error("Windows PE 缺少 Security DataDirectory");
+  }
+  // PE32+ DataDirectory 起始于 OptionalHeader + 112，索引 4（Certificate Table）在 +112 + 4*8 = +144。
+  const certDirOffset = optOffset + 144;
+  const certOffset = view.getUint32(certDirOffset, true);
+  const certSize = view.getUint32(certDirOffset + 4, true);
+  if (certOffset === 0 || certSize < 8) {
+    throw Error("Windows atlink.exe 未包含 Authenticode 签名块（Certificate Table 为空）");
+  }
+  if (certOffset + certSize > bytes.length) {
+    throw Error("Windows atlink.exe 的 Authenticode 签名块越界或已截断");
+  }
+  const dwLength = view.getUint32(certOffset, true);
+  const wCertificateType = view.getUint16(certOffset + 6, true);
+  if (dwLength < 8 || dwLength > certSize || wCertificateType !== 0x0002) {
+    throw Error(
+      `Windows atlink.exe 签名块格式异常（type=0x${wCertificateType.toString(16)}）`,
+    );
+  }
+  return { certOffset, certSize };
+}
+
+export function resolveWindowsBuildStrategy(
+  action: string,
+  opts: WindowsBuildOptions,
+  env: NodeJS.ProcessEnv = process.env,
+): "prebuilt-signed" | "github-certum" | "local-xwin" {
+  if (opts.winBinPath?.trim()) return "prebuilt-signed";
+  if (opts.unsignedWin || env.ATLINK_SKIP_WIN_SIGN === "1") return "local-xwin";
+  if (action === "publish") return "github-certum";
+  return "local-xwin";
+}
+
+function assertCleanPushedHeadForRemoteWinSign(version: string) {
+  const dirty = run(
+    [
+      "git",
+      "status",
+      "--porcelain",
+      "--",
+      "Cargo.toml",
+      "Cargo.lock",
+      "rust-toolchain.toml",
+      "crates/",
+      ".github/workflows/sign-windows.yml",
+    ],
+    true,
+  );
+  if (dirty) {
+    throw Error(
+      `Windows Certum 云端签名要求工作区已提交且与远端一致。\n请先提交并推送版本 ${version} 改动（例如 bun run bump ${version} → git commit → git push），再执行 bun release ${version}；\n若本次临时仅需应急发未签名 Windows 包，可显式附加 --unsigned-win。`,
+    );
+  }
+  const headSha = run(["git", "rev-parse", "HEAD"], true);
+  const remoteBranches = run(["git", "branch", "-r", "--contains", headSha], true);
+  if (!remoteBranches) {
+    throw Error(
+      `当前提交 ${headSha.slice(0, 8)} 尚未推送到 GitHub 远端，无法触发云端 Windows 签名。\n请先执行 git push，再重跑 bun release ${version}；或显式附加 --unsigned-win。`,
+    );
+  }
+  const branch = run(["git", "rev-parse", "--abbrev-ref", "HEAD"], true);
+  return {
+    headSha,
+    workflowRef: branch === "HEAD" ? "main" : branch,
+  };
+}
+
+function triggerAndDownloadSignedWindowsBinary(
+  version: string,
+  stage: string,
+): string {
+  const { headSha, workflowRef } = assertCleanPushedHeadForRemoteWinSign(version);
+  console.log(
+    `→ 触发 GitHub Actions Windows Certum 签名（${SIGN_WINDOWS_WORKFLOW}, ref=${headSha.slice(0, 8)}, version=${version}）`,
+  );
+  const beforeMs = Date.now() - 5_000;
+  run([
+    "gh",
+    "workflow",
+    "run",
+    SIGN_WINDOWS_WORKFLOW,
+    "--ref",
+    workflowRef,
+    "-f",
+    `ref=${headSha}`,
+    "-f",
+    `version=${version}`,
+  ]);
+  let runInfo: { databaseId: number; url: string; createdAt: string } | null =
+    null;
+  for (let i = 0; i < 20; i++) {
+    Bun.sleepSync(2_000);
+    const raw = run(
+      [
+        "gh",
+        "run",
+        "list",
+        "--workflow",
+        SIGN_WINDOWS_WORKFLOW,
+        "--event",
+        "workflow_dispatch",
+        "--limit",
+        "5",
+        "--json",
+        "databaseId,url,createdAt,status",
+      ],
+      true,
+    );
+    const items = JSON.parse(raw) as Array<{
+      databaseId: number;
+      url: string;
+      createdAt: string;
+      status: string;
+    }>;
+    const found = items.find((item) => Date.parse(item.createdAt) >= beforeMs);
+    if (found) {
+      runInfo = found;
+      break;
+    }
+  }
+  if (!runInfo) {
+    throw Error(
+      `已触发 ${SIGN_WINDOWS_WORKFLOW} 但未能在 40 秒内定位 Run ID，请前往 GitHub Actions 查看。`,
+    );
+  }
+  console.log("→ Windows 签名任务已创建：", runInfo.url);
+  console.log(
+    "  若 certum-signing 环境配置了审批人（Required Reviewer），请打开上述链接点击 Review deployments → Approve。",
+  );
+  run(["gh", "run", "watch", String(runInfo.databaseId), "--exit-status"]);
+
+  const dlDir = join(stage, "win-signed");
+  mkdirSync(dlDir, { recursive: true });
+  run([
+    "gh",
+    "run",
+    "download",
+    String(runInfo.databaseId),
+    "-n",
+    `atlink-win32-x64-signed-v${version}`,
+    "-D",
+    dlDir,
+  ]);
+  const exePath = join(dlDir, "atlink.exe");
+  const shaPath = join(dlDir, "atlink.exe.sha256");
+  if (!existsSync(exePath) || !existsSync(shaPath)) {
+    throw Error("已下载的 Windows 签名产物不完整（缺少 atlink.exe 或 .sha256）");
+  }
+  const expectedHash = read(shaPath).trim().split(/\s+/)[0]?.toLowerCase();
+  const exeBytes = readFileSync(exePath);
+  const actualHash = sha256Hex(exeBytes);
+  if (!expectedHash || expectedHash !== actualHash) {
+    throw Error(
+      `已下载的 Windows 签名产物 SHA-256 校验失败（期望 ${expectedHash}，实际 ${actualHash}）`,
+    );
+  }
+  const sigInfo = verifyPeHasAuthenticodeSignature(exeBytes);
+  console.log(
+    `✓ Windows 已签名产物校验通过（sha256=${actualHash.slice(0, 12)}…, Authenticode=${sigInfo.certSize} bytes）`,
+  );
+  return exePath;
+}
+
+function pack(
+  version: string,
+  out: string,
+  action = "pack",
+  winOpts: WindowsBuildOptions = {},
+) {
   if (names.some((name) => existsSync(receipt(out, name, version))))
     throw Error("此版本已有受理记录，请保留产物并用 bun run release --resume");
   if (process.platform !== "darwin") throw Error("四平台构建需要 macOS");
+  if (resolveWindowsBuildStrategy(action, winOpts) === "github-certum") {
+    // 提前校验工作区与远端同步状态，避免先编译完 macOS/Linux 后才发现尚未提交推送。
+    assertCleanPushedHeadForRemoteWinSign(version);
+  }
   mkdirSync(out, { recursive: true });
   const stage = mkdtempSync(join(out, "stage-"));
   try {
-    buildPackages(version, out, stage);
+    buildPackages(version, out, stage, action, winOpts);
   } finally {
     rmSync(stage, { recursive: true, force: true });
   }
@@ -447,10 +656,33 @@ export function selftestLauncherEnv(
   };
 }
 
-function stagePackages(version: string, stage: string) {
+function stagePackages(
+  version: string,
+  stage: string,
+  action = "pack",
+  winOpts: WindowsBuildOptions = {},
+) {
   const macosSigning = resolveMacosSigningIdentity();
+  const winStrategy = resolveWindowsBuildStrategy(action, winOpts);
   for (const [platform, target] of Object.entries(platforms)) {
-    const source = build(platform, target);
+    let source: string;
+    if (platform === "win32-x64" && winStrategy === "prebuilt-signed") {
+      source = resolve(winOpts.winBinPath!);
+      const exeBytes = readFileSync(source);
+      const sigInfo = verifyPeHasAuthenticodeSignature(exeBytes);
+      console.log(
+        `→ 复用本地已签名 Windows 产物 ${source}（Authenticode=${sigInfo.certSize} bytes）`,
+      );
+    } else if (platform === "win32-x64" && winStrategy === "github-certum") {
+      source = triggerAndDownloadSignedWindowsBinary(version, stage);
+    } else {
+      if (platform === "win32-x64" && action === "publish") {
+        console.warn(
+          "⚠ 已显式跳过 Windows Certum 签名，当前将使用本地 cargo xwin 无签名产物",
+        );
+      }
+      source = build(platform, target);
+    }
     const name = main + "-" + platform;
     const dir = join(stage, name);
     mkdirSync(join(dir, "bin"), { recursive: true });
@@ -499,8 +731,14 @@ function stagePackages(version: string, stage: string) {
   if (actual !== "atlink " + version) throw Error("启动器版本异常 " + actual);
 }
 
-function buildPackages(version: string, out: string, stage: string) {
-  stagePackages(version, stage);
+function buildPackages(
+  version: string,
+  out: string,
+  stage: string,
+  action = "pack",
+  winOpts: WindowsBuildOptions = {},
+) {
+  stagePackages(version, stage, action, winOpts);
   const hashes: Hashes = {};
   for (const name of names) {
     const [pkg] = JSON.parse(
@@ -1197,10 +1435,12 @@ async function mainCommand() {
     return;
   }
   const notesOpt = parseFlagValue(rest, "--notes");
+  const winBinOpt = parseFlagValue(rest, "--win-bin");
   const skipCdn = rest.includes("--no-cdn");
+  const unsignedWin = rest.includes("--unsigned-win");
   const positional = stripFlagPairs(
-    rest.filter((item) => item !== "--no-cdn"),
-    ["--notes"],
+    rest.filter((item) => item !== "--no-cdn" && item !== "--unsigned-win"),
+    ["--notes", "--win-bin"],
   );
   const [arg, ...extra] = positional;
   const resume = action === "publish" && arg === "--resume";
@@ -1212,7 +1452,7 @@ async function mainCommand() {
     arg === "--help"
   ) {
     console.log(
-      "bun run bump patch|minor|major|X.Y.Z\nbun run pack:npm\nbun run update:keygen [--out <path>]\nbun run release [X.Y.Z|patch|minor|major|--resume|--status] [--notes <说明>] [--no-cdn]",
+      "bun run bump patch|minor|major|X.Y.Z\nbun run pack:npm [--win-bin <path>]\nbun run update:keygen [--out <path>]\nbun run release [X.Y.Z|patch|minor|major|--resume|--status] [--notes <说明>] [--win-bin <path>] [--unsigned-win] [--no-cdn]",
     );
     if (arg !== "--help") process.exitCode = 1;
     return;
@@ -1252,7 +1492,11 @@ async function mainCommand() {
     console.log("已写入测试签名清单", join(out, "update-manifest.test.json"));
     return;
   }
-  if (!resume) pack(version, out);
+  if (!resume)
+    pack(version, out, action, {
+      winBinPath: winBinOpt,
+      unsignedWin,
+    });
   if (action === "pack") writeTestSignedManifest(out, version);
   console.log("产物目录", out);
   if (action === "publish") {

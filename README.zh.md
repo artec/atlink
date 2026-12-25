@@ -4,9 +4,9 @@
 
 面向本机 AI Agent 的开放反向拨号 ACP 协议、Sans-I/O Rust 协议核心、阻塞本机客户端与通用桥接 CLI。
 
-## ATLink 0.3.0
+## ATLink 0.3.x
 
-0.3.0 新增单用户多助手常驻服务（独立子进程隔离与设备登记）、全新深浅色本机管理界面（`127.0.0.1:9527`，导航栏滚动贴顶）、macOS 原生顶部菜单栏托盘与「登录时启动」真实开关、旧版 `0.2.x` 状态目录迁移，以及基于内置 Ed25519 生产信任根的一键在线更新（CDN 仅托管签名清单 `latest.json`，各平台二进制 `.tgz` 直接从 npmjs 拉取并按清单哈希校验）。
+0.3.x 新增单用户多助手常驻服务（独立子进程隔离与设备登记）、全新深浅色本机管理界面（`127.0.0.1:9527`，导航栏滚动贴顶）、macOS 与 Windows 原生系统托盘与「登录时启动」真实开关、旧版 `0.2.x` 状态目录迁移，以及基于内置 Ed25519 生产信任根的一键在线更新（签名清单 `latest.json` 与四平台二进制包托管于 CDN，并自动回退 npmjs，所有下载字节严格按签名清单 SHA-256 校验）。
 
 Codex、Claude Code、Grok、Antigravity（`agy`）、Gemini CLI、OpenCode、Pi、DeepSeek、Qoder、MiniMax 和 Kimi 的专属适配器支持选择项目与会话、按需读取历史问答、传送附件、运行定时任务和生成简报。客户端加强了会话与轮次校验，自动撤销过期审批，并在重连补交回复时核对回执。
 
@@ -48,17 +48,31 @@ Codex 只是下面的例子。连接页会列出这台电脑上已经装好的�
 
 按键盘上的 Command 和空格，输入「终端」，按回车。
 
-### 2. 启动 ATLink 并打开管理页
+### 2. 安装并启动 ATLink（任选其一）
 
-把下面这一行复制到终端里，按回车：
+#### 方式 A：一键脚本安装（推荐，无需 Node.js）
+
+macOS / Linux：
+
+```bash
+curl -fsSL https://cdn.artec.net/atlink/install.sh | sh
+```
+
+Windows（PowerShell）：
+
+```powershell
+irm https://cdn.artec.net/atlink/install.ps1 | iex
+```
+
+#### 方式 B：通过 npm / npx 启动（已安装 Node.js）
 
 ```bash
 npx @artec/atlink
 ```
 
-首次运行会自动把稳定启动器安装到 `~/.atlink/program/`、在后台拉起常驻服务，在顶部菜单栏显示 `@` 图标，并在浏览器打开新版管理页（`http://127.0.0.1:9527/`）。
+两种方式完全同源：首次运行都会把稳定启动器安装到 `~/.atlink/program/`（macOS 为已签名 `ATLink.app`，Windows 为已签名 `ATLink.exe`）、在后台拉起常驻服务、挂出系统托盘图标，并在浏览器打开新版管理页（`http://127.0.0.1:9527/`）。
 
-终端窗口可以随时关闭，服务会在后台与菜单栏继续运行；如需临时运行一次且不安装常驻入口，使用 `npx @artec/atlink --once`。
+终端窗口可以随时关闭，服务会在后台与托盘继续运行；如需临时运行一次且不安装常驻入口，使用 `npx @artec/atlink --once`。
 
 ### 3. 选择文件夹和助手
 

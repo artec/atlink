@@ -4,9 +4,9 @@ English | [中文](README.zh.md)
 
 Open reverse-dial ACP protocol, Sans-I/O Rust protocol core, blocking native client, and generic bridge CLI for connecting local AI agents.
 
-## ATLink 0.3.0
+## ATLink 0.3.x
 
-0.3.0 introduces a single-user resident service with multi-assistant process isolation, device registry support (`deviceId` + independent per-assistant `agentId`), a redesigned local management UI on `127.0.0.1:9527`, a native macOS menu bar tray with LaunchAgent login-start toggle, legacy `0.2.x` migration, and Ed25519-signed online auto-updates (signed `latest.json` on CDN + platform tarballs verified against the embedded production trust root from npmjs).
+0.3.x introduces a single-user resident service with multi-assistant process isolation, device registry support (`deviceId` + independent per-assistant `agentId`), a redesigned local management UI on `127.0.0.1:9527`, native macOS & Windows system trays with real login-start toggles, legacy `0.2.x` migration, and Ed25519-signed online auto-updates (signed `latest.json` and platform tarballs served from CDN with automatic npmjs fallback, verified against the embedded production trust root).
 
 Dedicated adapters for [Codex](docs/codex.md), [Claude Code](docs/claude.md), [Grok](docs/grok.md), [Antigravity (`agy`)](docs/antigravity.md), [Gemini CLI](docs/gemini.md), [OpenCode](docs/opencode.md), [Pi](docs/pi.md), [DeepSeek](docs/deepseek.md), [Qoder](docs/qoder.md), [MiniMax](docs/minimax.md) and [Kimi](docs/kimi.md) support project and session selection, on-demand Q&A history, attachments, scheduled tasks and briefings. The client checks session and turn identities, expires pending approvals and validates final receipts on reconnect.
 
@@ -28,15 +28,29 @@ Follow the steps in order.
 
 Press Command and Space, type Terminal, then press Return.
 
-### 2. Start ATLink and open the management page
+### 2. Install and start ATLink (pick either method)
 
-Copy this line into Terminal and press Return:
+#### Option A: One-line installer (recommended, no Node.js required)
+
+macOS / Linux:
+
+```bash
+curl -fsSL https://cdn.artec.net/atlink/install.sh | sh
+```
+
+Windows (PowerShell):
+
+```powershell
+irm https://cdn.artec.net/atlink/install.ps1 | iex
+```
+
+#### Option B: Launch via npm / npx (requires Node.js)
 
 ```bash
 npx @artec/atlink
 ```
 
-On first run, ATLink installs its stable launcher under `~/.atlink/program/`, starts the background resident service, shows the `@` menu bar icon on macOS, and opens the management UI (`http://127.0.0.1:9527/`) in your browser.
+Both methods install the exact same signed binaries into `~/.atlink/program/` (`ATLink.app` on macOS, `ATLink.exe` on Windows), start the background resident service, show the system tray icon, and open the management UI (`http://127.0.0.1:9527/`) in your browser.
 
 You can safely close the Terminal window afterward—the resident service stays running in the background. To run a one-off temporary session without installing the resident launcher, pass `--once` (`npx @artec/atlink --once`).
 

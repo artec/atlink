@@ -32,6 +32,8 @@ import {
   renderMacosAppInfoPlist,
   verifyCodesignInfo,
   selftestLauncherEnv,
+  verifyPeHasAuthenticodeSignature,
+  resolveWindowsBuildStrategy,
 } from "./release";
 import {
   PRODUCTION_TRUST_ROOT,
@@ -631,4 +633,88 @@ test("打包自检启动器时隔离本机已安装的 ATLink 状态与程序目
   expect(env.HOME).toBe("/tmp/stage-selftest-home");
   expect(env.USERPROFILE).toBe("/tmp/stage-selftest-home");
   expect(env.ATLINK_STATE_DIR).toBe("/tmp/stage-selftest-home/.atlink");
+});
+
+function buildMinimalPe64(withSignature: boolean, certType = 0x0002): Uint8Array {
+  const peOffset = 0x80;
+  const optOffset = peOffset + 24;
+  const baseSize = 0x200;
+  const certBytes = withSignature ? 24 : 0;
+  const buf = new Uint8Array(baseSize + certBytes);
+  const view = new DataView(buf.buffer);
+  view.setUint16(0, 0x5a4d, true); // MZ
+  view.setUint32(0x3c, peOffset, true);
+  view.setUint32(peOffset, 0x00004550, true); // PE\0\0
+  view.setUint16(optOffset, 0x20b, true); // PE32+
+  view.setUint32(optOffset + 108, 16, true); // NumberOfRvaAndSizes
+  if (withSignature) {
+    view.setUint32(optOffset + 144, baseSize, true); // Certificate Table offset
+    view.setUint32(optOffset + 148, certBytes, true); // Certificate Table size
+    view.setUint32(baseSize, certBytes, true); // WIN_CERTIFICATE.dwLength
+    view.setUint16(baseSize + 4, 0x0200, true); // wRevision
+    view.setUint16(baseSize + 6, certType, true); // wCertificateType
+  }
+  return buf;
+}
+
+test("PE32+ Authenticode 签名块校验拒绝未签名或畸形 exe，放行合法 PKCS#7 签名块", () => {
+  expect(() => verifyPeHasAuthenticodeSignature(buildMinimalPe64(false))).toThrow(
+    "未包含 Authenticode 签名块",
+  );
+  expect(() =>
+    verifyPeHasAuthenticodeSignature(buildMinimalPe64(true, 0x0001)),
+  ).toThrow("签名块格式异常");
+
+  const valid = verifyPeHasAuthenticodeSignature(buildMinimalPe64(true));
+  expect(valid.certOffset).toBe(0x200);
+  expect(valid.certSize).toBe(24);
+});
+
+test("Windows 构建签名策略：publish 默认走 GitHub Certum，支持 --win-bin 与 --unsigned-win", () => {
+  expect(resolveWindowsBuildStrategy("publish", {}, {})).toBe("github-certum");
+  expect(
+    resolveWindowsBuildStrategy("publish", { unsignedWin: true }, {}),
+  ).toBe("local-xwin");
+  expect(
+    resolveWindowsBuildStrategy("publish", {}, { ATLINK_SKIP_WIN_SIGN: "1" }),
+  ).toBe("local-xwin");
+  expect(
+    resolveWindowsBuildStrategy(
+      "publish",
+      { winBinPath: "/tmp/signed-atlink.exe" },
+      {},
+    ),
+  ).toBe("prebuilt-signed");
+  expect(resolveWindowsBuildStrategy("pack", {}, {})).toBe("local-xwin");
+});
+
+test("sign-windows.yml 与 mirror-release-r2.sh 守住钉版 ssign、Certum 验签与先包后清单顺序", () => {
+  const wf = readFileSync(
+    join(import.meta.dir, "..", ".github/workflows/sign-windows.yml"),
+    "utf8",
+  );
+  expect(wf).toContain("environment: certum-signing");
+  expect(wf).toContain("v0.1.13/ssign-windows-x86_64.zip");
+  expect(wf).toContain(
+    "0a24ab7c4f569c04f04434619606bcaee3aa48b4967828067bf9ff1fedaed69f",
+  );
+  expect(wf).toContain("vars.CERTUM_EMAIL");
+  expect(wf).toContain("secrets.CERTUM_OTP");
+  expect(wf).toContain("Get-AuthenticodeSignature");
+  expect(wf).toContain("Artec Inc");
+  expect(wf).toContain("TimeStamperCertificate");
+
+  const mirror = readFileSync(
+    join(import.meta.dir, "mirror-release-r2.sh"),
+    "utf8",
+  );
+  const tgzIdx = mirror.indexOf('upload_and_verify "$pkg_file" "atlink/$RELEASE_TAG/$base"');
+  const latestIdx = mirror.indexOf('upload_and_verify "$index" "atlink/latest.json"');
+  const shIdx = mirror.indexOf('upload_and_verify "$root/install.sh" "atlink/install.sh"');
+  const ps1Idx = mirror.indexOf('upload_and_verify "$root/install.ps1" "atlink/install.ps1"');
+  expect(tgzIdx).toBeGreaterThan(0);
+  expect(latestIdx).toBeGreaterThan(tgzIdx);
+  expect(shIdx).toBeGreaterThan(latestIdx);
+  expect(ps1Idx).toBeGreaterThan(latestIdx);
+  expect(mirror).toContain('cmp "$src" readback');
 });

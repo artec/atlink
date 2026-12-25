@@ -1,0 +1,145 @@
+name: Build and Sign Windows CLI
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Git commit SHA, tag, or branch to build
+        required: true
+        type: string
+      version:
+        description: Expected workspace version (X.Y.Z)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: atlink-sign-windows-${{ inputs.version }}
+  cancel-in-progress: false
+
+jobs:
+  sign-windows:
+    name: Build & Certum Sign win32-x64
+    runs-on: windows-latest
+    # 与 clat 保持同一环境命名与凭据规范（required reviewer 审批后注入 vars.CERTUM_EMAIL 与 secrets.CERTUM_OTP）。
+    environment: certum-signing
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - name: Validate inputs
+        shell: bash
+        run: |
+          if [[ ! "${{ inputs.version }}" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::Invalid version '${{ inputs.version }}' (expected X.Y.Z)" >&2
+            exit 1
+          fi
+
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - name: Verify workspace version matches requested version
+        # 显式使用 bash，避免 Windows runner 默认 pwsh 触发语法错配；同时兼容 CRLF 检出。
+        shell: bash
+        run: |
+          version="$(sed -n '/^\[workspace\.package\]/,/^\[/{s/^version = "\([^"]*\)".*/\1/p;}' Cargo.toml | head -n 1 | tr -d '\r')"
+          if [ "$version" != "${{ inputs.version }}" ]; then
+            echo "::error::Checked-out Cargo.toml version (${version:-<none>}) does not match requested version (${{ inputs.version }})" >&2
+            exit 1
+          fi
+          echo "✓ Workspace version verified: $version"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Install target on pinned toolchain
+        shell: bash
+        run: |
+          channel="$(sed -n 's/^channel = "\([^"]*\)".*/\1/p' rust-toolchain.toml | head -n 1 | tr -d '\r')"
+          rustup target add --toolchain "$channel" x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2.9.2
+        with:
+          prefix-key: atlink-win32-x64
+          shared-key: atlink-x86_64-pc-windows-msvc
+
+      # 钉版安装 Le-Syl21/ssign（复用 clat 已审阅的 v0.1.13 与精确 SHA-256，防供应链漂移）。
+      - name: Install pinned ssign (Certum cloud signing)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          curl.exe -fsSL -o ssign.zip https://github.com/Le-Syl21/ssign/releases/download/v0.1.13/ssign-windows-x86_64.zip
+          $expected = '0a24ab7c4f569c04f04434619606bcaee3aa48b4967828067bf9ff1fedaed69f'
+          if ((Get-FileHash ssign.zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected) {
+            throw 'ssign archive SHA-256 mismatch'
+          }
+          Expand-Archive ssign.zip -DestinationPath "$HOME\.ssign-bin" -Force
+          Remove-Item ssign.zip
+          $match = Get-ChildItem "$HOME\.ssign-bin" -Recurse -Filter 'ssign.exe' | Select-Object -First 1
+          if (-not $match) { throw 'ssign.exe not found in archive' }
+          Add-Content $env:GITHUB_PATH (Split-Path $match.FullName)
+          & $match.FullName --help | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "ssign --help failed ($LASTEXITCODE)" }
+
+      - name: Build Windows release binary
+        shell: bash
+        run: cargo build --release --locked -p atlink-cli --bin atlink --target x86_64-pc-windows-msvc
+
+      - name: Sign atlink.exe with Certum SimplySign
+        env:
+          CERTUM_EMAIL: ${{ vars.CERTUM_EMAIL }}
+          CERTUM_OTP: ${{ secrets.CERTUM_OTP }}
+        shell: bash
+        run: |
+          if [ -z "${CERTUM_EMAIL:-}" ] || [ -z "${CERTUM_OTP:-}" ]; then
+            echo "::error::CERTUM_EMAIL and CERTUM_OTP must be configured in the certum-signing environment" >&2
+            exit 1
+          fi
+          ssign --email "$CERTUM_EMAIL" "target/x86_64-pc-windows-msvc/release/atlink.exe"
+
+      - name: Verify Windows Authenticode signature and smoke-test version
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = 'target/x86_64-pc-windows-msvc/release/atlink.exe'
+          if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
+            throw "Signed PE binary not found: $exe"
+          }
+          $sig = Get-AuthenticodeSignature -LiteralPath $exe
+          $subject = if ($sig.SignerCertificate) { $sig.SignerCertificate.Subject } else { '<none>' }
+          $tsSubject = if ($sig.TimeStamperCertificate) { $sig.TimeStamperCertificate.Subject } else { '<none>' }
+          $publisherOk = $subject -match '^CN="?Artec Inc\.?"?(,|$)'
+          $timestampOk = $null -ne $sig.TimeStamperCertificate
+          if ($sig.Status -ne 'Valid' -or -not $publisherOk -or -not $timestampOk) {
+            Write-Host "::error::$exe : status=$($sig.Status) subject=[$subject] timestamp=[$tsSubject] message=$($sig.StatusMessage)"
+            exit 1
+          }
+          Write-Host "✓ Authenticode verified: subject=[$subject] timestamp=[$tsSubject]"
+
+          $verOut = (& $exe --version).Trim()
+          if ($LASTEXITCODE -ne 0 -or $verOut -ne "atlink ${{ inputs.version }}") {
+            throw "Unexpected binary version output: '$verOut' (expected 'atlink ${{ inputs.version }}')"
+          }
+          Write-Host "✓ Binary version verified: $verOut"
+
+          $outDir = 'dist-win-signed'
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+          Copy-Item -LiteralPath $exe -Destination (Join-Path $outDir 'atlink.exe') -Force
+          $hash = (Get-FileHash -LiteralPath (Join-Path $outDir 'atlink.exe') -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content -LiteralPath (Join-Path $outDir 'atlink.exe.sha256') -Value "$hash  atlink.exe" -NoNewline -Encoding ascii
+          Write-Host "✓ SHA-256: $hash"
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: atlink-win32-x64-signed-v${{ inputs.version }}
+          path: |
+            dist-win-signed/atlink.exe
+            dist-win-signed/atlink.exe.sha256
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true

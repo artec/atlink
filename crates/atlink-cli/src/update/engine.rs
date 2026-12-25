@@ -20,7 +20,7 @@ use super::offer::{OfferDecision, OfferInput, PackageBytes, evaluate_offer, eval
 use super::platform::host_target;
 use super::recover::{mark_crash_after_switch, resume_if_needed, rollback_program};
 use super::remote::{
-    HttpPackageSource, RemoteUpdateConfig, fetch_remote_manifest, probe_npm_release_packages,
+    HttpPackageSource, RemoteUpdateConfig, fetch_remote_manifest, probe_release_packages,
 };
 use super::selfcheck::{accept_offline_healthy, isolated_self_check_root, run_self_check};
 use super::trust::{TrustRoot, assert_trust_root, production_trust_root};
@@ -136,7 +136,7 @@ fn resolve_request_sources(req: &UpdateRequest) -> Result<UpdateRequest> {
         if super::manifest::compare_stable_version(&verified.version, &resolved.current_version)
             .is_ok_and(|ord| ord > 0)
         {
-            resolved.registry = probe_npm_release_packages(remote, &verified.version)?;
+            resolved.registry = probe_release_packages(remote, &verified)?;
         }
     }
     Ok(resolved)

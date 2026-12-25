@@ -50,8 +50,8 @@ pub use platform::{RELEASE_PACKAGES, host_target};
 pub use recover::resume_after_crash;
 pub use remote::{
     DEFAULT_MANIFEST_URL, DEFAULT_NPM_REGISTRY_URL, HttpPackageSource, MANIFEST_URL_ENV,
-    NPM_REGISTRY_URL_ENV, RemoteUpdateConfig, fetch_remote_manifest, npm_package_version_url,
-    npm_tarball_url, probe_npm_release_packages,
+    NPM_REGISTRY_URL_ENV, RemoteUpdateConfig, cdn_tarball_url, fetch_remote_manifest,
+    npm_package_version_url, npm_tarball_url, probe_npm_release_packages, probe_release_packages,
 };
 pub use schedule::{
     DAILY_CHECK_INTERVAL, STARTUP_CHECK_DELAY, UPDATE_CHECK_STATE_FILE, UPDATE_PREFS_FILE,
