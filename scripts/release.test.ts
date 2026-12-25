@@ -717,4 +717,5 @@ test("sign-windows.yml 与 mirror-release-r2.sh 守住钉版 ssign、Certum 验�
   expect(shIdx).toBeGreaterThan(latestIdx);
   expect(ps1Idx).toBeGreaterThan(latestIdx);
   expect(mirror).toContain('cmp "$src" readback');
+  expect(mirror).not.toContain('atlink/$RELEASE_TAG/latest.json');
 });

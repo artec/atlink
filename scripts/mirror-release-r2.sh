@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # 核验 GitHub Release 中的已签名 latest.json 与 npmjs 五包字节哈希，随后全量镜像至 R2（cdn.artec.net/atlink/）：
 # 1. 先上传全部 5 个已验包体 atlink/vX.Y.Z/<file> 并逐一回读 cmp；
-# 2. 再上传 atlink/vX.Y.Z/latest.json；
-# 3. 若为当前最新正式版，最后推广 atlink/latest.json、atlink/install.sh、atlink/install.ps1（全部回读 cmp）。
+# 2. 若为当前最新正式版，最后推广 atlink/latest.json、atlink/install.sh、atlink/install.ps1（全部回读 cmp）。
 set -euo pipefail
 : "${R2_BUCKET:?}" "${R2_ENDPOINT:?}" "${GITHUB_REPOSITORY:?}" "${RELEASE_TAG:?}"
 [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
@@ -78,11 +77,7 @@ for pkg_file in packages/*.tgz; do
     "application/gzip" "public, max-age=31536000, immutable"
 done
 
-# 2. 上传带版本号的 latest.json 归档。
-upload_and_verify "$index" "atlink/$RELEASE_TAG/latest.json" \
-  "application/json" "public, max-age=300"
-
-# 3. 仅当此标签是 GitHub 当前最新正式版时，推广入口清单与一键安装脚本。
+# 2. 仅当此标签是 GitHub 当前最新正式版时，推广入口清单与一键安装脚本。
 latest=$(release view --json tagName --jq .tagName)
 if [[ "$latest" == "$RELEASE_TAG" ]]; then
   upload_and_verify "$index" "atlink/latest.json" \
