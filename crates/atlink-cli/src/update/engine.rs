@@ -4,6 +4,8 @@ use super::download::{DirSource, MemorySource, PackageSource, download_verified,
 use super::drain::{require_drain_or_postpone, require_idle};
 use super::error::{Result, UpdateError};
 use super::extract::{copy_executable_atomic, copy_into_version_dir, install_verified_package};
+#[cfg(target_os = "macos")]
+use super::extract::{find_macos_app, install_macos_app_atomic};
 use super::host::{ServiceGate, view_from_gate};
 use super::inject::FaultInject;
 use super::journal::{
@@ -202,11 +204,10 @@ fn apply_after_consent(
     switch_and_accept(&resolved, gate, layout, journal)
 }
 
-/// 确保配置根下已安装稳定的常驻入口（`launcher`、当前版本目录、`current` 与 `runtime/install.json`）。
+/// 确保配置根下已安装稳定的常驻入口（macOS 优先已签名 `ATLink.app/Contents/MacOS/ATLink`，其余为 `ATLink`）。
 ///
-/// - 若 `runtime/install.json` 已记录有效入口，则保留已有配置，不覆盖用户自定义路径；
-/// - 若记录的入口指向本配置根的 `program_dir` 但 `current` 尚未初始化，则补齐当前版本；
-/// - 若尚未安装稳定入口（首次运行或从 0.2.x/npx 升级），则原子复制当前二进制到稳定目录，脱离 `_npx` 临时缓存。
+/// - 若 `runtime/install.json` 已记录入口：入口缺失则拒绝覆盖并返回 `missing-binary`，否则原样沿用；
+/// - 若尚未安装稳定入口，则原子复制当前二进制（及随包已签名的 `ATLink.app`）到稳定目录，脱离 `_npx` 临时缓存。
 pub fn ensure_stable_program_installed(config_root: &Path) -> Result<PathBuf> {
     atlink_client::ensure_secure_dir_0700(config_root)
         .map_err(|e| UpdateError::new("bootstrap", e.to_string()))?;
@@ -258,16 +259,47 @@ fn install_current_exe_into_program_dir(config_root: &Path, program_dir: &Path) 
     if !layout.binary_path(version, host).is_file() {
         copy_into_version_dir(&exe, &layout.version_dir(version, host), host)?;
     }
-    let launcher = super::layout::launcher_path(&layout);
-    if !launcher.is_file() {
-        copy_executable_atomic(&exe, &launcher)?;
-    }
+    ensure_named_launcher(&layout, &exe)?;
+    try_sync_macos_app(config_root, &layout, &exe);
     if !super::layout::current_is_runnable(&layout, host) {
         super::layout::write_pointer(&layout, super::layout::CURRENT_FILE, version)?;
     }
-    let canonical_launcher = launcher.canonicalize().unwrap_or_else(|_| launcher.clone());
-    write_bootstrap_install_record(config_root, &canonical_launcher, true)?;
-    Ok(canonical_launcher)
+    let target = super::layout::preferred_launcher_path(&layout);
+    let canonical_target = target.canonicalize().unwrap_or_else(|_| target.clone());
+    write_bootstrap_install_record(config_root, &canonical_target, true)?;
+    Ok(canonical_target)
+}
+
+fn ensure_named_launcher(layout: &ProgramLayout, exe: &Path) -> Result<()> {
+    let launcher = super::layout::launcher_path(layout);
+    if !launcher.is_file() {
+        copy_executable_atomic(exe, &launcher)?;
+    }
+    Ok(())
+}
+
+fn try_sync_macos_app(config_root: &Path, layout: &ProgramLayout, exe: &Path) {
+    #[cfg(target_os = "macos")]
+    {
+        let mut candidates = Vec::new();
+        if let Some(parent) = exe.parent() {
+            candidates.push(parent);
+        }
+        let extracted = config_root.join("recovery").join("extracted");
+        let dest = super::layout::macos_app_path(layout);
+        for root in candidates
+            .into_iter()
+            .chain(std::iter::once(extracted.as_path()))
+        {
+            if let Some(src_app) = find_macos_app(root)
+                && install_macos_app_atomic(&src_app, &dest, true).is_ok()
+            {
+                break;
+            }
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (config_root, layout, exe);
 }
 
 fn ensure_version_entry(layout: &ProgramLayout) -> Result<()> {
@@ -334,10 +366,16 @@ fn write_bootstrap_install_record(
     let cwd = config_root
         .canonicalize()
         .unwrap_or_else(|_| config_root.to_path_buf());
+    let launcher_text = crate::platform::windows::windows_tray::strip_windows_verbatim_prefix(
+        &launcher.to_string_lossy(),
+    );
+    let cwd_text = crate::platform::windows::windows_tray::strip_windows_verbatim_prefix(
+        &cwd.to_string_lossy(),
+    );
     let body = serde_json::json!({
-        "launcherPath": launcher.to_string_lossy(),
-        "programPath": launcher.to_string_lossy(),
-        "serviceCwd": cwd.to_string_lossy(),
+        "launcherPath": launcher_text,
+        "programPath": launcher_text,
+        "serviceCwd": cwd_text,
     });
     atlink_client::atomic_write_0600(&record_path, body.to_string().as_bytes())
         .map_err(|e| UpdateError::new("bootstrap", e.to_string()))
@@ -392,6 +430,11 @@ fn download_and_verify(
     let tarball = download_verified(source.as_ref(), platform_pkg, &staging, req.fault)?;
     let extracted = req.config_root.join("recovery").join("extracted");
     let binary = install_verified_package(&tarball, &extracted, host)?;
+    #[cfg(target_os = "macos")]
+    if let Some(src_app) = find_macos_app(&extracted) {
+        let dest_app = super::layout::macos_app_path(layout);
+        install_macos_app_atomic(&src_app, &dest_app, !req.allow_test_trust_root)?;
+    }
     copy_into_version_dir(&binary, &layout.version_dir(&manifest.version, host), host)?;
     persist_stage(&req.config_root, journal, UpdateStage::Verified)?;
     Ok(())

@@ -28,6 +28,10 @@ import {
   signProductionManifest,
   resolveNextSequence,
   publishGithubReleaseManifest,
+  resolveMacosSigningIdentity,
+  renderMacosAppInfoPlist,
+  verifyCodesignInfo,
+  selftestLauncherEnv,
 } from "./release";
 import {
   PRODUCTION_TRUST_ROOT,
@@ -548,4 +552,83 @@ test("自动推送 GitHub Release：新建直接触发发布，已存在则覆�
   expect(mode2).toBe("updated");
   expect(calls2[1]).toEqual(["gh", "release", "upload", "v0.3.0", "/tmp/latest.json", "--clobber"]);
   expect(calls2[2]).toEqual(["gh", "workflow", "run", "mirror-r2.yml", "-f", "tag=v0.3.0"]);
+});
+
+test("macOS 签名配置、Info.plist 与 codesign 验签校验规则", () => {
+  expect(() => resolveMacosSigningIdentity({ APPLE_SIGNING_IDENTITY: "-" })).toThrow("ad-hoc");
+  expect(
+    resolveMacosSigningIdentity({
+      APPLE_SIGNING_IDENTITY: "-",
+      ATLINK_ALLOW_ADHOC_SIGN: "1",
+    }),
+  ).toMatchObject({ identity: "-", adhoc: true, teamId: null });
+  expect(resolveMacosSigningIdentity({})).toEqual({
+    identity: "Developer ID Application: Artec Inc. (VJUBRKV7K9)",
+    teamId: "VJUBRKV7K9",
+    adhoc: false,
+  });
+
+  const plist = renderMacosAppInfoPlist("0.3.2");
+  expect(plist).toContain("<string>ATLink</string>");
+  expect(plist).toContain("<string>cn.at.atlink</string>");
+  expect(plist).toContain("<string>ATLink</string>");
+  expect(plist).toContain("<string>0.3.2</string>");
+  expect(plist).toContain("<key>LSUIElement</key>\n  <true/>");
+
+  const valid = [
+    "Identifier=cn.at.atlink",
+    "CodeDirectory v=20500 size=100 flags=0x10000(runtime) hashes=10+2",
+    "Authority=Developer ID Application: Artec Inc. (VJUBRKV7K9)",
+    "TeamIdentifier=VJUBRKV7K9",
+  ].join("\n");
+  expect(() =>
+    verifyCodesignInfo(valid, {
+      teamId: "VJUBRKV7K9",
+      adhoc: false,
+      identifier: "cn.at.atlink",
+    }),
+  ).not.toThrow();
+
+  expect(() =>
+    verifyCodesignInfo(valid.replace("runtime", "adhoc"), {
+      teamId: "VJUBRKV7K9",
+      adhoc: false,
+      identifier: "cn.at.atlink",
+    }),
+  ).toThrow("Hardened Runtime");
+
+  expect(() =>
+    verifyCodesignInfo(valid.replace("VJUBRKV7K9", "OTHERTEAM1").replace("TeamIdentifier=VJUBRKV7K9", "TeamIdentifier=OTHERTEAM1"), {
+      teamId: "VJUBRKV7K9",
+      adhoc: false,
+      identifier: "cn.at.atlink",
+    }),
+  ).toThrow("TeamIdentifier");
+
+  expect(() =>
+    verifyCodesignInfo("Identifier=cn.at.atlink\nflags=0x10000(runtime)\nTeamIdentifier=not set", {
+      teamId: "VJUBRKV7K9",
+      adhoc: false,
+      identifier: "cn.at.atlink",
+    }),
+  ).toThrow("Developer ID");
+});
+
+test("打包自检启动器时隔离本机已安装的 ATLink 状态与程序目录", () => {
+  const env = selftestLauncherEnv(
+    {
+      PATH: "/usr/bin:/bin",
+      HOME: "/Users/demo",
+      USERPROFILE: "C:\\Users\\demo",
+      ATLINK_BIN_PATH: "/tmp/old-atlink",
+      ATLINK_STATE_DIR: "/Users/demo/.atlink",
+      ATLINK_PROGRAM_DIR: "/Users/demo/.atlink/program",
+    },
+    "/tmp/stage-selftest-home",
+  );
+  expect(env.ATLINK_BIN_PATH).toBe("");
+  expect(env.ATLINK_PROGRAM_DIR).toBe("");
+  expect(env.HOME).toBe("/tmp/stage-selftest-home");
+  expect(env.USERPROFILE).toBe("/tmp/stage-selftest-home");
+  expect(env.ATLINK_STATE_DIR).toBe("/tmp/stage-selftest-home/.atlink");
 });

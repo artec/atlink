@@ -135,7 +135,15 @@ fn recorded_service_cwd(record: Option<&InstallRecord>, config_root: &Path) -> P
 fn env_program_dir_binary() -> Option<PathBuf> {
     let dir = env::var_os("ATLINK_PROGRAM_DIR")?;
     let dir = PathBuf::from(dir);
-    for name in ["launcher", "atlink", "atlink.exe"] {
+    let app_exe = dir
+        .join("ATLink.app")
+        .join("Contents")
+        .join("MacOS")
+        .join("ATLink");
+    if cfg!(target_os = "macos") && app_exe.is_file() {
+        return Some(app_exe);
+    }
+    for name in ["ATLink", "ATLink.exe", "launcher", "atlink", "atlink.exe"] {
         let candidate = dir.join(name);
         if candidate.is_file() {
             return Some(candidate);
@@ -417,8 +425,7 @@ fn run_tray_cli(root: &Path) -> Result<(), String> {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = root;
-        crate::platform::windows::run_tray_entry().map_err(|e| e.to_string())
+        crate::platform::windows::run_tray_entry_for(root).map_err(|e| e.to_string())
     }
 }
 

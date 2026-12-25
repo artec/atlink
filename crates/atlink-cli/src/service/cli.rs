@@ -48,7 +48,7 @@ pub fn prepare_run(root: &Path, args: &[String]) -> Result<PreparedRun, String> 
         ServiceHost::start(ServiceOptions::new(root.to_path_buf())).map_err(|e| e.to_string())?;
     #[cfg(windows)]
     if !skip_panel {
-        let _ = crate::platform::windows::spawn_tray_process();
+        let _ = crate::platform::windows::spawn_tray_process(root);
     }
     Ok(PreparedRun { host, skip_panel })
 }
@@ -90,7 +90,7 @@ fn spec_from_args(args: &[String]) -> Result<Option<WorkerSpec>, String> {
                 i += 1;
                 adapter_id = args.get(i).cloned().unwrap_or_default();
             }
-            "--allow-loopback" | "--no-panel" => {
+            "--allow-loopback" | "--no-panel" | "--background" => {
                 if args[i] == "--allow-loopback" {
                     allow_loopback = true;
                 }
@@ -277,12 +277,16 @@ fn start_detached(root: &Path, args: &[String]) -> Result<(), String> {
     } else {
         root.to_path_buf()
     };
+    let forwarded_args: Vec<&String> = args
+        .iter()
+        .filter(|arg| arg.as_str() != "--background")
+        .collect();
     let mut cmd = Command::new(&layout.program_path);
     cmd.arg("service")
         .arg("run")
         .arg("--state-dir")
         .arg(root)
-        .args(args)
+        .args(&forwarded_args)
         .env("ATLINK_STATE_DIR", root)
         .current_dir(&cwd)
         .stdin(Stdio::null())

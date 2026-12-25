@@ -1026,6 +1026,7 @@
       <button type="button" data-view="update">
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M13.2 8A5.2 5.2 0 1 1 11.7 4.3M13.2 2.8V5.5H10.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
         状态与更新
+        <span class="tab-badge" id="update-nav-badge" hidden>新</span>
       </button>
     </nav>
 
@@ -1147,6 +1148,15 @@
               </div>
             </div>
             <div class="folder-chip" id="update-notes" hidden style="font-family: var(--font-sans); margin-bottom: 0.7rem;"></div>
+            <ul class="list-rows" style="margin-bottom: 0.7rem;">
+              <li class="list-row">
+                <div class="list-row-main">
+                  <div class="list-row-title">自动更新</div>
+                  <p class="hint" id="auto-update-hint" style="margin: 0.15rem 0 0;">启动时与每 24 小时后台自动检查。关闭时仅提醒你手动更新；开启后，在所有助手空闲时自动下载校验并切换重启。</p>
+                </div>
+                <input type="checkbox" switch id="auto-update-toggle" aria-label="自动更新">
+              </li>
+            </ul>
             <p class="note" style="margin-top: 0;">所有更新必须经过离线 Ed25519 签名与哈希校验；如果更新中断或校验失败，会停在这里并保留当前版本，绝不会声称已经安装。</p>
           </div>
 
@@ -1327,6 +1337,8 @@
         account: "a***@example.com",
         version: "",
         updateJournal: null,
+        autoUpdate: false,
+        updateCheck: null,
         bound: false,
         paused: false,
         online: false,
@@ -1517,6 +1529,46 @@
         );
       } else {
         stagePill.hidden = true;
+      }
+      renderUpdateCheck();
+    }
+
+    function formatCheckedTime(ms) {
+      if (!ms) return "";
+      const d = new Date(ms);
+      const pad = (n) => String(n).padStart(2, "0");
+      return pad(d.getHours()) + ":" + pad(d.getMinutes());
+    }
+
+    function renderUpdateCheck() {
+      const toggle = $("auto-update-toggle");
+      if (toggle) toggle.checked = !!state.autoUpdate;
+      const check = state.updateCheck;
+      const badge = $("update-nav-badge");
+      if (check && check.available && check.version) {
+        pendingUpdateVersion = check.version;
+        if (badge) badge.hidden = false;
+        $("apply-update").hidden = false;
+        $("apply-update").textContent = "立即更新至 v" + check.version;
+        $("update-line").textContent = state.autoUpdate
+          ? ("发现可用版本 v" + check.version + "。已开启自动更新，将在助手空闲后自动升级；也可立即更新。")
+          : ("发现可用版本 v" + check.version + "。点击右侧「立即更新」确认后将自动校验并切换。");
+        if (check.notes) {
+          $("update-notes").hidden = false;
+          $("update-notes").textContent = "更新内容：" + check.notes;
+        } else {
+          $("update-notes").hidden = true;
+        }
+        return;
+      }
+      if (badge) badge.hidden = true;
+      if (check && check.checkedAtMs && !awaitingRestart) {
+        pendingUpdateVersion = "";
+        $("apply-update").hidden = true;
+        $("update-notes").hidden = true;
+        const when = formatCheckedTime(check.checkedAtMs);
+        $("update-line").textContent = formatUpdateReason(check.reason || "", check.notes || "")
+          + (when ? ("（上次检查 " + when + " · 每 24 小时自动检查）") : "");
       }
     }
 
@@ -1855,17 +1907,28 @@
       showToast(enabled ? ("已开启 " + item.label) : ("已关闭 " + item.label));
     }
 
-    async function control(op, instanceKey, updateAction) {
+    async function control(op, instanceKey, updateAction, extraQuery) {
       if (!LIVE) {
         if (op === "pause") { state.paused = !instanceKey; }
         if (op === "start") { state.paused = false; }
+        if (op === "update" && updateAction === "setAutoUpdate") {
+          state.autoUpdate = !!extraQuery?.autoUpdate;
+          render();
+          showToast(state.autoUpdate ? "已开启自动更新（演示）" : "已关闭自动更新（演示）");
+          return true;
+        }
         render();
         showToast(op === "pause" ? "已暂停全部助手" : "已恢复运行");
         return true;
       }
       let url = "/control?op=" + encodeURIComponent(op);
       if (instanceKey) url += "&instanceKey=" + encodeURIComponent(instanceKey);
-      if (op === "update") url += "&action=" + encodeURIComponent(updateAction || "check");
+      if (op === "update") {
+        url += "&action=" + encodeURIComponent(updateAction || "check");
+        if (extraQuery && typeof extraQuery.autoUpdate === "boolean") {
+          url += "&autoUpdate=" + String(extraQuery.autoUpdate);
+        }
+      }
       const res = await fetch(url, { method: "POST", headers: writeHeaders() });
       const data = await res.json().catch(() => ({}));
       if (res.status === 409) { askRefresh(); return false; }
@@ -1903,6 +1966,12 @@
     }
 
     function showUpdate(result) {
+      if (result.updated === true && typeof result.autoUpdate === "boolean") {
+        state.autoUpdate = result.autoUpdate;
+        renderUpdateCheck();
+        showToast(result.autoUpdate ? "已开启自动更新（空闲时静默升级）" : "已关闭自动更新（有更新仅提醒）");
+        return;
+      }
       const installed = result.installed === true;
       const available = result.available === true;
       const started = result.started === true;
@@ -1919,7 +1988,18 @@
       }
       if (available) {
         pendingUpdateVersion = result.version || "";
-        $("update-line").textContent = "发现可用版本 v" + pendingUpdateVersion + "。点击右侧「立即更新」确认后将自动校验并切换。";
+        state.updateCheck = {
+          checkedAtMs: Date.now(),
+          available: true,
+          version: pendingUpdateVersion,
+          reason: result.reason || "complete",
+          notes: result.notes || ""
+        };
+        const badge = $("update-nav-badge");
+        if (badge) badge.hidden = false;
+        $("update-line").textContent = state.autoUpdate
+          ? ("发现可用版本 v" + pendingUpdateVersion + "。已开启自动更新，将在助手空闲后自动升级；也可立即更新。")
+          : ("发现可用版本 v" + pendingUpdateVersion + "。点击右侧「立即更新」确认后将自动校验并切换。");
         $("apply-update").hidden = false;
         $("apply-update").textContent = "立即更新至 v" + pendingUpdateVersion;
         if (result.notes) {
@@ -1931,6 +2011,15 @@
         showToast("发现可用新版本 v" + pendingUpdateVersion);
       } else {
         pendingUpdateVersion = "";
+        state.updateCheck = {
+          checkedAtMs: Date.now(),
+          available: false,
+          version: null,
+          reason: result.reason || "",
+          notes: result.notes || ""
+        };
+        const badge = $("update-nav-badge");
+        if (badge) badge.hidden = true;
         $("apply-update").hidden = true;
         $("update-notes").hidden = true;
         $("update-line").textContent = formatUpdateReason(result.reason || "", result.notes || "");
@@ -1975,6 +2064,8 @@
       state.disconnected = false;
       state.version = snap.version || state.version;
       state.updateJournal = snap.update || null;
+      state.autoUpdate = !!snap.autoUpdate;
+      state.updateCheck = snap.updateCheck || null;
       if (!initialVersion && state.version) initialVersion = state.version;
       if (initialVersion && state.version && state.version !== initialVersion) {
         showToast("已升级到 v" + state.version + "，正在刷新页面…");
@@ -2180,6 +2271,13 @@
         return;
       }
       await control("update", "", "check");
+    };
+    $("auto-update-toggle").onchange = async (event) => {
+      const enabled = !!event.target.checked;
+      const ok = await control("update", "", "setAutoUpdate", { autoUpdate: enabled });
+      if (!ok) {
+        event.target.checked = !!state.autoUpdate;
+      }
     };
     $("apply-update").onclick = () => {
       if (!pendingUpdateVersion) return;

@@ -103,8 +103,11 @@ impl ServiceHost {
         let shared = Arc::new(Mutex::new(self));
         let host = shared.lock().expect("host");
         let server = bind_user_ipc(&host.root, host.lock.as_ref().expect("instance lock"))?;
+        let checker_root = host.root.clone();
+        let checker_stop = Arc::clone(&host.quit);
         drop(host);
         spawn_supervisor(Arc::clone(&shared));
+        crate::update::spawn_periodic_update_checker(checker_root, checker_stop);
         ipc_loop(&server, Arc::clone(&shared));
         let mut host = shared.lock().expect("host");
         host.stop_all("service_stop");
@@ -188,6 +191,8 @@ impl ServiceHost {
                 "managementUrl": management_url(),
                 "drainNegotiated": snapshot_drain_negotiated(&self.root, &instances),
                 "inFlight": snapshot_in_flight(&self.root, &instances),
+                "autoUpdate": crate::update::load_update_prefs(&self.root).auto_update,
+                "updateCheck": crate::update::update_check_snapshot(&self.root, env!("CARGO_PKG_VERSION")),
             }),
         )
     }

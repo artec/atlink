@@ -37,6 +37,17 @@ const root = resolve(import.meta.dir, "..");
 const registry = "https://registry.npmjs.org/";
 const defaultManifestUrl = "https://cdn.artec.net/atlink/latest.json";
 const main = "@artec/atlink";
+const DEFAULT_MACOS_SIGNING_IDENTITY =
+  "Developer ID Application: Artec Inc. (VJUBRKV7K9)";
+const MACOS_BUNDLE_ID = "cn.at.atlink";
+const MACOS_APP_REQUIRED_FILES = [
+  "package.json",
+  "bin/atlink",
+  "bin/ATLink.app/Contents/Info.plist",
+  "bin/ATLink.app/Contents/MacOS/ATLink",
+  "bin/ATLink.app/Contents/Resources/ATLink.icns",
+  "bin/ATLink.app/Contents/_CodeSignature/CodeResources",
+];
 const platforms = {
   "darwin-arm64": "aarch64-apple-darwin",
   "darwin-x64": "x86_64-apple-darwin",
@@ -159,6 +170,8 @@ function build(platform: string, target: string) {
     "atlink",
   ];
   const env = { ...process.env, CARGO_TARGET_DIR: join(root, "target") };
+  delete env.APPLE_SIGNING_IDENTITY;
+  delete env.ATLINK_APPLE_SIGNING_IDENTITY;
   if (platform === "linux-x64") {
     const image = process.env.ATLINK_LINUX_IMAGE || "rust:1.98.0-bookworm";
     const cache = process.env.CARGO_HOME || join(process.env.HOME!, ".cargo");
@@ -222,7 +235,220 @@ function pack(version: string, out: string) {
   }
 }
 
+export function resolveMacosSigningIdentity(
+  env: NodeJS.ProcessEnv = process.env,
+) {
+  const identity =
+    env.ATLINK_APPLE_SIGNING_IDENTITY?.trim() ||
+    env.APPLE_SIGNING_IDENTITY?.trim() ||
+    DEFAULT_MACOS_SIGNING_IDENTITY;
+  const allowAdhoc = env.ATLINK_ALLOW_ADHOC_SIGN === "1";
+  if (identity === "-" && !allowAdhoc) {
+    throw Error("正式发布禁止使用 ad-hoc（-）临时签名");
+  }
+  const teamMatch = identity.match(/\(([A-Z0-9]{10})\)\s*$/);
+  return { identity, teamId: teamMatch?.[1] ?? null, adhoc: identity === "-" };
+}
+
+export function renderMacosAppInfoPlist(version: string) {
+  const safeVersion = version.replace(/[&<>"']/g, "");
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key>
+  <string>ATLink</string>
+  <key>CFBundleDisplayName</key>
+  <string>ATLink</string>
+  <key>CFBundleIdentifier</key>
+  <string>${MACOS_BUNDLE_ID}</string>
+  <key>CFBundleExecutable</key>
+  <string>ATLink</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleIconFile</key>
+  <string>ATLink</string>
+  <key>CFBundleShortVersionString</key>
+  <string>${safeVersion}</string>
+  <key>CFBundleVersion</key>
+  <string>${safeVersion}</string>
+  <key>LSUIElement</key>
+  <true/>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+  <key>LSMinimumSystemVersion</key>
+  <string>12.0</string>
+</dict>
+</plist>
+`;
+}
+
+export function verifyCodesignInfo(
+  details: string,
+  expected: { teamId: string | null; adhoc: boolean; identifier: string },
+) {
+  if (!details.includes(`Identifier=${expected.identifier}`)) {
+    throw Error(`签名 Identifier 不匹配（期望 ${expected.identifier}）`);
+  }
+  if (!/\bflags=.*\bruntime\b/.test(details)) {
+    throw Error("签名缺少 Hardened Runtime（--options runtime）");
+  }
+  if (!expected.adhoc) {
+    if (!details.includes("Authority=Developer ID Application:")) {
+      throw Error("签名不是正式 Developer ID Application 证书");
+    }
+    if (details.includes("TeamIdentifier=not set")) {
+      throw Error("签名缺少 TeamIdentifier");
+    }
+    if (
+      expected.teamId &&
+      !details.includes(`TeamIdentifier=${expected.teamId}`)
+    ) {
+      throw Error(`签名 TeamIdentifier 不匹配（期望 ${expected.teamId}）`);
+    }
+  }
+}
+
+function codesignDetails(targetPath: string) {
+  const res = spawnSync("codesign", ["-dvvv", targetPath], {
+    encoding: "utf8",
+    stdio: ["inherit", "pipe", "pipe"],
+  });
+  if (res.error) throw res.error;
+  if (res.status !== 0) {
+    throw Error(`codesign -dvvv 失败：${res.stderr?.trim() || targetPath}`);
+  }
+  return `${res.stdout ?? ""}\n${res.stderr ?? ""}`;
+}
+
+function signAndVerifyMacosArtifact(
+  targetPath: string,
+  signing: { identity: string; teamId: string | null; adhoc: boolean },
+) {
+  const args = [
+    "--force",
+    "--options",
+    "runtime",
+    ...(signing.adhoc ? [] : ["--timestamp"]),
+    "--identifier",
+    MACOS_BUNDLE_ID,
+    "--sign",
+    signing.identity,
+    targetPath,
+  ];
+  run(["codesign", ...args]);
+  run(["codesign", "--verify", "--deep", "--strict", targetPath]);
+  verifyCodesignInfo(codesignDetails(targetPath), {
+    teamId: signing.teamId,
+    adhoc: signing.adhoc,
+    identifier: MACOS_BUNDLE_ID,
+  });
+}
+
+function buildMacosAppBundle(
+  binDir: string,
+  platform: string,
+  version: string,
+) {
+  const arch = platform.endsWith("arm64") ? "arm64" : "x86_64";
+  const appDir = join(binDir, "ATLink.app");
+  const contents = join(appDir, "Contents");
+  const macosDir = join(contents, "MacOS");
+  const resourcesDir = join(contents, "Resources");
+  mkdirSync(macosDir, { recursive: true });
+  mkdirSync(resourcesDir, { recursive: true });
+
+  const stubSrc = join(root, "crates/atlink-cli/macos/atlink_launcher.c");
+  const stubBin = join(macosDir, "ATLink");
+  run([
+    "clang",
+    "-arch",
+    arch,
+    "-O2",
+    "-mmacosx-version-min=12.0",
+    "-Wall",
+    "-Wextra",
+    "-Werror",
+    stubSrc,
+    "-o",
+    stubBin,
+  ]);
+  chmodSync(stubBin, 0o755);
+  copyFileSync(
+    join(root, "crates/atlink-cli/assets/ATLink.icns"),
+    join(resourcesDir, "ATLink.icns"),
+  );
+  chmodSync(join(resourcesDir, "ATLink.icns"), 0o644);
+  writeFileSync(join(contents, "Info.plist"), renderMacosAppInfoPlist(version));
+  chmodSync(join(contents, "Info.plist"), 0o644);
+  return appDir;
+}
+
+function notarizeMacosAppIfConfigured(appDir: string, stage: string) {
+  const profile = process.env.ATLINK_NOTARY_PROFILE?.trim();
+  if (!profile) {
+    console.log(
+      "提示：已用 Developer ID 正式签名；如需公证，可设置 ATLINK_NOTARY_PROFILE=<profile>",
+    );
+    return;
+  }
+  const zipPath = join(stage, `ATLink-notary-${Date.now()}.zip`);
+  try {
+    run(["ditto", "-c", "-k", "--keepParent", appDir, zipPath]);
+    run([
+      "xcrun",
+      "notarytool",
+      "submit",
+      zipPath,
+      "--keychain-profile",
+      profile,
+      "--wait",
+    ]);
+    run(["xcrun", "stapler", "staple", appDir]);
+    run(["spctl", "--assess", "--type", "exec", "--verbose", appDir]);
+  } finally {
+    rmSync(zipPath, { force: true });
+  }
+}
+
+function verifyPackedMacosTarball(tarball: string, stage: string) {
+  const checkDir = mkdtempSync(join(stage, "sigcheck-"));
+  try {
+    run(["tar", "-xzf", tarball, "-C", checkDir]);
+    const unpackedBin = join(checkDir, "package/bin/atlink");
+    const unpackedApp = join(checkDir, "package/bin/ATLink.app");
+    const unpackedStub = join(unpackedApp, "Contents/MacOS/ATLink");
+    run(["codesign", "--verify", "--deep", "--strict", unpackedBin]);
+    run(["codesign", "--verify", "--deep", "--strict", unpackedApp]);
+    const checkExec = (filePath: string) => {
+      const mode = run(["stat", "-f", "%Lp", filePath], true);
+      if ((parseInt(mode, 8) & 0o111) === 0) {
+        throw Error(`打包后缺少可执行权限：${filePath} (${mode})`);
+      }
+    };
+    checkExec(unpackedBin);
+    checkExec(unpackedStub);
+  } finally {
+    rmSync(checkDir, { recursive: true, force: true });
+  }
+}
+
+export function selftestLauncherEnv(
+  baseEnv: NodeJS.ProcessEnv,
+  isolatedHome: string,
+): NodeJS.ProcessEnv {
+  return {
+    ...baseEnv,
+    ATLINK_BIN_PATH: "",
+    ATLINK_STATE_DIR: join(isolatedHome, ".atlink"),
+    ATLINK_PROGRAM_DIR: "",
+    HOME: isolatedHome,
+    USERPROFILE: isolatedHome,
+  };
+}
+
 function stagePackages(version: string, stage: string) {
+  const macosSigning = resolveMacosSigningIdentity();
   for (const [platform, target] of Object.entries(platforms)) {
     const source = build(platform, target);
     const name = main + "-" + platform;
@@ -245,18 +471,31 @@ function stagePackages(version: string, stage: string) {
           ? /Mach-O.*arm64/
           : /Mach-O.*x86_64/;
     if (!format.test(info)) throw Error("二进制平台不匹配 " + info);
+    if (platform.startsWith("darwin-")) {
+      console.log("→ 签名与打包", platform, "ATLink.app");
+      signAndVerifyMacosArtifact(bin, macosSigning);
+      const appDir = buildMacosAppBundle(join(dir, "bin"), platform, version);
+      signAndVerifyMacosArtifact(appDir, macosSigning);
+      notarizeMacosAppIfConfigured(appDir, stage);
+    }
   }
   const launcher = join(stage, main);
   mkdirSync(launcher);
   for (const f of ["package.json", "cli.mjs", "README.md", "update-verify.mjs"])
     copyFileSync("npm/" + main + "/" + f, join(launcher, f));
   chmodSync(join(launcher, "cli.mjs"), 0o755);
-  const actual = run(
-    ["node", join(launcher, "cli.mjs"), "--version"],
-    true,
-    root,
-    { ...process.env, ATLINK_BIN_PATH: "" },
-  );
+  const selftestHome = mkdtempSync(join(stage, ".selftest-home-"));
+  let actual = "";
+  try {
+    actual = run(
+      ["node", join(launcher, "cli.mjs"), "--version"],
+      true,
+      root,
+      selftestLauncherEnv(process.env, selftestHome),
+    );
+  } finally {
+    rmSync(selftestHome, { recursive: true, force: true });
+  }
   if (actual !== "atlink " + version) throw Error("启动器版本异常 " + actual);
 }
 
@@ -276,17 +515,25 @@ function buildPackages(version: string, out: string, stage: string) {
         ],
         true,
         join(stage, name),
+        { ...process.env, COPYFILE_DISABLE: "1" },
       ),
     );
     const file = filename(name, version);
+    const isDarwin = name.includes("darwin-");
     const files =
       name === main
         ? LAUNCHER_PACK_FILES
-        : [
-            "package.json",
-            name.includes("win32") ? "bin/atlink.exe" : "bin/atlink",
-          ];
+        : isDarwin
+          ? MACOS_APP_REQUIRED_FILES
+          : [
+              "package.json",
+              name.includes("win32") ? "bin/atlink.exe" : "bin/atlink",
+            ];
+    const hasJunk = pkg.files.some((f: { path: string }) =>
+      /(^|\/)(\._.*|__MACOSX|\.DS_Store)$/.test(f.path),
+    );
     if (
+      hasJunk ||
       pkg.filename !== file ||
       pkg.files.length !== files.length ||
       !files.every((path) =>
@@ -297,6 +544,9 @@ function buildPackages(version: string, out: string, stage: string) {
       pkg.integrity !== integrity(join(stage, file))
     )
       throw Error("打包校验失败 " + name);
+    if (isDarwin) {
+      verifyPackedMacosTarball(join(stage, file), stage);
+    }
     hashes[name] = pkg.integrity;
     console.log("✓", file);
   }

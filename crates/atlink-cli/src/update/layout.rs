@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 
 pub const CURRENT_FILE: &str = "current";
 pub const PREVIOUS_FILE: &str = "previous";
-pub const LAUNCHER_NAME: &str = "launcher";
+pub const LAUNCHER_NAME: &str = "ATLink";
+pub const MACOS_APP_NAME: &str = "ATLink.app";
 
 #[derive(Debug, Clone)]
 pub struct ProgramLayout {
@@ -107,10 +108,42 @@ pub fn is_versioned_binary(path: &Path) -> bool {
 pub fn launcher_path(layout: &ProgramLayout) -> PathBuf {
     let unix = layout.program_dir.join(LAUNCHER_NAME);
     if cfg!(windows) {
-        layout.program_dir.join("launcher.exe")
+        layout.program_dir.join("ATLink.exe")
     } else {
         unix
     }
+}
+
+#[cfg(target_os = "macos")]
+pub fn macos_app_path(layout: &ProgramLayout) -> PathBuf {
+    layout.program_dir.join(MACOS_APP_NAME)
+}
+
+#[cfg(target_os = "macos")]
+pub fn macos_app_executable_path(layout: &ProgramLayout) -> PathBuf {
+    macos_app_path(layout)
+        .join("Contents")
+        .join("MacOS")
+        .join("ATLink")
+}
+
+/// 解析首选启动入口：macOS 上优先使用已安装签名 `ATLink.app/Contents/MacOS/ATLink`，否则回退真名 `ATLink`。
+pub fn preferred_launcher_path(layout: &ProgramLayout) -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        let app_exe = macos_app_executable_path(layout);
+        if is_runnable_file(&app_exe) {
+            return app_exe;
+        }
+    }
+    launcher_path(layout)
+}
+
+#[cfg(target_os = "macos")]
+fn is_runnable_file(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    fs::symlink_metadata(path)
+        .is_ok_and(|meta| meta.is_file() && (meta.permissions().mode() & 0o111 != 0))
 }
 
 pub fn current_is_runnable(layout: &ProgramLayout, host: super::platform::HostTarget) -> bool {

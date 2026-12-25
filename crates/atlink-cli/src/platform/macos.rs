@@ -142,18 +142,107 @@ pub fn is_login_start_enabled_in(home: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// 查询当前用户的 macOS 登录时启动状态。
+/// 判断是否处于 `ATLINK_PLATFORM_HOME` 隔离模式（隔离测试不调用真实 `launchctl`）。
+fn is_login_start_isolated() -> bool {
+    std::env::var_os(super::PLATFORM_HOME_ENV)
+        .map(|v| !v.to_string_lossy().trim().is_empty())
+        .unwrap_or(false)
+}
+
+/// 解析 `launchctl print-disabled gui/<uid>` 输出中的标签状态：
+/// 返回 `Some(true)` 表示用户在系统设置中禁用了后台项，`Some(false)` 表示启用，`None` 表示未记录。
+pub fn parse_launchd_disabled(output: &str, label: &str) -> Option<bool> {
+    let needle = format!("\"{label}\"");
+    for line in output.lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed.strip_prefix(&needle) else {
+            continue;
+        };
+        let Some(value) = rest.trim_start().strip_prefix("=>") else {
+            continue;
+        };
+        return match value.trim() {
+            "disabled" | "true" => Some(true),
+            "enabled" | "false" => Some(false),
+            _ => None,
+        };
+    }
+    None
+}
+
+/// 查询当前用户的 macOS 登录时启动状态；非隔离模式下同步核验 `launchctl` 禁用标记。
 pub fn is_login_start_enabled() -> bool {
-    login_start_home().is_some_and(|home| is_login_start_enabled_in(&home))
+    let Some(home) = login_start_home() else {
+        return false;
+    };
+    if !is_login_start_enabled_in(&home) {
+        return false;
+    }
+    if is_login_start_isolated() {
+        return true;
+    }
+    !query_launchd_disabled(LAUNCH_AGENT_LABEL).unwrap_or(false)
+}
+
+fn query_launchd_disabled(label: &str) -> Option<bool> {
+    let uid = current_uid();
+    let domain = format!("gui/{uid}");
+    let out = std::process::Command::new("/bin/launchctl")
+        .args(["print-disabled", &domain])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    parse_launchd_disabled(&text, label)
+}
+
+/// 借鉴 `cc-switch` 的 `.app` bundle 路径归一化思路：
+/// 若传入路径位于 `program/` 或其 `versions/<ver>/...` 子目录下，且同级存在可执行的
+/// `ATLink.app/Contents/MacOS/ATLink`，则统一归一到已签名 `.app` 入口，防止升级后锁死旧版本
+/// 或在系统设置「登录项」里退回显示裸二进制名。
+pub fn resolve_stable_macos_launcher(launcher_path: &Path) -> PathBuf {
+    let text = launcher_path.to_string_lossy();
+    if text.ends_with(".app/Contents/MacOS/ATLink") {
+        return launcher_path.to_path_buf();
+    }
+    let program_dir = if let Some(idx) = text.find("/versions/") {
+        Some(PathBuf::from(&text[..idx]))
+    } else {
+        launcher_path.parent().map(Path::to_path_buf)
+    };
+    if let Some(dir) = program_dir {
+        let app_exe = dir
+            .join(SHORTCUT_APP_NAME)
+            .join("Contents")
+            .join("MacOS")
+            .join("ATLink");
+        if is_executable_regular_file(&app_exe) {
+            return app_exe;
+        }
+    }
+    launcher_path.to_path_buf()
+}
+
+fn is_executable_regular_file(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::symlink_metadata(path)
+            .is_ok_and(|meta| meta.is_file() && (meta.permissions().mode() & 0o111 != 0))
+    }
+    #[cfg(not(unix))]
+    {
+        path.is_file()
+    }
 }
 
 /// 为当前用户切换 macOS 登录时启动。不会重复拉起当前已运行的服务进程。
 pub fn set_login_start(config_root: &Path, enable: bool) -> Result<bool> {
     let home = login_start_home()
         .ok_or_else(|| ControlError::new("home_unavailable", "无法定位当前用户目录"))?;
-    let sync_launchctl = std::env::var_os(super::PLATFORM_HOME_ENV)
-        .map(|v| v.to_string_lossy().trim().is_empty())
-        .unwrap_or(true);
+    let sync_launchctl = !is_login_start_isolated();
     let launcher = crate::runtime::layout_for(config_root).program_path;
     set_login_start_in(&home, config_root, &launcher, enable, sync_launchctl)
 }
@@ -167,16 +256,18 @@ pub fn set_login_start_in(
     sync_launchctl: bool,
 ) -> Result<bool> {
     let plist_path = launch_agent_path_in(home);
-    if !enable {
-        remove_if_exists(&plist_path)?;
-        return Ok(false);
-    }
     let abs_root = config_root
         .canonicalize()
         .unwrap_or_else(|_| config_root.to_path_buf());
-    let abs_launcher = launcher_path
+    if !enable {
+        remove_if_exists(&plist_path)?;
+        mark_record_login_start(&abs_root, false);
+        return Ok(false);
+    }
+    let normalized_launcher = resolve_stable_macos_launcher(launcher_path);
+    let abs_launcher = normalized_launcher
         .canonicalize()
-        .unwrap_or_else(|_| launcher_path.to_path_buf());
+        .unwrap_or(normalized_launcher);
     let spec = InstallSpec {
         launcher_path: abs_launcher.to_string_lossy().into_owned(),
         config_root: abs_root.to_string_lossy().into_owned(),
@@ -516,20 +607,39 @@ fn paths_equal(left: &Path, right: &Path) -> bool {
 }
 
 fn write_launch_agent(path: &Path, spec: &InstallSpec) -> Result<()> {
+    use std::io::Write;
     let parent = path
         .parent()
         .ok_or_else(|| ControlError::new("launch_agent", "LaunchAgent 路径缺少父目录"))?;
     fs::create_dir_all(parent).map_err(io_err("launch_agent_dir"))?;
     let tmp = parent.join(format!(".{LAUNCH_AGENT_FILE}.tmp.{}", std::process::id()));
     let content = render_launch_agent_plist(spec);
-    fs::write(&tmp, content.as_bytes()).map_err(io_err("launch_agent_write"))?;
+    let write_res = (|| -> std::io::Result<()> {
+        let mut file = fs::File::create(&tmp)?;
+        file.write_all(content.as_bytes())?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(ControlError::new("launch_agent_write", err.to_string()));
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o644))
-            .map_err(io_err("launch_agent_mode"))?;
+        if let Err(err) = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o644)) {
+            let _ = fs::remove_file(&tmp);
+            return Err(ControlError::new("launch_agent_mode", err.to_string()));
+        }
     }
-    fs::rename(&tmp, path).map_err(io_err("launch_agent_rename"))
+    if let Err(err) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(ControlError::new("launch_agent_rename", err.to_string()));
+    }
+    if let Ok(dir) = fs::File::open(parent) {
+        let _ = dir.sync_all();
+    }
+    Ok(())
 }
 
 fn render_launch_agent_plist(spec: &InstallSpec) -> String {
@@ -544,6 +654,8 @@ fn render_launch_agent_plist(spec: &InstallSpec) -> String {
          <dict>\n\
          \x20 <key>Label</key>\n\
          \x20 <string>{LAUNCH_AGENT_LABEL}</string>\n\
+         \x20 <key>AssociatedBundleIdentifiers</key>\n\
+         \x20 <string>{LAUNCH_AGENT_LABEL}</string>\n\
          \x20 <key>ProgramArguments</key>\n\
          \x20 <array>\n\
          \x20   <string>{launcher}</string>\n\
@@ -552,6 +664,8 @@ fn render_launch_agent_plist(spec: &InstallSpec) -> String {
          \x20 </array>\n\
          \x20 <key>WorkingDirectory</key>\n\
          \x20 <string>{config_root}</string>\n\
+         \x20 <key>LimitLoadToSessionType</key>\n\
+         \x20 <string>Aqua</string>\n\
          \x20 <key>RunAtLoad</key>\n\
          \x20 <{run_at_load}/>\n\
          \x20 <key>KeepAlive</key>\n\
@@ -559,6 +673,8 @@ fn render_launch_agent_plist(spec: &InstallSpec) -> String {
          \x20   <key>SuccessfulExit</key>\n\
          \x20   <false/>\n\
          \x20 </dict>\n\
+         \x20 <key>ThrottleInterval</key>\n\
+         \x20 <integer>10</integer>\n\
          \x20 <key>ProcessType</key>\n\
          \x20 <string>Background</string>\n\
          \x20 <key>EnvironmentVariables</key>\n\
@@ -628,6 +744,23 @@ fn save_record(config_root: &Path, spec: &InstallSpec) -> Result<()> {
     let bytes = serde_json::to_vec_pretty(&record)
         .map_err(|e| ControlError::new("install_record", e.to_string()))?;
     fs::write(record_path(config_root), bytes).map_err(io_err("install_record"))
+}
+
+fn mark_record_login_start(config_root: &Path, login_start: bool) {
+    let path = record_path(config_root);
+    let Ok(bytes) = fs::read(&path) else {
+        return;
+    };
+    let Ok(mut record) = serde_json::from_slice::<InstallRecord>(&bytes) else {
+        return;
+    };
+    if record.login_start == login_start {
+        return;
+    }
+    record.login_start = login_start;
+    if let Ok(next) = serde_json::to_vec_pretty(&record) {
+        let _ = fs::write(&path, next);
+    }
 }
 
 fn load_record_login_start(spec: Option<&InstallSpec>) -> Option<bool> {
@@ -730,10 +863,12 @@ fn xml_escape(value: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
+        .replace('\'', "&apos;")
 }
 
 fn xml_unescape(value: &str) -> String {
     value
+        .replace("&apos;", "'")
         .replace("&quot;", "\"")
         .replace("&gt;", ">")
         .replace("&lt;", "<")
@@ -1040,6 +1175,9 @@ mod tests {
         assert!(is_login_start_enabled_in(&home));
         let plist = fs::read_to_string(launch_agent_path_in(&home)).unwrap();
         assert!(plist.contains("<key>RunAtLoad</key>\n  <true/>"));
+        assert!(plist.contains("<key>AssociatedBundleIdentifiers</key>"));
+        assert!(plist.contains("<key>LimitLoadToSessionType</key>\n  <string>Aqua</string>"));
+        assert!(plist.contains("<key>ThrottleInterval</key>\n  <integer>10</integer>"));
         assert!(plist.contains("<string>service</string>"));
         assert!(plist.contains("<string>run</string>"));
         assert!(plist.contains(&state.canonicalize().unwrap().to_string_lossy().to_string()));
@@ -1049,10 +1187,61 @@ mod tests {
         assert!(!is_login_start_enabled_in(&home));
         assert!(!launch_agent_path_in(&home).exists());
         assert!(state.join("keep.txt").exists());
+        let saved: InstallRecord =
+            serde_json::from_slice(&fs::read(record_path(&state)).unwrap()).unwrap();
+        assert!(!saved.login_start);
 
         let bad_launcher = PathBuf::from("/tmp/npm-cache/_npx/atlink");
         let err = set_login_start_in(&home, &state, &bad_launcher, true, false).unwrap_err();
         assert_eq!(err.code, "unstable_launcher");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn parse_launchd_disabled_matches_system_settings_override() {
+        let sample = "\n\tdisabled services = {\n\t\t\"cn.at.atlink\" => disabled\n\t\t\"com.ollama.ollama\" => enabled\n\t}\n";
+        assert_eq!(parse_launchd_disabled(sample, "cn.at.atlink"), Some(true));
+        assert_eq!(
+            parse_launchd_disabled(sample, "com.ollama.ollama"),
+            Some(false)
+        );
+        assert_eq!(parse_launchd_disabled(sample, "cn.at.other"), None);
+        assert_eq!(
+            parse_launchd_disabled("\t\"cn.at.atlink\" => true\n", "cn.at.atlink"),
+            Some(true)
+        );
+        assert_eq!(
+            parse_launchd_disabled("\t\"cn.at.atlink\" => false\n", "cn.at.atlink"),
+            Some(false)
+        );
+        // 避免前缀标签误匹配
+        assert_eq!(
+            parse_launchd_disabled("\t\"cn.at.atlink.open\" => disabled\n", "cn.at.atlink"),
+            None
+        );
+    }
+
+    #[test]
+    fn resolve_stable_macos_launcher_prefers_app_bundle_over_versioned_binary() {
+        let root = isolated_root("normalize-app");
+        let prog = root.join("program");
+        let app_exe = prog.join("ATLink.app/Contents/MacOS/ATLink");
+        let ver_bin = prog.join("versions/0.3.2/darwin-arm64/atlink");
+        let plain = prog.join("ATLink");
+        fs::create_dir_all(app_exe.parent().unwrap()).unwrap();
+        fs::create_dir_all(ver_bin.parent().unwrap()).unwrap();
+        fs::write(&app_exe, b"#!/bin/sh\n").unwrap();
+        fs::write(&ver_bin, b"#!/bin/sh\n").unwrap();
+        fs::write(&plain, b"#!/bin/sh\n").unwrap();
+        set_executable(&app_exe).unwrap();
+
+        assert_eq!(resolve_stable_macos_launcher(&ver_bin), app_exe);
+        assert_eq!(resolve_stable_macos_launcher(&plain), app_exe);
+        assert_eq!(resolve_stable_macos_launcher(&app_exe), app_exe);
+
+        // 若单引号路径进 plist，转义与反转义可无损往返
+        let quoted = "O'Brien's Mac";
+        assert_eq!(xml_unescape(&xml_escape(quoted)), quoted);
         let _ = fs::remove_dir_all(&root);
     }
 

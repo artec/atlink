@@ -12,6 +12,9 @@
 //! 路径、ACL、计划任务 XML 与图标计划可在其他宿主编译，便于本机核对内容。
 //! 本文件的隔离测试不代表 Windows 实机验收。
 
+#[path = "windows_tray.rs"]
+pub mod windows_tray;
+
 use crate::control::platform::{InstallSpec, PlatformStatus};
 use crate::control::{ControlError, PANEL_BIND, PANEL_PORT, Result};
 use sha2::{Digest, Sha256};
@@ -324,11 +327,20 @@ pub fn verify_peer_sid(peer_sid: &str, owner_sid: &str) -> Result<()> {
 }
 
 pub fn scheduled_task_xml(spec: &InstallSpec) -> Result<String> {
-    validate_install_spec(spec)?;
-    let command = xml_escape(&spec.launcher_path);
-    let arguments = xml_escape(&task_arguments(&spec.config_root));
-    let workdir = xml_escape(&launcher_workdir(&spec.launcher_path));
-    let enabled = if spec.login_start { "true" } else { "false" };
+    let normalized = InstallSpec {
+        launcher_path: windows_tray::strip_windows_verbatim_prefix(&spec.launcher_path),
+        config_root: windows_tray::strip_windows_verbatim_prefix(&spec.config_root),
+        login_start: spec.login_start,
+    };
+    validate_install_spec(&normalized)?;
+    let command = xml_escape(&normalized.launcher_path);
+    let arguments = xml_escape(&task_arguments(&normalized.config_root));
+    let workdir = xml_escape(&launcher_workdir(&normalized.launcher_path));
+    let enabled = if normalized.login_start {
+        "true"
+    } else {
+        "false"
+    };
     Ok(task_xml_document(&command, &arguments, &workdir, enabled))
 }
 
@@ -428,14 +440,31 @@ pub fn tray_cli_args() -> [&'static str; 2] {
     ["service", "tray"]
 }
 
-/// 非 Windows 宿主也可调用：通知区循环只在 Windows 上启动。
-pub fn run_tray_entry() -> Result<()> {
+/// Windows 后台自启（`--background`）时在进程入口立刻脱离控制台，避免黑窗停留。
+pub fn detach_console_if_background() {
     #[cfg(windows)]
     {
-        tray::run_tray_loop(detect_taskbar_theme())
+        if std::env::args_os().any(|arg| arg == "--background") {
+            unsafe {
+                windows_sys::Win32::System::Console::FreeConsole();
+            }
+        }
+    }
+}
+
+/// 非 Windows 宿主也可调用：通知区循环只在 Windows 上启动。
+pub fn run_tray_entry() -> Result<()> {
+    run_tray_entry_for(&crate::runtime::user_config_root())
+}
+
+pub fn run_tray_entry_for(config_root: &Path) -> Result<()> {
+    #[cfg(windows)]
+    {
+        windows_tray::win32::run_tray_loop_for(config_root)
     }
     #[cfg(not(windows))]
     {
+        let _ = config_root;
         Err(ControlError::new(
             "tray_unsupported",
             "通知区仅在 Windows 上可用",
@@ -973,11 +1002,8 @@ mod runtime {
 
     fn write_utf16_xml(path: &Path) -> Result<()> {
         let utf8 = fs::read_to_string(path).map_err(io_err("windows_task_xml"))?;
-        let mut bytes = vec![0xFF, 0xFE];
-        for unit in utf8.encode_utf16() {
-            bytes.extend_from_slice(&unit.to_le_bytes());
-        }
-        fs::write(path, bytes).map_err(io_err("windows_task_xml"))
+        fs::write(path, windows_tray::task_xml_utf16_bytes(&utf8))
+            .map_err(io_err("windows_task_xml"))
     }
 
     pub fn shell_open_url(url: &str) -> Result<()> {
@@ -1038,8 +1064,10 @@ mod runtime {
         let launcher = platform.install_dir().join(LAUNCHER_FILE_NAME);
         copy_stable_launcher(&launcher)?;
         Ok(InstallSpec {
-            launcher_path: launcher.to_string_lossy().into_owned(),
-            config_root: config_root.to_string_lossy().into_owned(),
+            launcher_path: windows_tray::strip_windows_verbatim_prefix(&launcher.to_string_lossy()),
+            config_root: windows_tray::strip_windows_verbatim_prefix(
+                &config_root.to_string_lossy(),
+            ),
             login_start: true,
         })
     }
@@ -1149,7 +1177,7 @@ mod runtime {
         }
     }
 
-    pub fn spawn_tray_process() -> Result<()> {
+    pub fn spawn_tray_process(config_root: &Path) -> Result<()> {
         use std::os::windows::process::CommandExt;
         use std::process::{Command as ProcCommand, Stdio};
         if tray_spawn_skipped() {
@@ -1159,6 +1187,9 @@ mod runtime {
             std::env::current_exe().map_err(|e| ControlError::new("tray_spawn", e.to_string()))?;
         ProcCommand::new(exe)
             .args(tray_cli_args())
+            .arg("--state-dir")
+            .arg(config_root)
+            .env("ATLINK_STATE_DIR", config_root)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -1214,229 +1245,9 @@ pub use runtime::{
 };
 
 #[cfg(windows)]
-mod tray {
-    use super::*;
-    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-    use windows_sys::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject};
-    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows_sys::Win32::UI::Shell::{
-        NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
-    };
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CS_HREDRAW, CS_VREDRAW, CreateIconIndirect, CreateWindowExW, DefWindowProcW, DestroyIcon,
-        DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetMessageW, GetWindowLongPtrW, HICON,
-        HWND_MESSAGE, ICONINFO, MSG, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
-        SetWindowLongPtrW, TranslateMessage, WM_APP, WM_DESTROY, WM_LBUTTONUP, WNDCLASSW,
-    };
-
-    const TRAY_UID: u32 = 1;
-    const TRAY_CALLBACK: u32 = WM_APP + 16;
-
-    struct TrayState {
-        hwnd: HWND,
-        icon: HICON,
-        slot: TrayIconSlot,
-        taskbar_created: u32,
-        theme: TrayTheme,
-    }
-
-    /// 独立托盘进程入口。退出只移除图标，不结束工作进程。
-    pub fn run_tray_loop(theme: TrayTheme) -> Result<()> {
-        let mut state = Box::new(TrayState {
-            hwnd: 0,
-            icon: 0,
-            slot: TrayIconSlot::new(),
-            taskbar_created: 0,
-            theme,
-        });
-        create_tray_window(&mut state)?;
-        add_tray_icon(&mut state)?;
-        message_loop();
-        remove_tray_icon(&mut state);
-        unsafe {
-            if state.icon != 0 {
-                DestroyIcon(state.icon);
-            }
-            if state.hwnd != 0 {
-                DestroyWindow(state.hwnd);
-            }
-        }
-        Ok(())
-    }
-
-    fn create_tray_window(state: &mut TrayState) -> Result<()> {
-        let class = runtime::wide("ATLinkTray");
-        let title = runtime::wide("ATLink");
-        let hinstance = unsafe { GetModuleHandleW(std::ptr::null()) };
-        let wnd = WNDCLASSW {
-            style: CS_HREDRAW | CS_VREDRAW,
-            lpfnWndProc: Some(tray_wnd_proc),
-            cbClsExtra: 0,
-            cbWndExtra: 0,
-            hInstance: hinstance,
-            hIcon: 0,
-            hCursor: 0,
-            hbrBackground: 0,
-            lpszMenuName: std::ptr::null(),
-            lpszClassName: class.as_ptr(),
-        };
-        unsafe { RegisterClassW(&wnd) };
-        let hwnd = unsafe {
-            CreateWindowExW(
-                0,
-                class.as_ptr(),
-                title.as_ptr(),
-                0,
-                0,
-                0,
-                0,
-                0,
-                HWND_MESSAGE,
-                0,
-                hinstance,
-                std::ptr::null(),
-            )
-        };
-        if hwnd == 0 {
-            return Err(ControlError::new("tray_window", "无法创建通知区消息窗口"));
-        }
-        state.hwnd = hwnd;
-        state.taskbar_created =
-            unsafe { RegisterWindowMessageW(runtime::wide("TaskbarCreated").as_ptr()) };
-        unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, state as *mut TrayState as isize) };
-        Ok(())
-    }
-
-    fn add_tray_icon(state: &mut TrayState) -> Result<()> {
-        if state.slot.visible_count() == 1 {
-            return Ok(());
-        }
-        if state.icon == 0 {
-            state.icon = create_high_contrast_icon(state.theme)?;
-        }
-        let data = notify_data(state);
-        let ok = unsafe { Shell_NotifyIconW(NIM_ADD, &data) };
-        if ok == 0 {
-            return Err(ControlError::new("tray_icon", "无法添加通知区图标"));
-        }
-        state.slot.add();
-        Ok(())
-    }
-
-    fn remove_tray_icon(state: &mut TrayState) {
-        if state.slot.visible_count() == 0 {
-            return;
-        }
-        let data = notify_data(state);
-        unsafe { Shell_NotifyIconW(NIM_DELETE, &data) };
-        state.slot.remove();
-    }
-
-    fn notify_data(state: &TrayState) -> NOTIFYICONDATAW {
-        let mut data: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
-        data.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
-        data.hWnd = state.hwnd;
-        data.uID = TRAY_UID;
-        data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
-        data.uCallbackMessage = TRAY_CALLBACK;
-        data.hIcon = state.icon;
-        let tip = runtime::wide("ATLink");
-        for (i, unit) in tip.iter().take(127).enumerate() {
-            data.szTip[i] = *unit;
-        }
-        data
-    }
-
-    fn create_high_contrast_icon(theme: TrayTheme) -> Result<HICON> {
-        let size = 16i32;
-        let pixels = rgba_to_bgra(&raster_tray_icon(size as u32, theme));
-        let color = unsafe { CreateBitmap(size, size, 1, 32, pixels.as_ptr().cast()) };
-        let mask = unsafe { CreateBitmap(size, size, 1, 1, std::ptr::null()) };
-        if color == 0 || mask == 0 {
-            return Err(ControlError::new("tray_icon", "无法创建高对比图标位图"));
-        }
-        let info = ICONINFO {
-            fIcon: 1,
-            xHotspot: 0,
-            yHotspot: 0,
-            hbmMask: mask,
-            hbmColor: color,
-        };
-        let icon = unsafe { CreateIconIndirect(&info) };
-        unsafe {
-            DeleteObject(color);
-            DeleteObject(mask);
-        }
-        if icon == 0 {
-            Err(ControlError::new("tray_icon", "无法创建高对比 E 图标"))
-        } else {
-            Ok(icon)
-        }
-    }
-
-    fn rgba_to_bgra(rgba: &[u8]) -> Vec<u8> {
-        let mut out = rgba.to_vec();
-        for chunk in out.as_chunks_mut::<4>().0 {
-            chunk.swap(0, 2);
-        }
-        out
-    }
-
-    fn message_loop() {
-        let mut msg: MSG = unsafe { std::mem::zeroed() };
-        unsafe {
-            while GetMessageW(&mut msg, 0, 0, 0) > 0 {
-                TranslateMessage(&msg);
-                DispatchMessageW(&msg);
-            }
-        }
-    }
-
-    unsafe extern "system" fn tray_wnd_proc(
-        hwnd: HWND,
-        msg: u32,
-        wparam: WPARAM,
-        lparam: LPARAM,
-    ) -> LRESULT {
-        let state = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut TrayState;
-        if !state.is_null() {
-            let state = unsafe { &mut *state };
-            if msg == state.taskbar_created && state.taskbar_created != 0 {
-                state.slot.on_explorer_restart();
-                state.slot.remove();
-                let _ = add_tray_icon(state);
-                return 0;
-            }
-            if msg == TRAY_CALLBACK && lparam as u32 == WM_LBUTTONUP {
-                let _ = shell_open_from_tray();
-                return 0;
-            }
-        }
-        if msg == WM_DESTROY {
-            unsafe { PostQuitMessage(0) };
-            return 0;
-        }
-        unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
-    }
-
-    fn shell_open_from_tray() -> Result<()> {
-        let clean = format!("http://{PANEL_BIND}:{PANEL_PORT}/");
-        let url = crate::runtime::try_wake_installed(&crate::runtime::user_config_root())
-            .ok()
-            .flatten()
-            .map(|wake| wake.browser_url())
-            .unwrap_or(clean);
-        runtime::shell_open_url(&url)
-    }
-}
-
-#[cfg(windows)]
-fn detect_taskbar_theme() -> TrayTheme {
-    TrayTheme::LightTaskbar
-}
-
-#[cfg(windows)]
-pub use tray::run_tray_loop;
+pub use windows_tray::win32::{
+    detect_taskbar_theme, is_login_start_enabled, run_tray_loop_for, set_login_start,
+};
 
 #[cfg(test)]
 mod tests {

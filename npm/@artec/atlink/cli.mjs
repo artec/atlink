@@ -61,7 +61,14 @@ function firstExisting(paths) {
 
 /** 定位已安装的稳定程序。记录路径失效时标记 missing，不回落到 npx 缓存去接管。 */
 export function resolveInstalledProgram(env = process.env) {
-  const names = ["launcher", "atlink", "atlink.exe"];
+  const names = [
+    join("ATLink.app", "Contents", "MacOS", "ATLink"),
+    "ATLink",
+    "ATLink.exe",
+    "launcher",
+    "atlink",
+    "atlink.exe",
+  ];
   const programDir = String(env.ATLINK_PROGRAM_DIR || "").trim();
   if (programDir) {
     const found = firstExisting(names.map((name) => join(programDir, name)));

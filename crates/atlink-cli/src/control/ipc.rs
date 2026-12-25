@@ -1,13 +1,17 @@
 //! 用户级本机 IPC。Unix 使用配置根下的受限套接字；Windows 使用当前用户命名管道。
 
-use super::contract::{CONTROL_PROTOCOL, ControlOp, ControlRequest, ControlResponse};
+#[cfg(unix)]
+use super::contract::ControlOp;
+use super::contract::{CONTROL_PROTOCOL, ControlRequest, ControlResponse};
 use super::{ControlError, Result, canonical_config_root, ensure_runtime_dir};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 
 pub const SOCKET_FILE_NAME: &str = "control.sock";
 const MAX_IPC_BYTES: usize = 64 * 1024;
+#[cfg(unix)]
 const IPC_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+#[cfg(unix)]
 const IPC_UPDATE_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(25);
 
 pub fn ipc_socket_path(config_root: &Path) -> Result<PathBuf> {

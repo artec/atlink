@@ -60,6 +60,15 @@ fn write_safe_entry<R: Read>(entry: &mut tar::Entry<'_, R>, dest: &Path) -> Resu
     }
     let mut out = File::create(&target).map_err(|e| UpdateError::new("extract", e.to_string()))?;
     std::io::copy(entry, &mut out).map_err(|e| UpdateError::new("extract", e.to_string()))?;
+    #[cfg(unix)]
+    {
+        // 仅保留安全的 0755/0644 位，严禁保留 setuid/setgid/sticky 位。
+        use std::os::unix::fs::PermissionsExt;
+        let mode = entry.header().mode().unwrap_or(0o644);
+        let safe_mode = if mode & 0o111 != 0 { 0o755 } else { 0o644 };
+        fs::set_permissions(&target, fs::Permissions::from_mode(safe_mode))
+            .map_err(|e| UpdateError::new("extract", e.to_string()))?;
+    }
     Ok(())
 }
 
@@ -143,4 +152,193 @@ pub fn copy_into_version_dir(src: &Path, dest_dir: &Path, host: HostTarget) -> R
     let dest = dest_dir.join(host.binary);
     copy_executable_atomic(src, &dest)?;
     Ok(dest)
+}
+
+/// 在解压目录或二进制同级目录中定位随包分发的 `ATLink.app`。
+pub fn find_macos_app(root: &Path) -> Option<PathBuf> {
+    let candidates = [
+        root.join(super::layout::MACOS_APP_NAME),
+        root.join("bin").join(super::layout::MACOS_APP_NAME),
+        root.join("package")
+            .join("bin")
+            .join(super::layout::MACOS_APP_NAME),
+        root.join("package").join(super::layout::MACOS_APP_NAME),
+    ];
+    candidates
+        .into_iter()
+        .find(|path| is_valid_app_layout(path))
+}
+
+fn is_valid_app_layout(app: &Path) -> bool {
+    let Ok(meta) = fs::symlink_metadata(app) else {
+        return false;
+    };
+    if !meta.is_dir() {
+        return false;
+    }
+    let info = app.join("Contents").join("Info.plist");
+    let exe = app.join("Contents").join("MacOS").join("ATLink");
+    let icns = app.join("Contents").join("Resources").join("ATLink.icns");
+    fs::symlink_metadata(&info).is_ok_and(|m| m.is_file())
+        && fs::symlink_metadata(&exe).is_ok_and(|m| m.is_file())
+        && fs::symlink_metadata(&icns).is_ok_and(|m| m.is_file())
+        && fs::read_to_string(&info)
+            .is_ok_and(|text| text.contains("<string>cn.at.atlink</string>"))
+}
+
+pub fn app_is_signed(app: &Path) -> bool {
+    app.join("Contents")
+        .join("_CodeSignature")
+        .join("CodeResources")
+        .is_file()
+}
+
+/// 校验 macOS `.app` 代码签名完整性（要求 `--deep --strict` 全通过）。
+#[cfg(target_os = "macos")]
+pub fn verify_macos_app_signature(app: &Path) -> Result<()> {
+    let status = std::process::Command::new("/usr/bin/codesign")
+        .args(["--verify", "--deep", "--strict"])
+        .arg(app)
+        .output()
+        .map_err(|e| UpdateError::new("codesign-verify", e.to_string()))?;
+    if !status.status.success() {
+        let stderr = String::from_utf8_lossy(&status.stderr);
+        return Err(UpdateError::new(
+            "invalid-signature",
+            format!("ATLink.app 代码签名校验失败：{}", stderr.trim()),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn verify_macos_app_signature(_app: &Path) -> Result<()> {
+    Ok(())
+}
+
+/// 判断是否需要原子更新目标 `ATLink.app`（比较关键文件字节避免无谓重写触发系统弹窗）。
+fn macos_app_needs_update(src: &Path, dest: &Path) -> bool {
+    if !is_valid_app_layout(dest) {
+        return true;
+    }
+    for rel in [
+        "Contents/Info.plist",
+        "Contents/MacOS/ATLink",
+        "Contents/Resources/ATLink.icns",
+        "Contents/_CodeSignature/CodeResources",
+    ] {
+        let left = fs::read(src.join(rel)).ok();
+        let right = fs::read(dest.join(rel)).ok();
+        if left != right {
+            return true;
+        }
+    }
+    false
+}
+
+/// 原子安装或升级 `ATLink.app`：拒绝符号链接、禁止未签名包覆盖已签名包、先写临时目录再切换并支持回滚。
+pub fn install_macos_app_atomic(src: &Path, dest: &Path, require_signature: bool) -> Result<bool> {
+    if !is_valid_app_layout(src) {
+        return Err(UpdateError::new("missing-app", "源 ATLink.app 结构不完整"));
+    }
+    if src == dest {
+        return Ok(false);
+    }
+    if let (Ok(a), Ok(b)) = (src.canonicalize(), dest.canonicalize())
+        && a == b
+    {
+        return Ok(false);
+    }
+    let src_signed = app_is_signed(src);
+    let dest_signed = is_valid_app_layout(dest) && app_is_signed(dest);
+    if (require_signature && !src_signed) || (dest_signed && !src_signed) {
+        return Err(UpdateError::new(
+            "invalid-signature",
+            "拒绝安装未签名的 ATLink.app 或覆盖已签名版本",
+        ));
+    }
+    if src_signed {
+        verify_macos_app_signature(src)?;
+    }
+    if !macos_app_needs_update(src, dest) {
+        return Ok(false);
+    }
+    replace_app_bundle_atomic(src, dest)?;
+    Ok(true)
+}
+
+fn replace_app_bundle_atomic(src: &Path, dest: &Path) -> Result<()> {
+    let parent = dest
+        .parent()
+        .ok_or_else(|| UpdateError::new("extract", "ATLink.app 缺少父目录"))?;
+    atlink_client::ensure_secure_dir_0700(parent)
+        .map_err(|e| UpdateError::new("extract", e.to_string()))?;
+    let suffix = atlink_client::generate_random_hex_id(6).unwrap_or_else(|_| "tmp".into());
+    let tmp = parent.join(format!(".ATLink.app.{suffix}.tmp"));
+    let bak = parent.join(format!(".ATLink.app.{suffix}.bak"));
+    if let Err(err) = copy_dir_no_symlink(src, &tmp) {
+        let _ = fs::remove_dir_all(&tmp);
+        return Err(err);
+    }
+    if app_is_signed(&tmp)
+        && let Err(err) = verify_macos_app_signature(&tmp)
+    {
+        let _ = fs::remove_dir_all(&tmp);
+        return Err(err);
+    }
+    if dest.exists() {
+        fs::rename(dest, &bak).map_err(|e| {
+            let _ = fs::remove_dir_all(&tmp);
+            UpdateError::new("extract", e.to_string())
+        })?;
+        if let Err(err) = fs::rename(&tmp, dest) {
+            let _ = fs::rename(&bak, dest);
+            let _ = fs::remove_dir_all(&tmp);
+            return Err(UpdateError::new("extract", err.to_string()));
+        }
+        let _ = fs::remove_dir_all(&bak);
+    } else {
+        fs::rename(&tmp, dest).map_err(|e| {
+            let _ = fs::remove_dir_all(&tmp);
+            UpdateError::new("extract", e.to_string())
+        })?;
+    }
+    Ok(())
+}
+
+fn copy_dir_no_symlink(src: &Path, dst: &Path) -> Result<()> {
+    let meta = fs::symlink_metadata(src).map_err(|e| UpdateError::new("extract", e.to_string()))?;
+    if !meta.is_dir() {
+        return Err(UpdateError::new("unsafe-app", "拒绝符号链接或非目录"));
+    }
+    fs::create_dir_all(dst).map_err(|e| UpdateError::new("extract", e.to_string()))?;
+    for entry in fs::read_dir(src).map_err(|e| UpdateError::new("extract", e.to_string()))? {
+        let entry = entry.map_err(|e| UpdateError::new("extract", e.to_string()))?;
+        let from = entry.path();
+        let to = dst.join(entry.file_name());
+        let entry_meta =
+            fs::symlink_metadata(&from).map_err(|e| UpdateError::new("extract", e.to_string()))?;
+        if entry_meta.file_type().is_symlink() {
+            return Err(UpdateError::new("unsafe-app", "拒绝 ATLink.app 内符号链接"));
+        }
+        if entry_meta.is_dir() {
+            copy_dir_no_symlink(&from, &to)?;
+        } else if entry_meta.is_file() {
+            fs::copy(&from, &to).map_err(|e| UpdateError::new("extract", e.to_string()))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let safe_mode = if entry_meta.permissions().mode() & 0o111 != 0 {
+                    0o755
+                } else {
+                    0o644
+                };
+                fs::set_permissions(&to, fs::Permissions::from_mode(safe_mode))
+                    .map_err(|e| UpdateError::new("extract", e.to_string()))?;
+            }
+        } else {
+            return Err(UpdateError::new("unsafe-app", "拒绝特殊文件"));
+        }
+    }
+    Ok(())
 }

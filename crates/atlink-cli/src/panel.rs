@@ -1673,6 +1673,10 @@ fn enrich_snapshot(
     value["generation"] = serde_json::json!(generation);
     value["version"] = serde_json::json!(env!("CARGO_PKG_VERSION"));
     value["update"] = read_update_journal_snapshot(root);
+    value["autoUpdate"] =
+        serde_json::json!(atlink_cli::update::load_update_prefs(root).auto_update);
+    value["updateCheck"] =
+        atlink_cli::update::update_check_snapshot(root, env!("CARGO_PKG_VERSION"));
     value["agents"] = serde_json::json!(agent_choices());
     value["projects"] = project_map(root, &value);
     value["computer"] = serde_json::json!(computer_label());
@@ -1822,6 +1826,17 @@ fn control_payload(op: ControlOp, query: &str) -> serde_json::Value {
         return serde_json::Value::Null;
     }
     let action = query_value(query, "action").unwrap_or_else(|| "check".into());
+    if action == "setAutoUpdate" {
+        let enabled = match query_value(query, "autoUpdate").as_deref() {
+            Some("true") => Some(true),
+            Some("false") => Some(false),
+            _ => None,
+        };
+        return match enabled {
+            Some(flag) => serde_json::json!({ "action": action, "autoUpdate": flag }),
+            None => serde_json::json!({ "action": action }),
+        };
+    }
     serde_json::json!({ "action": action })
 }
 

@@ -21,6 +21,7 @@ mod panel;
 const DEFAULT_HUB_URL: &str = "https://link.at.cn";
 
 fn main() -> ExitCode {
+    atlink_cli::platform::windows::detach_console_if_background();
     if let Some(code) = atlink_cli::update::dispatch_current_if_launcher() {
         return code;
     }

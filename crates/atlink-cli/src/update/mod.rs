@@ -22,6 +22,7 @@ mod offer;
 mod platform;
 mod recover;
 mod remote;
+mod schedule;
 mod selfcheck;
 mod trust;
 
@@ -34,6 +35,9 @@ pub use engine::{
     recover_update,
 };
 pub use error::{Result, UpdateError};
+pub use extract::{
+    app_is_signed, find_macos_app, install_macos_app_atomic, verify_macos_app_signature,
+};
 pub use host::{IpcGate, MemoryGate, ServiceGate};
 pub use inject::FaultInject;
 pub use journal::{UpdateJournal, UpdateStage, load_journal};
@@ -48,5 +52,11 @@ pub use remote::{
     DEFAULT_MANIFEST_URL, DEFAULT_NPM_REGISTRY_URL, HttpPackageSource, MANIFEST_URL_ENV,
     NPM_REGISTRY_URL_ENV, RemoteUpdateConfig, fetch_remote_manifest, npm_package_version_url,
     npm_tarball_url, probe_npm_release_packages,
+};
+pub use schedule::{
+    DAILY_CHECK_INTERVAL, STARTUP_CHECK_DELAY, UPDATE_CHECK_STATE_FILE, UPDATE_PREFS_FILE,
+    UpdateCheckState, UpdatePrefs, load_update_check_state, load_update_prefs,
+    record_manual_check_outcome, run_scheduled_check_once, save_update_check_state,
+    save_update_prefs, spawn_periodic_update_checker, update_check_snapshot,
 };
 pub use trust::{TrustRoot, production_trust_root, test_trust_root};

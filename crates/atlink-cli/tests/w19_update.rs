@@ -841,7 +841,15 @@ fn online_http_manifest_and_npm_tarball_upgrade_and_tamper_rejection() {
 fn ensure_stable_program_installed_bootstraps_and_respects_records() {
     let root = short_root("bootstrap-stable").join("中文 配置");
     let launcher = atlink_cli::update::ensure_stable_program_installed(&root).unwrap();
-    assert!(launcher.is_file(), "launcher 应已原子落盘");
+    assert!(launcher.is_file(), "ATLink 入口应已原子落盘");
+    assert_eq!(
+        launcher.file_name().and_then(|n| n.to_str()),
+        Some(if cfg!(windows) {
+            "ATLink.exe"
+        } else {
+            "ATLink"
+        })
+    );
     let layout = ProgramLayout::open(&root.join("program")).unwrap();
     assert_eq!(
         layout.current_version().as_deref(),
@@ -904,4 +912,269 @@ fn ensure_stable_program_installed_bootstraps_and_respects_records() {
     let _ = fs::remove_dir_all(root.parent().unwrap());
     let _ = fs::remove_dir_all(&custom_root);
     let _ = fs::remove_dir_all(&missing_root);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_app_bundle_install_signature_exec_and_symlink_guards() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+
+    let root = short_root("macos-app-guard");
+    let prog = root.join("program");
+    let src_app = root.join("src").join("ATLink.app");
+    let macos_dir = src_app.join("Contents/MacOS");
+    let res_dir = src_app.join("Contents/Resources");
+    fs::create_dir_all(&macos_dir).unwrap();
+    fs::create_dir_all(&res_dir).unwrap();
+
+    // 编译真实 C 启动器
+    let stub_src = Path::new(env!("CARGO_MANIFEST_DIR")).join("macos/atlink_launcher.c");
+    let stub_bin = macos_dir.join("ATLink");
+    let cc = Command::new("clang")
+        .args([
+            "-O2",
+            "-mmacosx-version-min=12.0",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+        ])
+        .arg(&stub_src)
+        .arg("-o")
+        .arg(&stub_bin)
+        .status()
+        .unwrap();
+    assert!(cc.success(), "编译 atlink_launcher.c 失败");
+
+    fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/ATLink.icns"),
+        res_dir.join("ATLink.icns"),
+    )
+    .unwrap();
+    fs::write(
+        src_app.join("Contents/Info.plist"),
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+         <plist version=\"1.0\"><dict>\
+         <key>CFBundleIdentifier</key><string>cn.at.atlink</string>\
+         <key>CFBundleExecutable</key><string>ATLink</string>\
+         <key>CFBundleIconFile</key><string>ATLink</string>\
+         </dict></plist>",
+    )
+    .unwrap();
+
+    // 未签名前要求签名必须拒绝
+    let dest_app = prog.join("ATLink.app");
+    let err = atlink_cli::update::install_macos_app_atomic(&src_app, &dest_app, true).unwrap_err();
+    assert_eq!(err.code, "invalid-signature");
+
+    // ad-hoc 签名并通过真实安装
+    let sign = Command::new("codesign")
+        .args([
+            "--force",
+            "--options",
+            "runtime",
+            "--identifier",
+            "cn.at.atlink",
+            "--sign",
+            "-",
+        ])
+        .arg(&src_app)
+        .status()
+        .unwrap();
+    assert!(sign.success());
+
+    let changed = atlink_cli::update::install_macos_app_atomic(&src_app, &dest_app, true).unwrap();
+    assert!(changed);
+    let installed_exe = dest_app.join("Contents/MacOS/ATLink");
+    let mode = fs::metadata(&installed_exe).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o755, "安装后启动器必须保持 0755");
+    atlink_cli::update::verify_macos_app_signature(&dest_app).unwrap();
+
+    // 幂等二次安装不重写
+    let unchanged =
+        atlink_cli::update::install_macos_app_atomic(&src_app, &dest_app, true).unwrap();
+    assert!(!unchanged);
+
+    // 构造真实版本目录验证 execv 透传，以及路径穿越 / symlink current 被 C 启动器拒绝
+    let host = atlink_cli::update::host_target().unwrap();
+    let ver = env!("CARGO_PKG_VERSION");
+    let ver_dir = prog
+        .join("versions")
+        .join(ver)
+        .join(format!("{}-{}", host.platform, host.arch));
+    fs::create_dir_all(&ver_dir).unwrap();
+    let exe_src = std::env::current_exe().unwrap();
+    let cli_bin = exe_src
+        .parent()
+        .and_then(|p| p.parent())
+        .unwrap()
+        .join("atlink");
+    if cli_bin.is_file() {
+        fs::copy(&cli_bin, ver_dir.join("atlink")).unwrap();
+        fs::set_permissions(ver_dir.join("atlink"), fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(prog.join("current"), ver).unwrap();
+        let out = Command::new(&installed_exe)
+            .arg("--version")
+            .env("ATLINK_STATE_DIR", &root)
+            .env("ATLINK_PROGRAM_DIR", &prog)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout).trim(),
+            format!("atlink {ver}")
+        );
+
+        // 路径穿越 current 必须拒绝
+        fs::write(prog.join("current"), "../evil").unwrap();
+        let bad = Command::new(&installed_exe)
+            .arg("--version")
+            .output()
+            .unwrap();
+        assert!(!bad.status.success());
+
+        // 符号链接 current 必须拒绝
+        let real_cur = root.join("real-current");
+        fs::write(&real_cur, ver).unwrap();
+        fs::remove_file(prog.join("current")).unwrap();
+        std::os::unix::fs::symlink(&real_cur, prog.join("current")).unwrap();
+        let sym = Command::new(&installed_exe)
+            .arg("--version")
+            .output()
+            .unwrap();
+        assert!(!sym.status.success());
+    }
+
+    // 篡改源包 Info.plist 必须被签名校验拦住，不能覆盖已签名目标
+    fs::write(src_app.join("Contents/Info.plist"), "tampered").unwrap();
+    let tamper_err =
+        atlink_cli::update::install_macos_app_atomic(&src_app, &dest_app, true).unwrap_err();
+    assert!(
+        matches!(tamper_err.code, "missing-app" | "invalid-signature"),
+        "{tamper_err:?}"
+    );
+    atlink_cli::update::verify_macos_app_signature(&dest_app).unwrap();
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn periodic_update_check_defaults_to_notify_only_and_honors_auto_update_switch() {
+    let root = short_root("periodic-update");
+    assert_eq!(
+        atlink_cli::update::STARTUP_CHECK_DELAY,
+        std::time::Duration::from_secs(20)
+    );
+    assert_eq!(
+        atlink_cli::update::DAILY_CHECK_INTERVAL,
+        std::time::Duration::from_secs(24 * 60 * 60)
+    );
+    // 默认关闭自动更新
+    assert!(!atlink_cli::update::load_update_prefs(&root).auto_update);
+
+    let work = short_root("periodic-update-work");
+    let req = request_for(&root, &work);
+
+    // 1. 默认关闭时：只记录发现新版本用于提醒，绝不触发自动安装
+    let mut triggered = 0usize;
+    let state1 = atlink_cli::update::run_scheduled_check_once(&root, &req, |_r, _q| {
+        triggered += 1;
+        Ok(())
+    });
+    assert!(state1.available);
+    assert_eq!(state1.version.as_deref(), Some(NEXT));
+    assert_eq!(triggered, 0);
+
+    // 快照层在当前版本仍旧时展示新版，升级到同版本后自动压制
+    let old_snap = atlink_cli::update::update_check_snapshot(&root, "0.2.1");
+    assert_eq!(old_snap["available"], true);
+    assert_eq!(old_snap["version"], NEXT);
+    let new_snap = atlink_cli::update::update_check_snapshot(&root, NEXT);
+    assert_eq!(new_snap["available"], false);
+    assert_eq!(new_snap["reason"], "up-to-date");
+
+    // 2. 通过控制面开启自动更新（无需网络、即时写盘 0600）
+    let resp = atlink_cli::update::handle_control_update(
+        &root,
+        3,
+        1,
+        &json!({ "action": "setAutoUpdate", "autoUpdate": true }),
+    );
+    assert!(resp.ok);
+    assert_eq!(resp.result.unwrap()["autoUpdate"], true);
+    assert!(atlink_cli::update::load_update_prefs(&root).auto_update);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(
+            root.join("recovery")
+                .join(atlink_cli::update::UPDATE_PREFS_FILE),
+        )
+        .unwrap()
+        .permissions()
+        .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    // 3. 开启后首次触发自动安装，同一版本二次检查不重复触发（防死循环）
+    let _ = atlink_cli::update::run_scheduled_check_once(&root, &req, |_r, _q| {
+        triggered += 1;
+        Ok(())
+    });
+    assert_eq!(triggered, 1);
+    let _ = atlink_cli::update::run_scheduled_check_once(&root, &req, |_r, _q| {
+        triggered += 1;
+        Ok(())
+    });
+    assert_eq!(triggered, 1);
+
+    // 4. 临时网络错误保留上次已检出的提醒；非网络失败（如已是最新/撤版）立即覆盖
+    atlink_cli::update::record_manual_check_outcome(
+        &root,
+        &atlink_cli::update::UpdateOutcome {
+            available: false,
+            installed: false,
+            version: None,
+            reason: "network-interrupt".into(),
+            notes: String::new(),
+            previous_kept: true,
+            blocking: Vec::new(),
+        },
+    );
+    assert!(
+        atlink_cli::update::load_update_check_state(&root)
+            .unwrap()
+            .available
+    );
+    atlink_cli::update::record_manual_check_outcome(
+        &root,
+        &atlink_cli::update::UpdateOutcome {
+            available: false,
+            installed: false,
+            version: None,
+            reason: "revoked".into(),
+            notes: String::new(),
+            previous_kept: true,
+            blocking: Vec::new(),
+        },
+    );
+    assert!(
+        !atlink_cli::update::load_update_check_state(&root)
+            .unwrap()
+            .available
+    );
+
+    // 5. 缺少布尔值时拒绝 setAutoUpdate
+    let bad = atlink_cli::update::handle_control_update(
+        &root,
+        3,
+        1,
+        &json!({ "action": "setAutoUpdate" }),
+    );
+    assert!(!bad.ok);
+    assert_eq!(bad.error.as_deref(), Some("invalid_payload"));
+
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&work);
 }

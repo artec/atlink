@@ -14,12 +14,16 @@ pub fn handle_control_update(
     generation: u64,
     payload: &Value,
 ) -> ControlResponse {
-    let req = request_from_payload(config_root, payload);
     let action = payload
         .get("action")
         .and_then(Value::as_str)
         .unwrap_or("check");
+    if action == "setAutoUpdate" {
+        return handle_set_auto_update(config_root, revision, generation, payload);
+    }
+    let req = request_from_payload(config_root, payload);
     let outcome = check_update(&req);
+    super::schedule::record_manual_check_outcome(config_root, &outcome);
     if action == "apply" {
         if !outcome.available {
             return ControlResponse::err(revision, generation, &outcome.reason);
@@ -40,6 +44,7 @@ pub fn handle_control_update(
                 "currentVersion": env!("CARGO_PKG_VERSION"),
                 "reason": "started",
                 "notes": outcome.notes,
+                "autoUpdate": super::schedule::load_update_prefs(config_root).auto_update,
             }),
         );
     }
@@ -55,12 +60,38 @@ pub fn handle_control_update(
             "currentVersion": env!("CARGO_PKG_VERSION"),
             "reason": outcome.reason,
             "notes": outcome.notes,
+            "autoUpdate": super::schedule::load_update_prefs(config_root).auto_update,
+        }),
+    )
+}
+
+fn handle_set_auto_update(
+    config_root: &Path,
+    revision: u64,
+    generation: u64,
+    payload: &Value,
+) -> ControlResponse {
+    let Some(enabled) = payload.get("autoUpdate").and_then(Value::as_bool) else {
+        return ControlResponse::err(revision, generation, "invalid_payload");
+    };
+    let prefs = super::schedule::UpdatePrefs {
+        auto_update: enabled,
+    };
+    if let Err(err) = super::schedule::save_update_prefs(config_root, &prefs) {
+        return ControlResponse::err(revision, generation, &err.message);
+    }
+    ControlResponse::ok(
+        revision,
+        generation,
+        json!({
+            "autoUpdate": enabled,
+            "updated": true,
         }),
     )
 }
 
 /// 启动独立更新子进程执行下载、排空、原子切换与新版本拉起，避免与当前 `ServiceHost` 发生 IPC 自锁。
-fn spawn_apply_worker(config_root: &Path, req: &UpdateRequest) -> Result<(), String> {
+pub(super) fn spawn_apply_worker(config_root: &Path, req: &UpdateRequest) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("无法定位当前程序：{e}"))?;
     let mut cmd = std::process::Command::new(exe);
     cmd.args(["update", "--yes", "--state-dir"])

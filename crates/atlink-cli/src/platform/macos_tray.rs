@@ -33,6 +33,7 @@ const NS_UTF8_STRING_ENCODING: usize = 4;
 /// 16pt 逻辑尺寸使高占空比的 `@` 图标与 macOS 相邻菜单栏图标视觉齐平。
 const TRAY_ICON_PT_SIZE: f64 = 16.0;
 const STATUS_HEADER_TAG: isize = -100;
+const CHECK_UPDATE_ITEM_TAG: isize = 3;
 const LOGIN_ITEM_TAG: isize = 4;
 const PAUSE_ITEM_TAG: isize = 1;
 const RESUME_ITEM_TAG: isize = 2;
@@ -84,6 +85,7 @@ struct TraySnapshot {
     paused: bool,
     online_count: usize,
     enabled_count: usize,
+    update_available_version: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -94,6 +96,7 @@ struct TrayMenuView {
     can_resume: bool,
     dim_icon: bool,
     login_start: bool,
+    update_menu_title: String,
 }
 
 struct TrayContext {
@@ -575,10 +578,18 @@ fn parse_tray_snapshot(result: Option<&Value>) -> Option<TraySnapshot> {
         online_count = 1;
         enabled_count = enabled_count.max(1);
     }
+    let update_available_version = value
+        .get("updateCheck")
+        .filter(|item| item.get("available").and_then(Value::as_bool) == Some(true))
+        .and_then(|item| item.get("version").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|ver| !ver.is_empty())
+        .map(str::to_string);
     Some(TraySnapshot {
         paused,
         online_count,
         enabled_count,
+        update_available_version,
     })
 }
 
@@ -591,47 +602,56 @@ fn build_tray_menu_view(snapshot: Option<&TraySnapshot>, login_start: bool) -> T
             can_resume: false,
             dim_icon: true,
             login_start,
+            update_menu_title: "检查更新".into(),
         };
+    };
+    let (update_menu_title, update_suffix) = match snap.update_available_version.as_deref() {
+        Some(ver) => (format!("发现新版本 v{ver}…"), format!(" · 有新版本 v{ver}")),
+        None => ("检查更新".into(), String::new()),
     };
     if snap.paused {
         return TrayMenuView {
             status_line: "ATLink · 已暂停（不接新任务）".into(),
-            tooltip: "ATLink · 已暂停".into(),
+            tooltip: format!("ATLink · 已暂停{update_suffix}"),
             can_pause: false,
             can_resume: true,
             dim_icon: true,
             login_start,
+            update_menu_title,
         };
     }
     if snap.online_count > 0 {
         let text = format!("ATLink · 运行中（{} 个助手在线）", snap.online_count);
         return TrayMenuView {
             status_line: text.clone(),
-            tooltip: text,
+            tooltip: format!("{text}{update_suffix}"),
             can_pause: true,
             can_resume: false,
             dim_icon: false,
             login_start,
+            update_menu_title,
         };
     }
     if snap.enabled_count > 0 {
         let text = format!("ATLink · 运行中（{} 个助手已启用）", snap.enabled_count);
         return TrayMenuView {
             status_line: text.clone(),
-            tooltip: text,
+            tooltip: format!("{text}{update_suffix}"),
             can_pause: true,
             can_resume: false,
             dim_icon: false,
             login_start,
+            update_menu_title,
         };
     }
     TrayMenuView {
         status_line: "ATLink · 运行中（尚未启用助手）".into(),
-        tooltip: "ATLink · 运行中".into(),
+        tooltip: format!("ATLink · 运行中{update_suffix}"),
         can_pause: true,
         can_resume: false,
         dim_icon: false,
         login_start,
+        update_menu_title,
     }
 }
 
@@ -659,6 +679,14 @@ unsafe fn refresh_menu_from_view(menu: Id, view: &TrayMenuView) {
                 resume_item,
                 sel("setEnabled:"),
                 if view.can_resume { YES } else { NO },
+            );
+        }
+        let update_item = msg1_isize_id(menu, sel("itemWithTag:"), CHECK_UPDATE_ITEM_TAG);
+        if !update_item.is_null() {
+            msg1_id(
+                update_item,
+                sel("setTitle:"),
+                ns_string(&view.update_menu_title),
             );
         }
         let login_item = msg1_isize_id(menu, sel("itemWithTag:"), LOGIN_ITEM_TAG);
@@ -1177,28 +1205,34 @@ mod tests {
                 paused: true,
                 online_count: 0,
                 enabled_count: 2,
+                update_available_version: None,
             }),
             true,
         );
         assert!(!paused.can_pause && paused.can_resume && paused.dim_icon && paused.login_start);
         assert!(paused.status_line.contains("已暂停"));
+        assert_eq!(paused.update_menu_title, "检查更新");
 
         let online = build_tray_menu_view(
             Some(&TraySnapshot {
                 paused: false,
                 online_count: 2,
                 enabled_count: 3,
+                update_available_version: Some("0.3.2".into()),
             }),
             true,
         );
         assert!(online.can_pause && !online.can_resume && !online.dim_icon && online.login_start);
         assert!(online.status_line.contains("2 个助手在线"));
+        assert_eq!(online.update_menu_title, "发现新版本 v0.3.2…");
+        assert!(online.tooltip.contains("0.3.2"));
 
         let idle = build_tray_menu_view(
             Some(&TraySnapshot {
                 paused: false,
                 online_count: 0,
                 enabled_count: 0,
+                update_available_version: None,
             }),
             false,
         );
@@ -1215,12 +1249,17 @@ mod tests {
                 {"enabled": true, "online": true},
                 {"enabled": true, "online": false},
                 {"enabled": false, "online": false}
-            ]
+            ],
+            "updateCheck": {
+                "available": true,
+                "version": "0.3.9"
+            }
         });
         let snap = parse_tray_snapshot(Some(&raw)).unwrap();
         assert!(!snap.paused);
         assert_eq!(snap.enabled_count, 2);
         assert_eq!(snap.online_count, 1);
+        assert_eq!(snap.update_available_version.as_deref(), Some("0.3.9"));
     }
 
     #[test]

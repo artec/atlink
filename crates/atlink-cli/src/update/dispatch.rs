@@ -43,7 +43,8 @@ fn resolve_launcher_program_dir(exe: &Path) -> Option<PathBuf> {
 
 fn is_launcher_exe(exe: &Path, program_dir: &Path) -> bool {
     let name = exe.file_name().and_then(|n| n.to_str()).unwrap_or("");
-    name == "launcher" || name == "launcher.exe" || exe.starts_with(program_dir)
+    matches!(name, "ATLink" | "ATLink.exe" | "launcher" | "launcher.exe")
+        || exe.starts_with(program_dir)
 }
 
 fn spawn_current(program_dir: &Path) -> Result<ExitCode, String> {
@@ -64,13 +65,29 @@ fn exec_or_run_current(binary: &Path, args: &[String]) -> Result<ExitCode, Strin
 
 #[cfg(not(unix))]
 fn exec_or_run_current(binary: &Path, args: &[String]) -> Result<ExitCode, String> {
-    let status = Command::new(binary)
-        .args(args)
-        .status()
-        .map_err(|e| format!("无法启动当前版本：{e}"))?;
+    let mut cmd = Command::new(binary);
+    cmd.args(args);
+    #[cfg(windows)]
+    apply_windows_dispatch_flags(&mut cmd, args);
+    let status = cmd.status().map_err(|e| format!("无法启动当前版本：{e}"))?;
     Ok(if status.success() {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
     })
+}
+
+#[cfg(windows)]
+fn apply_windows_dispatch_flags(cmd: &mut Command, args: &[String]) {
+    use std::os::windows::process::CommandExt;
+    use std::process::Stdio;
+    use windows_sys::Win32::System::Console::GetConsoleWindow;
+    let has_console = unsafe { GetConsoleWindow() } != 0;
+    let background = args.iter().any(|arg| arg == "--background");
+    if !has_console || background {
+        cmd.creation_flags(crate::platform::windows::CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+    }
 }
