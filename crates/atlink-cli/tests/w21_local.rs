@@ -26,7 +26,7 @@ fn bind_opts(world: &PublicFixtureWorld, state: PathBuf) -> BindOptions {
         machine_label: "w21-mac".into(),
         software: ClientSoftwareInfo {
             name: "atlink-cli".into(),
-            version: "0.3.0".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
         },
         allow_loopback: true,
         max_poll_attempts: 8,

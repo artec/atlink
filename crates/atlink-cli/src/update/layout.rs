@@ -149,3 +149,20 @@ fn is_runnable_file(path: &Path) -> bool {
 pub fn current_is_runnable(layout: &ProgramLayout, host: super::platform::HostTarget) -> bool {
     resolve_current_binary(layout, host).is_ok()
 }
+
+/// 返回已安装且当前指针指向的真实版本二进制；未安装或指针失效时返回 None。
+pub fn installed_current_binary(config_root: &Path) -> Option<PathBuf> {
+    let program_dir = program_dir_from_env(config_root);
+    let version = fs::read_to_string(program_dir.join(CURRENT_FILE)).ok()?;
+    let version = version.trim();
+    if version.is_empty() {
+        return None;
+    }
+    let host = super::platform::host_target().ok()?;
+    let layout = ProgramLayout {
+        versions_dir: program_dir.join("versions"),
+        program_dir,
+    };
+    let path = layout.binary_path(version, host);
+    path.is_file().then(|| path.canonicalize().unwrap_or(path))
+}

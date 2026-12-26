@@ -41,7 +41,7 @@ pub use extract::{
 pub use host::{IpcGate, MemoryGate, ServiceGate};
 pub use inject::FaultInject;
 pub use journal::{UpdateJournal, UpdateStage, load_journal};
-pub use layout::ProgramLayout;
+pub use layout::{ProgramLayout, installed_current_binary};
 pub use ledger::{capture_ledger_mark, restore_ledger_snapshot, save_ledger_mark};
 pub use lock::UpdateLock;
 pub use manifest::{MANIFEST_SCHEMA, SIGNING_PREFIX, verify_manifest};

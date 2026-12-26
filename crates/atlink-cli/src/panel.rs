@@ -10,7 +10,10 @@ use atlink_cli::control::session::{
 };
 use atlink_cli::control::{AuthDecision, IpcClient, PANEL_PORT};
 use atlink_cli::detect_agents_on_path;
-use atlink_client::{BindConfirmPrompt, BindDisplayInfo, BindInteraction, ClientError};
+use atlink_client::{
+    BindConfirmPrompt, BindDisplayInfo, BindInteraction, BindOptions, BoundDeviceOutcome,
+    ClientError, DeviceRegistrationRecord,
+};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -106,6 +109,191 @@ impl BindInteraction for PanelBindInteraction {
         state.short_sas = prompt.short_sas.clone();
         Ok(true)
     }
+}
+
+fn bind_machine_label(adapter_id: &str) -> String {
+    let label = atlink_cli::registry::record(adapter_id)
+        .map(|item| item.label)
+        .unwrap_or("助手");
+    let host = std::env::var("HOSTNAME").unwrap_or_default();
+    let host = host.trim();
+    if host.is_empty() || host == "这台电脑" || host == "local-machine" {
+        label.to_string()
+    } else {
+        format!("{label} · {host}")
+    }
+}
+
+fn resident_bind_options(root: &Path, hub_url: &str, adapter_id: &str) -> BindOptions {
+    BindOptions {
+        hub_url: hub_url.to_string(),
+        state_dir: root.to_path_buf(),
+        machine_label: bind_machine_label(adapter_id),
+        software: atlink_core::wire::ClientSoftwareInfo {
+            name: "atlink-cli".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+        },
+        allow_loopback: atlink_cli::bind::bind_allow_loopback(hub_url, false),
+        max_poll_attempts: 120,
+        poll_interval_override_ms: None,
+    }
+}
+
+fn enable_resident_assistant(
+    root: &Path,
+    adapter_id: &str,
+    project_id: &str,
+    project_dir: &str,
+) -> Result<(), String> {
+    for _ in 0..5 {
+        let snap = ipc_call(
+            root,
+            ControlOp::Snapshot,
+            None,
+            None,
+            None,
+            serde_json::Value::Null,
+        )
+        .map_err(|(_, body)| body)?;
+        if !snap.ok {
+            return Err(snap
+                .error
+                .unwrap_or_else(|| "无法读取运行中的服务状态".into()));
+        }
+        let op_id = format!(
+            "resident-bind-enable-{}",
+            atlink_client::generate_random_hex_id(8).map_err(|e| e.to_string())?
+        );
+        let payload = serde_json::json!({
+            "adapterId": adapter_id,
+            "enabled": true,
+            "projectId": project_id,
+            "projectDir": project_dir,
+            "allowLoopback": false
+        });
+        let resp = ipc_call(
+            root,
+            ControlOp::Configure,
+            Some(op_id),
+            Some(snap.revision),
+            None,
+            payload,
+        )
+        .map_err(|(_, body)| body)?;
+        if resp.ok {
+            return Ok(());
+        }
+        let err = resp.error.unwrap_or_else(|| "enable_failed".into());
+        if err == "revision_conflict" {
+            std::thread::sleep(std::time::Duration::from_millis(40));
+            continue;
+        }
+        return Err(err);
+    }
+    Err("配置修订持续冲突，未能启用助手。".into())
+}
+
+fn run_resident_bind_and_enable(
+    root: &Path,
+    panel: &Arc<Panel>,
+    adapter_id: &str,
+    project_id: &str,
+    project_dir: &str,
+    hub_url: &str,
+) -> Result<(), String> {
+    let already_bound = DeviceRegistrationRecord::load_from_state_dir(root)
+        .ok()
+        .is_some_and(|device| !device.unbound);
+    if !already_bound {
+        let opts = resident_bind_options(root, hub_url, adapter_id);
+        let mut ui = PanelBindInteraction::new(Arc::clone(panel));
+        match atlink_cli::bind::bind_and_register(&opts, &mut ui, Some(adapter_id)) {
+            Ok(BoundDeviceOutcome::DeviceRegistry { .. }) => {}
+            Ok(BoundDeviceOutcome::SingleAssistant { .. }) => {
+                return Err("当前账号服务尚未启用新版设备登记，无法继续。".into());
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    enable_resident_assistant(root, adapter_id, project_id, project_dir)?;
+    let label = atlink_cli::registry::record(adapter_id)
+        .map(|item| item.label)
+        .unwrap_or(adapter_id);
+    let mut state = panel.state.lock().expect("panel state");
+    state.phase = "done".into();
+    state.message = format!("{label} 已启用。");
+    Ok(())
+}
+
+fn begin_resident_bind(
+    root: &Path,
+    panel: &Arc<Panel>,
+    adapter_id: &str,
+    project_id: &str,
+    project_dir: &str,
+    hub_url: &str,
+) -> Result<(), (u16, String)> {
+    let record =
+        atlink_cli::registry::record(adapter_id).ok_or((400, "适配器不受支持".to_string()))?;
+    let dir = resolve_dir(project_dir).ok_or((400, "项目文件夹不可用".to_string()))?;
+    let project_dir = normalized_dir_string(&dir);
+    {
+        let mut state = panel.state.lock().expect("panel state");
+        if state.phase == "binding" {
+            return Err((409, "设备授权正在进行中，请稍候。".into()));
+        }
+        state.phase = "binding".into();
+        state.message = "正在准备设备授权…".into();
+        state.user_code.clear();
+        state.confirm_url.clear();
+        state.short_sas.clear();
+        state.project_dir = project_dir.clone();
+        state.agent_id = adapter_id.to_string();
+        state.agent_label = record.label.to_string();
+    }
+    let root = root.to_path_buf();
+    let panel = Arc::clone(panel);
+    let adapter_id = adapter_id.to_string();
+    let project_id = project_id.to_string();
+    let hub_url = hub_url.to_string();
+    std::thread::spawn(move || {
+        if let Err(err) = run_resident_bind_and_enable(
+            &root,
+            &panel,
+            &adapter_id,
+            &project_id,
+            &project_dir,
+            &hub_url,
+        ) {
+            let mut state = panel.state.lock().expect("panel state");
+            state.phase = "error".into();
+            state.message = format!("设备授权或启用助手失败：{err}");
+        }
+    });
+    Ok(())
+}
+
+fn live_bind_start(
+    gate: &ResidentGate,
+    panel: &Arc<Panel>,
+    query: &str,
+) -> Result<String, (u16, String)> {
+    let root = live_root(gate)?;
+    let adapter_id = query_value(query, "adapterId").unwrap_or_default();
+    let project_id = query_value(query, "projectId")
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| "default".into());
+    let project_dir = query_value(query, "projectDir").unwrap_or_default();
+    let hub_url = std::env::var("ATLINK_HUB_URL").unwrap_or_else(|_| crate::DEFAULT_HUB_URL.into());
+    begin_resident_bind(
+        root,
+        panel,
+        &adapter_id,
+        &project_id,
+        &project_dir,
+        &hub_url,
+    )?;
+    Ok(serde_json::json!({"ok": true, "phase": "binding"}).to_string())
 }
 
 /// 本机连接页默认监听端口。
@@ -348,10 +536,20 @@ fn lists_child_folders_for_in_page_picker() {
     let root = std::env::temp_dir().join(format!("atlink-panel-dirs-{}", std::process::id()));
     let child = root.join("workspace");
     std::fs::create_dir_all(&child).expect("temp workspace");
+    for hidden in [".hidden", "$RECYCLE.BIN", "System Volume Information"] {
+        std::fs::create_dir_all(root.join(hidden)).expect("system dir");
+    }
     std::fs::write(root.join("note.txt"), b"x").expect("temp file");
     let listed = list_child_dirs(root.to_str().expect("utf8 path")).expect("list dirs");
     assert!(listed.iter().any(|name| name == "workspace"));
     assert!(!listed.iter().any(|name| name == "note.txt"));
+    assert!(!listed.iter().any(|name| name == ".hidden"));
+    assert!(!listed.iter().any(|name| name == "$RECYCLE.BIN"));
+    assert!(
+        !listed
+            .iter()
+            .any(|name| name == "System Volume Information")
+    );
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -1418,7 +1616,7 @@ fn route_resident_session(
     query: &str,
 ) -> std::io::Result<()> {
     if is_live_manage_route(method, path) {
-        return route_resident_live(stream, &gate, req, method, path, query);
+        return route_resident_live(stream, &gate, &panel, req, method, path, query);
     }
     if method == "POST"
         && let Err((status, body)) = reject_stale_service_revision(&gate, req)
@@ -1566,13 +1764,16 @@ fn live_service_revision(gate: &ResidentGate) -> Result<u64, (u16, String)> {
 }
 
 fn is_live_manage_route(method: &str, path: &str) -> bool {
-    matches!((method, path), ("GET", "/snapshot") | ("POST", "/control"))
-        || path.starts_with("/jobs/")
+    matches!(
+        (method, path),
+        ("GET", "/snapshot") | ("POST", "/control") | ("POST", "/bind/start")
+    ) || path.starts_with("/jobs/")
 }
 
 fn route_resident_live(
     stream: &mut TcpStream,
     gate: &ResidentGate,
+    panel: &Arc<Panel>,
     req: &str,
     method: &str,
     path: &str,
@@ -1581,6 +1782,7 @@ fn route_resident_live(
     match (method, path) {
         ("GET", "/snapshot") => write_live_snapshot(stream, gate),
         ("POST", "/control") => write_live_control(stream, gate, req, query),
+        ("POST", "/bind/start") => write_live_bind_start(stream, gate, panel, query),
         ("POST", _) if path.starts_with("/jobs/") => {
             write_live_jobs(stream, gate, req, path, query)
         }
@@ -1589,6 +1791,23 @@ fn route_resident_live(
             405,
             "Method Not Allowed",
             "{\"ok\":false,\"error\":\"method_not_allowed\"}",
+        ),
+    }
+}
+
+fn write_live_bind_start(
+    stream: &mut TcpStream,
+    gate: &ResidentGate,
+    panel: &Arc<Panel>,
+    query: &str,
+) -> std::io::Result<()> {
+    match live_bind_start(gate, panel, query) {
+        Ok(body) => write_response(stream, "application/json; charset=utf-8", &body),
+        Err((status, message)) => write_json_status(
+            stream,
+            status,
+            reason_phrase(status),
+            &serde_json::json!({"ok": false, "error": message}).to_string(),
         ),
     }
 }
@@ -1681,8 +1900,7 @@ fn enrich_snapshot(
     value["projects"] = project_map(root, &value);
     value["computer"] = serde_json::json!(computer_label());
     value["account"] = serde_json::json!(account_label(root));
-    value["bound"] =
-        serde_json::json!(root.join("identity.json").is_file() || root.join("device").is_dir());
+    value["bound"] = serde_json::json!(device_bound(root));
     value
 }
 
@@ -1738,8 +1956,13 @@ fn computer_label() -> String {
         .unwrap_or_else(|| "这台电脑".into())
 }
 
+fn device_bound(root: &Path) -> bool {
+    atlink_client::DeviceRegistrationRecord::load_from_state_dir(root)
+        .is_ok_and(|device| !device.unbound)
+}
+
 fn account_label(root: &Path) -> String {
-    if root.join("identity.json").is_file() || root.join("device").is_dir() {
+    if device_bound(root) {
         "已绑定这台电脑".into()
     } else {
         "尚未绑定".into()
@@ -2090,7 +2313,7 @@ fn list_child_dirs(path: &str) -> Result<Vec<String>, String> {
     {
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
-        if name.starts_with('.') {
+        if is_hidden_system_directory(name) {
             continue;
         }
         if entry.path().is_dir() {
@@ -2099,6 +2322,20 @@ fn list_child_dirs(path: &str) -> Result<Vec<String>, String> {
     }
     names.sort();
     Ok(names)
+}
+
+fn is_hidden_system_directory(name: &str) -> bool {
+    name.starts_with('.')
+        || [
+            "$recycle.bin",
+            "system volume information",
+            "recycler",
+            "$windows.~bt",
+            "$windows.~ws",
+            "$winreagent",
+        ]
+        .iter()
+        .any(|blocked| name.eq_ignore_ascii_case(blocked))
 }
 
 fn browse_start(panel: &Panel, query: &str) -> String {
@@ -2194,5 +2431,151 @@ mod configure_fence {
             "adapterId=codex&enabled=true&allowLoopback=true&projectDir=/tmp/project",
         );
         assert_eq!(body["allowLoopback"], false);
+    }
+
+    #[test]
+    fn manage_page_offers_one_click_binding_and_enable() {
+        let html = include_str!("../assets/manage.html");
+        assert!(html.contains("async function startBindAndEnable(item)"));
+        assert!(html.contains("/bind/start?adapterId="));
+        assert!(html.contains("id=\"bind-dialog\""));
+        assert!(html.contains("if (LIVE && enabled && !state.bound)"));
+        assert!(!html.contains("function requireDeviceBinding()"));
+    }
+
+    #[test]
+    fn selecting_folder_without_toggling_starts_enable_flow() {
+        let html = include_str!("../assets/manage.html");
+        assert!(html.contains(
+            "pick.onclick = () => openPicker(item.instanceKey || item.adapterId, true);"
+        ));
+        assert!(
+            html.contains(
+                "if (!state.bound) void startBindAndEnable(item);\n        else void setAssistantEnabled(item, true);"
+            )
+        );
+    }
+
+    #[test]
+    fn folder_picker_resets_scroll_when_changing_directories() {
+        for page in [
+            include_str!("../assets/manage.html"),
+            include_str!("../assets/connect.html"),
+        ] {
+            let start = page.find("async function loadDirs").unwrap();
+            let block = &page[start..];
+            let end = block.find("\n    }").unwrap_or(block.len());
+            assert!(
+                block[..end].contains("$(\"browse-dirs\").scrollTop = 0;"),
+                "切换目录后必须回到列表顶部"
+            );
+        }
+    }
+
+    #[test]
+    fn bound_state_requires_new_device_registration() {
+        let root = std::env::temp_dir().join(format!(
+            "atlink-bound-test-{}",
+            atlink_client::generate_random_hex_id(4).unwrap()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        assert!(!super::device_bound(&root));
+        std::fs::write(root.join("identity.json"), b"{}").unwrap();
+        assert!(!super::device_bound(&root));
+        atlink_client::DeviceRegistrationRecord {
+            hub_url: "https://link.example.test".into(),
+            discovery_url: "https://link.example.test/link/v0/endpoint".into(),
+            device_id: "dev-test".into(),
+            device_token: None,
+            device_signing_pkcs8_base64: atlink_core::RedactedSecret::new("fixture"),
+            add_assistants: false,
+            first_agent_id: String::new(),
+            first_instance_key: String::new(),
+            unbound: false,
+            registration_blocked: false,
+        }
+        .save_to_state_dir(&root)
+        .unwrap();
+        assert!(super::device_bound(&root));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod bind_flow_tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn resident_binding_automatically_enables_selected_assistant() {
+        use std::os::unix::fs::PermissionsExt;
+        let world = atlink_test_hub::PublicFixtureWorld::start();
+        world.hub().set_device_registry_enabled(true);
+        let root = short_live_root("bindflow");
+        let project = root.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let sleeper = root.join("sleeper.sh");
+        std::fs::write(&sleeper, "#!/bin/sh\nsleep 30\n").unwrap();
+        std::fs::set_permissions(&sleeper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut options = atlink_cli::service::ServiceOptions::new(root.clone());
+        options.skip_panel = true;
+        options.worker_program = Some(sleeper);
+        let host = atlink_cli::service::ServiceHost::start(options).unwrap();
+        let handle = std::thread::spawn(move || host.serve_until_quit().unwrap());
+        wait_live_ipc(&root);
+        let panel = Arc::new(Panel::new());
+        let project_text = project.to_string_lossy().into_owned();
+        begin_resident_bind(
+            &root,
+            &panel,
+            "grok",
+            "default",
+            &project_text,
+            &world.hub().hub_url(),
+        )
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let state = panel.state.lock().expect("panel state").clone();
+            if state.phase == "done" || state.phase == "error" {
+                assert_eq!(state.phase, "done", "{}", state.message);
+                break;
+            }
+            assert!(Instant::now() < deadline, "等待一键绑定超时");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(DeviceRegistrationRecord::load_from_state_dir(&root).is_ok());
+        let key = std::fs::read_dir(root.join("instances"))
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .next()
+            .expect("绑定后应有首个实例目录");
+        assert!(
+            atlink_client::InstanceEnablement::load(&root, &key)
+                .unwrap()
+                .enabled
+        );
+        let spec = std::fs::read_to_string(
+            root.join("runtime")
+                .join("workers")
+                .join(&key)
+                .join("worker-spec.json"),
+        )
+        .unwrap();
+        assert!(spec.contains("\"adapterId\": \"grok\""), "{spec}");
+        assert!(spec.contains(&project_text), "{spec}");
+        let cfg = atlink_cli::control::ConfigStore::open(&root)
+            .unwrap()
+            .load_or_default()
+            .unwrap();
+        assert_eq!(cfg.desired_state, "running");
+        assert!(
+            cfg.instances
+                .iter()
+                .any(|item| item.adapter_id == "grok" && item.instance_key == key)
+        );
+        stop_live_host(&root, handle);
     }
 }

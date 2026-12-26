@@ -113,6 +113,21 @@ pub fn layout_for(config_root: &Path) -> RuntimeLayout {
     }
 }
 
+/// 查询当前正在运行的常驻服务实际使用的可执行文件；旧服务未上报时为 None。
+pub fn live_service_program(config_root: &Path) -> Option<PathBuf> {
+    let req = ControlRequest::new(ControlOp::Snapshot, ipc_root_string(config_root));
+    let resp = ipc_call(config_root, &req).ok()?;
+    if !resp.ok {
+        return None;
+    }
+    let raw = resp.result.as_ref()?.get("programPath")?.as_str()?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let path = PathBuf::from(raw);
+    Some(path.canonicalize().unwrap_or(path))
+}
+
 fn recorded_program_path(record: Option<&InstallRecord>) -> Option<PathBuf> {
     let record = record?;
     for raw in [&record.launcher_path, &record.program_path] {

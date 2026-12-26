@@ -1218,14 +1218,14 @@ mod tests {
                 paused: false,
                 online_count: 2,
                 enabled_count: 3,
-                update_available_version: Some("0.3.2".into()),
+                update_available_version: Some("0.3.4".into()),
             }),
             true,
         );
         assert!(online.can_pause && !online.can_resume && !online.dim_icon && online.login_start);
         assert!(online.status_line.contains("2 个助手在线"));
-        assert_eq!(online.update_menu_title, "发现新版本 v0.3.2…");
-        assert!(online.tooltip.contains("0.3.2"));
+        assert_eq!(online.update_menu_title, "发现新版本 v0.3.4…");
+        assert!(online.tooltip.contains("0.3.4"));
 
         let idle = build_tray_menu_view(
             Some(&TraySnapshot {

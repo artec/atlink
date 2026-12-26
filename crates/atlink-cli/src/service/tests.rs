@@ -335,11 +335,29 @@ fn seed_two_sleep_instances(root: &Path) {
 
 #[cfg(unix)]
 fn seed_instance_identity(root: &Path, key: &str, hub_url: &str) {
-    use atlink_client::{BoundIdentity, LocalLedger};
+    use atlink_client::{BoundIdentity, DeviceRegistrationRecord, LocalLedger};
     use atlink_core::{Ed25519KeyPair, RedactedSecret};
     use base64::Engine;
     use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
     let (pkcs8, _) = Ed25519KeyPair::generate().unwrap();
+    if DeviceRegistrationRecord::load_from_state_dir(root).is_err() {
+        DeviceRegistrationRecord {
+            hub_url: hub_url.into(),
+            discovery_url: format!("{hub_url}/link/v0/endpoint"),
+            device_id: "dev-test".into(),
+            device_token: None,
+            device_signing_pkcs8_base64: RedactedSecret::new(
+                BASE64_STANDARD.encode(pkcs8.expose_bytes()),
+            ),
+            add_assistants: true,
+            first_agent_id: format!("ag-{key}"),
+            first_instance_key: key.into(),
+            unbound: false,
+            registration_blocked: false,
+        }
+        .save_to_state_dir(root)
+        .unwrap();
+    }
     let dir = atlink_client::instance_dir(root, key).unwrap();
     BoundIdentity {
         hub_url: hub_url.into(),
@@ -715,5 +733,52 @@ fn reconfigure_resets_backoff_and_revives_worker() {
     assert!(pid_alive(pid));
     stop_host(&root);
     let _ = handle.join();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[cfg(unix)]
+#[test]
+fn configure_rejects_unbound_assistant_with_bind_hint() {
+    let root = short_root("unbound");
+    let _home = isolated_home(&root);
+    let project = root.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let handle = spawn_host(root.clone(), None);
+    wait_ipc(&root);
+    let mut req = ControlRequest::new(ControlOp::Configure, ipc_root(&root));
+    req.operation_id = Some("cfg-unbound".into());
+    req.expected_revision = Some(snap_revision(&root));
+    req.payload = json!({
+        "adapterId": "grok",
+        "enabled": true,
+        "projectId": "default",
+        "projectDir": project.to_string_lossy(),
+        "allowLoopback": false
+    });
+    let resp = IpcClient::call(&root, &req).unwrap();
+    assert!(!resp.ok, "{resp:?}");
+    let err = resp.error.unwrap_or_default();
+    assert!(err.contains("尚未绑定账号"), "{err}");
+    assert!(err.contains("npx @artec/atlink bind"), "{err}");
+    assert!(!err.contains("未找到设备登记材料"), "{err}");
+    assert!(!root.join("runtime").join("worker-spec.json").exists());
+    assert!(root.join("instances").read_dir().is_err());
+    stop_host(&root);
+    let _ = handle.join();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[cfg(unix)]
+#[test]
+fn exclusive_write_helper_stops_running_service_and_releases_lock() {
+    let root = short_root("exclusive");
+    let _home = isolated_home(&root);
+    let handle = spawn_host(root.clone(), None);
+    wait_ipc(&root);
+    assert!(reject_if_writer_conflict(&root).is_err());
+    assert!(super::stop_service_for_exclusive_write(&root).unwrap());
+    let _ = handle.join();
+    assert!(reject_if_writer_conflict(&root).is_ok());
+    assert!(!super::stop_service_for_exclusive_write(&root).unwrap());
     let _ = std::fs::remove_dir_all(&root);
 }

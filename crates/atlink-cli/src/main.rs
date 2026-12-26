@@ -10,7 +10,7 @@ use atlink_core::{
     PermissionPolicy, VirtualPathMapper, wire::ClientSoftwareInfo,
 };
 use std::env;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -184,19 +184,50 @@ fn cmd_bind(args: &[String]) -> Result<(), String> {
         i += 1;
     }
 
-    guard_writer(&state_dir)?;
+    let was_running = atlink_cli::service::stop_service_for_exclusive_write(&state_dir)?;
+    let result = bind_with_writer_guard(&state_dir, &hub_url, &machine_label, allow_loopback);
+    let restarted = if was_running {
+        atlink_cli::service::start_detached_service(&state_dir, &[])
+    } else {
+        Ok(())
+    };
+    match (result, restarted) {
+        (Ok(()), Ok(())) => {
+            if was_running {
+                println!(
+                    "这台电脑已连接，常驻服务已恢复。请重新运行 npx @artec/atlink 打开管理页。"
+                );
+            } else {
+                println!("这台电脑已连接。");
+            }
+            Ok(())
+        }
+        (Err(err), Ok(())) => Err(err),
+        (Ok(()), Err(restart_err)) => {
+            Err(format!("这台电脑已连接，但常驻服务恢复失败：{restart_err}"))
+        }
+        (Err(err), Err(restart_err)) => Err(format!("{err}；常驻服务恢复失败：{restart_err}")),
+    }
+}
+
+fn bind_with_writer_guard(
+    state_dir: &Path,
+    hub_url: &str,
+    machine_label: &str,
+    allow_loopback: bool,
+) -> Result<(), String> {
+    guard_writer(state_dir)?;
     let opts = BindOptions {
-        hub_url: hub_url.clone(),
-        state_dir,
-        machine_label,
+        hub_url: hub_url.to_string(),
+        state_dir: state_dir.to_path_buf(),
+        machine_label: machine_label.to_string(),
         software: software_info(),
-        allow_loopback: atlink_cli::bind::bind_allow_loopback(&hub_url, allow_loopback),
+        allow_loopback: atlink_cli::bind::bind_allow_loopback(hub_url, allow_loopback),
         max_poll_attempts: 120,
         poll_interval_override_ms: None,
     };
     let mut ui = TerminalBindInteraction;
     atlink_cli::bind::bind_and_register(&opts, &mut ui, None)?;
-    println!("这台电脑已连接。");
     Ok(())
 }
 
@@ -298,29 +329,47 @@ fn cmd_open(args: &[String]) -> Result<(), String> {
 }
 
 fn ensure_and_wake_resident(state_dir: &std::path::Path) -> Result<(), String> {
-    let locate = atlink_cli::runtime::locate_service(state_dir);
-    if locate.program_missing {
+    let current = atlink_cli::runtime::current_program_path();
+    let installed = atlink_cli::update::installed_current_binary(state_dir);
+    let mut locate = atlink_cli::runtime::locate_service(state_dir);
+    let use_current_build = match installed.as_ref() {
+        Some(installed) => installed != &current,
+        None => locate.program_missing,
+    };
+    if locate.program_missing && !use_current_build {
         return Err(atlink_cli::runtime::try_wake_installed(state_dir)
             .err()
             .unwrap_or_else(|| "已安装程序缺失，请重新定位稳定入口后再打开。".into()));
     }
     if locate.ipc_up {
-        match atlink_cli::runtime::try_wake_installed(state_dir) {
-            Ok(Some(wake)) => {
-                atlink_cli::runtime::present_management_wake(&wake);
-                return Ok(());
+        let running_current = atlink_cli::runtime::live_service_program(state_dir)
+            .is_some_and(|program| program == current);
+        if !use_current_build || running_current {
+            match atlink_cli::runtime::try_wake_installed(state_dir) {
+                Ok(Some(wake)) => {
+                    atlink_cli::runtime::present_management_wake(&wake);
+                    return Ok(());
+                }
+                Ok(None) => {}
+                // 残留的失效套接字且服务锁未占用时，允许继续拉起常驻服务并覆盖陈旧套接字。
+                Err(_) if !locate.lock_held => {}
+                Err(err) => return Err(err),
             }
-            Ok(None) => {}
-            // 残留的失效套接字且服务锁未占用时，允许继续拉起常驻服务并覆盖陈旧套接字。
-            Err(_) if !locate.lock_held => {}
-            Err(err) => return Err(err),
+        } else {
+            atlink_cli::service::stop_service_for_exclusive_write(state_dir)?;
+            locate = atlink_cli::runtime::locate_service(state_dir);
         }
     }
     if locate.lock_held {
         return Err(atlink_cli::runtime::writer_conflict_message());
     }
-    atlink_cli::update::ensure_stable_program_installed(state_dir).map_err(|e| e.to_string())?;
-    atlink_cli::service::start_detached_service(state_dir, &[])?;
+    if use_current_build {
+        atlink_cli::service::start_detached_service_with_program(state_dir, &[], &current)?;
+    } else {
+        atlink_cli::update::ensure_stable_program_installed(state_dir)
+            .map_err(|e| e.to_string())?;
+        atlink_cli::service::start_detached_service(state_dir, &[])?;
+    }
     let wake = atlink_cli::runtime::try_wake_installed(state_dir)?
         .ok_or_else(|| "常驻服务已启动但未能获取管理页地址。".to_string())?;
     println!("ATLink 常驻服务已启动（关闭终端后仍会在后台与菜单栏保持运行）。");

@@ -20,7 +20,16 @@ pub fn enable_assistant(
     if !Path::new(project_dir).is_absolute() {
         return Err("项目目录必须是绝对路径".into());
     }
-    let instance_key = resolve_enable_key(root, adapter_id, allow_loopback)?;
+    let device = DeviceRegistrationRecord::load_from_state_dir(root).map_err(|err| match err {
+        atlink_client::ClientError::MissingCredentials(_) => {
+            "这台电脑尚未绑定账号，请先在终端运行 `npx @artec/atlink bind` 完成绑定。".to_string()
+        }
+        other => other.to_string(),
+    })?;
+    if device.unbound {
+        return Err("这台电脑已经解除连接".into());
+    }
+    let instance_key = resolve_enable_key(root, adapter_id, allow_loopback, &device)?;
     let (command, args) = launch_command(record.id, record.command)?;
     let spec = WorkerSpec {
         project_id: project_id.to_string(),
@@ -105,19 +114,15 @@ fn resolve_enable_key(
     root: &Path,
     adapter_id: &str,
     allow_loopback: bool,
+    device: &DeviceRegistrationRecord,
 ) -> Result<String, String> {
     if let Some(key) = instance_key_for_adapter(root, adapter_id) {
         return Ok(key);
     }
-    let device =
-        DeviceRegistrationRecord::load_from_state_dir(root).map_err(|err| err.to_string())?;
-    if device.unbound {
-        return Err("这台电脑已经解除连接".into());
-    }
     if first_instance_unassigned(root, &device.first_instance_key) {
-        return Ok(device.first_instance_key);
+        return Ok(device.first_instance_key.clone());
     }
-    add_assistant_instance(root, &device, allow_loopback)
+    add_assistant_instance(root, device, allow_loopback)
 }
 
 fn add_assistant_instance(

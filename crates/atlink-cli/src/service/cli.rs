@@ -18,7 +18,7 @@ pub fn run_cli(args: &[String], default_root: PathBuf) -> Result<(), String> {
     };
     match op {
         "run" => run_main(&root, &rest[1..]),
-        "start" => start_detached(&root, &rest[1..]),
+        "start" => start_detached(&root, &rest[1..], None),
         "stop" => stop_service(&root),
         "worker" => run_worker_cli(&rest[1..], root),
         "enable" => enable_cli(&root, &rest[1..]),
@@ -262,10 +262,65 @@ fn find_on_path(name: &str) -> Option<String> {
 
 /// 在后台脱离终端拉起常驻服务并等待本机 IPC 就绪。
 pub fn start_detached_service(root: &Path, args: &[String]) -> Result<(), String> {
-    start_detached(root, args)
+    start_detached(root, args, None)
 }
 
-fn start_detached(root: &Path, args: &[String]) -> Result<(), String> {
+/// 用调用方指定的可执行文件启动常驻服务（用于本地调试构建覆盖旧安装）。
+pub fn start_detached_service_with_program(
+    root: &Path,
+    args: &[String],
+    program: &Path,
+) -> Result<(), String> {
+    start_detached(root, args, Some(program))
+}
+
+/// 需要独占写锁的命令（如 `atlink bind`）在服务运行时先经 IPC 安全停止常驻服务。
+pub fn stop_service_for_exclusive_write(root: &Path) -> Result<bool, String> {
+    let locate = crate::runtime::locate_service(root);
+    if !locate.running {
+        return Ok(false);
+    }
+    if !locate.ipc_up {
+        return Err(crate::runtime::writer_conflict_message());
+    }
+    let snap = match ipc_call(root, ControlOp::Snapshot, None, None) {
+        Ok(snap) => snap,
+        Err(_) if !crate::runtime::locate_service(root).lock_held => return Ok(false),
+        Err(err) => return Err(err),
+    };
+    if !snap.ok {
+        return Err("无法读取运行中的常驻服务状态".into());
+    }
+    let stopped = ipc_call(
+        root,
+        ControlOp::Quit,
+        Some(snap.revision),
+        Some("cli-exclusive-stop"),
+    )?;
+    if !stopped.ok {
+        return Err(format!(
+            "停止常驻服务失败：{}",
+            stopped.error.unwrap_or_else(|| "unknown".into())
+        ));
+    }
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let panel_addr = std::net::SocketAddr::from(([127, 0, 0, 1], crate::control::PANEL_PORT));
+    while Instant::now() < deadline {
+        let panel_busy =
+            std::net::TcpStream::connect_timeout(&panel_addr, Duration::from_millis(50)).is_ok();
+        if !crate::runtime::locate_service(root).running && !panel_busy {
+            return Ok(true);
+        }
+        thread::sleep(Duration::from_millis(40));
+    }
+    Err("常驻服务未能及时停止，请稍后重试。".into())
+}
+
+fn start_detached(
+    root: &Path,
+    args: &[String],
+    program_override: Option<&Path>,
+) -> Result<(), String> {
     atlink_client::ensure_secure_dir_0700(root).map_err(|e| format!("无法准备配置目录：{e}"))?;
     persist_cli_spec(root, args)?;
     if ipc_hello_ok(root) {
@@ -281,7 +336,10 @@ fn start_detached(root: &Path, args: &[String]) -> Result<(), String> {
         .iter()
         .filter(|arg| arg.as_str() != "--background")
         .collect();
-    let mut cmd = Command::new(&layout.program_path);
+    let program = program_override
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| layout.program_path.clone());
+    let mut cmd = Command::new(program);
     cmd.arg("service")
         .arg("run")
         .arg("--state-dir")

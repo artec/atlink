@@ -113,12 +113,12 @@ pub fn cdn_tarball_url(manifest_url: &str, version: &str, file: &str) -> Option<
     Some(out.to_string())
 }
 
-/// 构造 npmjs 单版本元数据地址：`https://registry.npmjs.org/@artec/atlink-darwin-arm64/0.3.0`。
+/// 构造 npmjs 单版本元数据地址：`https://registry.npmjs.org/@artec/atlink-darwin-arm64/0.3.3`。
 pub fn npm_package_version_url(registry_url: &str, package: &str, version: &str) -> String {
     format!("{}/{package}/{version}", registry_url.trim_end_matches('/'))
 }
 
-/// 构造 npmjs 压缩包直链：`https://registry.npmjs.org/@artec/atlink-darwin-arm64/-/atlink-darwin-arm64-0.3.0.tgz`。
+/// 构造 npmjs 压缩包直链：`https://registry.npmjs.org/@artec/atlink-darwin-arm64/-/atlink-darwin-arm64-0.3.3.tgz`。
 pub fn npm_tarball_url(registry_url: &str, package: &str, version: &str) -> String {
     let unscoped = package.split('/').next_back().unwrap_or(package);
     format!(
@@ -492,21 +492,21 @@ mod tests {
             npm_package_version_url(
                 "https://registry.npmjs.org/",
                 "@artec/atlink-darwin-arm64",
-                "0.3.0"
+                "0.3.3"
             ),
-            "https://registry.npmjs.org/@artec/atlink-darwin-arm64/0.3.0"
+            "https://registry.npmjs.org/@artec/atlink-darwin-arm64/0.3.3"
         );
         assert_eq!(
             npm_tarball_url(
                 "https://registry.npmjs.org/",
                 "@artec/atlink-darwin-arm64",
-                "0.3.0"
+                "0.3.3"
             ),
-            "https://registry.npmjs.org/@artec/atlink-darwin-arm64/-/atlink-darwin-arm64-0.3.0.tgz"
+            "https://registry.npmjs.org/@artec/atlink-darwin-arm64/-/atlink-darwin-arm64-0.3.3.tgz"
         );
         assert_eq!(
-            npm_tarball_url("https://registry.npmjs.org", "@artec/atlink", "0.3.0"),
-            "https://registry.npmjs.org/@artec/atlink/-/atlink-0.3.0.tgz"
+            npm_tarball_url("https://registry.npmjs.org", "@artec/atlink", "0.3.3"),
+            "https://registry.npmjs.org/@artec/atlink/-/atlink-0.3.3.tgz"
         );
     }
 

@@ -1397,12 +1397,12 @@ mod tests {
             "paused": false,
             "online": true,
             "instances": [{"enabled": true, "online": true}],
-            "updateCheck": {"available": true, "version": "0.3.2"}
+            "updateCheck": {"available": true, "version": "0.3.4"}
         });
         let snap = parse_tray_snapshot(Some(&raw)).unwrap();
         let view = build_tray_menu_view(Some(&snap), true);
-        assert_eq!(view.update_menu_title, "发现新版本 v0.3.2…");
-        assert!(view.tooltip.contains("0.3.2"));
+        assert_eq!(view.update_menu_title, "发现新版本 v0.3.4…");
+        assert!(view.tooltip.contains("0.3.4"));
         assert!(view.can_pause && !view.can_resume && view.login_start);
 
         let long_tip = "A".repeat(200);

@@ -28,6 +28,7 @@ use std::time::Duration;
 pub struct ServiceOptions {
     pub config_root: PathBuf,
     pub worker_program: Option<PathBuf>,
+    pub service_program: Option<PathBuf>,
     pub skip_panel: bool,
 }
 
@@ -36,6 +37,7 @@ impl ServiceOptions {
         Self {
             config_root,
             worker_program: None,
+            service_program: None,
             skip_panel: false,
         }
     }
@@ -56,6 +58,7 @@ pub struct ServiceHost {
     slots: BTreeMap<String, InstanceSlot>,
     paused_keys: BTreeSet<String>,
     worker_program: Option<PathBuf>,
+    service_program: Option<PathBuf>,
     last_exit: Option<String>,
     last_failure: Option<String>,
     quit: Arc<AtomicBool>,
@@ -65,6 +68,9 @@ impl ServiceHost {
     pub fn start(options: ServiceOptions) -> Result<Self> {
         let root = canonical_config_root(&options.config_root)?;
         let lock = InstanceLock::acquire(&root)?;
+        let service_program = options
+            .service_program
+            .or_else(|| current_build_service_program(&root));
         let store = ConfigStore::open(&root)?;
         let mut config = store.load_or_default()?;
         clear_user_quit(&root);
@@ -83,6 +89,7 @@ impl ServiceHost {
             slots: BTreeMap::new(),
             paused_keys,
             worker_program: options.worker_program,
+            service_program,
             last_exit: None,
             last_failure: None,
             quit: Arc::new(AtomicBool::new(false)),
@@ -187,6 +194,7 @@ impl ServiceHost {
                 "lastFailure": self.last_failure,
                 "generation": self.generation,
                 "workerPid": self.legacy_pid().or_else(|| self.first_pid()),
+                "programPath": crate::runtime::current_program_path().to_string_lossy(),
                 "instances": self.instances_json(&instances),
                 "managementUrl": management_url(),
                 "drainNegotiated": snapshot_drain_negotiated(&self.root, &instances),
@@ -276,6 +284,11 @@ impl ServiceHost {
                 }
                 self.absorb_disk_instances();
                 self.reload_slots();
+                let mut persist_desired = false;
+                if enabled && !self.config.paused && self.config.desired_state != "running" {
+                    self.config.desired_state = "running".into();
+                    persist_desired = true;
+                }
                 if enabled && let Some(slot) = self.slots.get_mut(&key) {
                     // 启用或更新目录后重置历史熔断与退避，避免修复配置后槽位继续卡死。
                     slot.start_failures = 0;
@@ -284,15 +297,15 @@ impl ServiceHost {
                 if self.config.desired_state == "running" && !self.config.paused {
                     self.ensure_workers();
                 }
-                if self.config.revision > before_revision {
-                    self.snapshot()
-                } else {
+                if persist_desired || self.config.revision <= before_revision {
                     match self.persist() {
                         Ok(()) => self.snapshot(),
                         Err(err) => {
                             ControlResponse::err(self.config.revision, self.generation, err.code)
                         }
                     }
+                } else {
+                    self.snapshot()
                 }
             }
             Ok(None) => {
@@ -462,7 +475,12 @@ impl ServiceHost {
         if !may_spawn(slot, &self.root, paused, quitting) {
             return;
         }
-        match spawn_slot(slot, &self.root, self.worker_program.as_deref()) {
+        match spawn_slot(
+            slot,
+            &self.root,
+            self.worker_program.as_deref(),
+            self.service_program.as_deref(),
+        ) {
             Ok(()) => {
                 self.generation = self.generation.max(slot.generation);
             }
@@ -671,6 +689,15 @@ fn apply_start_desired(root: &Path, config: &mut ServiceConfig) {
         config.desired_state = "paused".into();
     } else if load_worker_spec(root).is_some() || !discover_instance_keys(root).is_empty() {
         config.desired_state = "running".into();
+    }
+}
+
+fn current_build_service_program(root: &Path) -> Option<PathBuf> {
+    let current = crate::runtime::current_program_path();
+    match crate::update::installed_current_binary(root) {
+        Some(installed) if installed != current => Some(current),
+        None if crate::runtime::locate_service(root).program_missing => Some(current),
+        _ => None,
     }
 }
 

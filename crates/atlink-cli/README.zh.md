@@ -6,6 +6,8 @@ ATLink v0 的通用 stdio ACP 桥接 CLI 与本机专属 Agent 适配器集合�
 
 ## 概览
 
+当前工作区基线为 ATLink **0.3.3**；CLI 与四个平台二进制包必须保持精确同版。
+
 `atlink-cli` 通过 `atlink-client` 将本机 AI Agent 接入 ATLink Hub。通用桥接路径不包含任何 Agent 名称特判：任何 stdio ACP 命令都可以通过 `--` 传入。同时本 crate 内置了共享 `agent_jobs` 调度、按需历史问答、附件与简报能力的专属适配器：[Codex](../../docs/codex.md)、[Claude Code](../../docs/claude.md)、[Grok](../../docs/grok.md)、[Antigravity（`agy`）](../../docs/antigravity.md)、[Gemini CLI](../../docs/gemini.md)、[OpenCode](../../docs/opencode.md)、[Pi](../../docs/pi.md)、[DeepSeek](../../docs/deepseek.md)、[Qoder](../../docs/qoder.md)、[MiniMax](../../docs/minimax.md) 与 [Kimi](../../docs/kimi.md)。本 crate 还提供 `StdioAcpBackend` 库类型，供测试与嵌入式宿主使用。
 
 构建：
@@ -16,13 +18,37 @@ cargo build -p atlink-cli
 ./target/debug/atlink --version
 ```
 
-npm 包 `@artec/atlink` 是对该二进制的轻量启动器封装。
+npm 包 `@artec/atlink` 负责安装并启动该二进制；macOS/Linux 与 Windows 一键安装脚本无需 Node.js 即可写入同一套签名的 `~/.atlink/program/` 目录布局。
 
 ## 命令
 
 ### `atlink` / `atlink open` 与 `atlink connect`
 
-不带参数运行 `atlink`（或 `npx @artec/atlink` / `atlink open`）会自动初始化稳定入口 `~/.atlink/program/launcher`、在后台拉起常驻服务（含 macOS 菜单栏托盘图标），并打开新版管理页（`http://127.0.0.1:9527/`）；服务已在运行时直接唤起管理页，停止后再次运行自动重新拉起。加上 `--once`（或 `--temporary`）则进入前台临时连接页而不安装常驻入口。`atlink connect` 用于直接执行终端连接流程。
+不带参数运行 `atlink`（或 `npx @artec/atlink` / `atlink open`）会自动安装或更新稳定启动器布局 `~/.atlink/program/`（macOS 为 `ATLink.app`，Windows 为 `ATLink.exe`）、在后台拉起常驻服务与 macOS/Windows 原生系统托盘，并打开新版管理页（`http://127.0.0.1:9527/`）。macOS/Linux 可运行 `curl -fsSL https://cdn.artec.net/atlink/install.sh | sh`，Windows PowerShell 可运行 `irm https://cdn.artec.net/atlink/install.ps1 | iex`，无需 Node.js 即可完成同源安装。服务已在运行时直接唤起管理页，停止后再次运行自动重新拉起。加上 `--once`（或 `--temporary`）则进入前台临时连接页而不安装常驻入口。`atlink connect` 用于直接执行终端连接流程。
+
+### `atlink service`
+
+```text
+atlink service status|locate|wake|run|start|stop|restart|install|uninstall|update [--state-dir <dir>]
+```
+
+查看或控制后台常驻服务与稳定启动器，包括登录自启、脱离终端启动及服务驱动的更新流程。
+
+### `atlink update`
+
+```text
+atlink update [--check] [--yes] [--recover] [--state-dir <dir>]
+```
+
+检查或安装新版本：校验 Ed25519 签名清单与平台包精确大小/SHA-256，支持暂存、自检、失败回退恢复及 CDN 到 npmjs 的自动回退。后台定时检查在服务启动后延迟运行一次，此后每 24 小时检查一次；自动安装默认关闭，可在管理页或系统托盘中显式开启。
+
+### `atlink migrate`
+
+```text
+atlink migrate [preview|apply|resume] [--state-dir <dir>] [--confirm-adapter <id>]
+```
+
+预览、应用或续跑旧版 `0.2.x` 状态目录到 `instances/<instanceKey>/` 布局的迁移，可显式确认特定适配器映射。
 
 ### `atlink bind`
 
@@ -35,6 +61,7 @@ atlink bind [--hub-url <url>] [--state-dir <dir>] [--machine-label <label>] [--a
 - 绑定结果始终锁定为 `aal1_hub_hosted`。
 - `--allow-loopback` 仅用于本地测试，允许回环主机使用明文 `http://`/`ws://`。生产环境禁止使用。
 - 落盘前必须在终端显式输入 `[y/N]`。
+- 若常驻服务正在运行，`bind` 会先经本机 IPC 安全停止服务，取得独占写权限后完成绑定，并自动恢复常驻服务；随后可按需重新运行 `npx @artec/atlink` 打开管理页。
 - 成功后打印 `agentId` 与 `ledgerId`。
 
 ### `atlink trust-key`
@@ -70,20 +97,20 @@ atlink run [--state-dir <dir>] [--project <id>=<dir>]... [--detail summary|detai
 ### 定时任务管理
 
 ```text
-atlink codex-tasks list | enable <id> | pause <id> [--state-dir <dir>]
-atlink claude-tasks list | enable <id> | pause <id> [--state-dir <dir>]
-atlink grok-tasks list | enable <id> | pause <id> [--state-dir <dir>]
-atlink agy-tasks list | enable <id> | pause <id> [--state-dir <dir>]
-atlink gemini-tasks list | enable <id> | pause <id> [--state-dir <dir>]
-atlink opencode-tasks list | enable <id> | pause <id> [--state-dir <dir>]
-atlink pi-tasks list | enable <id> | pause <id> [--state-dir <dir>]
-atlink deepseek-tasks list | enable <id> | pause <id> [--state-dir <dir>]
-atlink qoder-tasks list | enable <id> | pause <id> [--state-dir <dir>]
-atlink minimax-tasks list | enable <id> | pause <id> [--state-dir <dir>]
-atlink kimi-tasks list | enable <id> | pause <id> [--state-dir <dir>]
+atlink codex-tasks list | enable <id> | pause <id> [--state-dir <dir>] [--instance-key <key>]
+atlink claude-tasks list | enable <id> | pause <id> [--state-dir <dir>] [--instance-key <key>]
+atlink grok-tasks list | enable <id> | pause <id> [--state-dir <dir>] [--instance-key <key>]
+atlink agy-tasks list | enable <id> | pause <id> [--state-dir <dir>] [--instance-key <key>]
+atlink gemini-tasks list | enable <id> | pause <id> [--state-dir <dir>] [--instance-key <key>]
+atlink opencode-tasks list | enable <id> | pause <id> [--state-dir <dir>] [--instance-key <key>]
+atlink pi-tasks list | enable <id> | pause <id> [--state-dir <dir>] [--instance-key <key>]
+atlink deepseek-tasks list | enable <id> | pause <id> [--state-dir <dir>] [--instance-key <key>]
+atlink qoder-tasks list | enable <id> | pause <id> [--state-dir <dir>] [--instance-key <key>]
+atlink minimax-tasks list | enable <id> | pause <id> [--state-dir <dir>] [--instance-key <key>]
+atlink kimi-tasks list | enable <id> | pause <id> [--state-dir <dir>] [--instance-key <key>]
 ```
 
-查看、本机确认启用或暂停对应适配器独立 SQLite 数据库中的定时任务（状态目录下分别为 `codex-jobs.sqlite`、`claude-jobs.sqlite`、`grok-jobs.sqlite`、`agy-jobs.sqlite`、`gemini-jobs.sqlite`、`opencode-jobs.sqlite`、`pi-jobs.sqlite`、`deepseek-jobs.sqlite`、`qoder-jobs.sqlite`、`minimax-jobs.sqlite`、`kimi-jobs.sqlite`）。
+查看、本机确认启用或暂停对应适配器独立 SQLite 数据库中的定时任务（状态目录下分别为 `codex-jobs.sqlite`、`claude-jobs.sqlite`、`grok-jobs.sqlite`、`agy-jobs.sqlite`、`gemini-jobs.sqlite`、`opencode-jobs.sqlite`、`pi-jobs.sqlite`、`deepseek-jobs.sqlite`、`qoder-jobs.sqlite`、`minimax-jobs.sqlite`、`kimi-jobs.sqlite`）。同一助手登记多个实例时，可用 `--instance-key <key>` 指定具体实例。
 
 ### `atlink status`
 

@@ -4,13 +4,15 @@
 
 面向本机 AI Agent 的开放反向拨号 ACP 协议、Sans-I/O Rust 协议核心、阻塞本机客户端与通用桥接 CLI。
 
-## ATLink 0.3.x
+## ATLink 0.3.3
 
 0.3.x 新增单用户多助手常驻服务（独立子进程隔离与设备登记）、全新深浅色本机管理界面（`127.0.0.1:9527`，导航栏滚动贴顶）、macOS 与 Windows 原生系统托盘与「登录时启动」真实开关、旧版 `0.2.x` 状态目录迁移，以及基于内置 Ed25519 生产信任根的一键在线更新（签名清单 `latest.json` 与四平台二进制包托管于 CDN，并自动回退 npmjs，所有下载字节严格按签名清单 SHA-256 校验）。
 
+ATLink 0.3.3 新增 macOS/Linux 与 Windows 一键安装脚本、稳定 `ATLink.app` / `ATLink.exe` 启动器布局、Windows Authenticode 代码签名与校验管线，以及后台定时更新检查（自动安装仍默认关闭）。
+
 Codex、Claude Code、Grok、Antigravity（`agy`）、Gemini CLI、OpenCode、Pi、DeepSeek、Qoder、MiniMax 和 Kimi 的专属适配器支持选择项目与会话、按需读取历史问答、传送附件、运行定时任务和生成简报。客户端加强了会话与轮次校验，自动撤销过期审批，并在重连补交回复时核对回执。
 
-> 平台说明：macOS Apple Silicon 已完成全链路实测；Windows x64、Linux x64、macOS Intel 真机常驻验收与扩展外部 Agent 长稳演练将在 0.3.0 发布后陆续补测。
+> 当前版本：**0.3.3**（根 Cargo.toml、Cargo.lock 与五个 npm 包版本一致）。平台说明：macOS Apple Silicon 已完成全链路实测；Windows x64、Linux x64、macOS Intel 真机常驻验收与扩展外部 Agent 长稳演练仍待补测。
 
 - **协议**仍为 ATLink v0。通用 ACP 桥接器要求会话更新携带正确的 `sessionId`，提问结束时须返回非空的 `stopReason`。
 - **Rust 接入**直接构造 `WorkerOutbound::PermissionRequest` 时，须传入 `expires_at_ms`，即审批截止时刻的 Unix 毫秒时间戳。解构时可读取该字段或用 `..` 忽略。
@@ -74,40 +76,29 @@ npx @artec/atlink
 
 终端窗口可以随时关闭，服务会在后台与托盘继续运行；如需临时运行一次且不安装常驻入口，使用 `npx @artec/atlink --once`。
 
-### 3. 选择文件夹和助手
+### 3. 选择文件夹并启用助手
 
-1. 点「选择文件夹」，选出要让助手工作的文件夹。
-2. 点你要连接的助手，例如 Codex。如果列表里没有你要用的助手，说明这台电脑还没有把它装好。
+在管理页（`http://127.0.0.1:9527/`）点「选择文件夹」，选出要让助手工作的文件夹，再打开你要用的助手开关，例如 Grok 或 Codex。如果列表里没有该助手，说明这台电脑还没有安装它。
 
-### 4. 连接
+如果这台电脑尚未绑定账号，ATLink 会自动启动设备授权、打开确认页，并在弹窗里显示确认码。在确认页登录 my.at.cn 并确认这台电脑后，ATLink 会自动完成绑定并启用助手，不需要再到终端运行其他命令。
 
-点「连接」。
+### 4. 开始对话
 
-如果是第一次连接：
+助手显示在线后，打开 `https://my.at.cn`。
 
-1. 点「打开确认页」。
-2. 登录你要使用的 my.at.cn 账户。
-3. 按页面提示确认这台电脑。
+默认界面里打开「助手」，点这台电脑，就可以和刚才启用的助手对话。若你改用了经典对话，则在左侧点这台电脑。
 
-确认完成后，不用再回到连接页点第二次。
-
-### 5. 开始对话
-
-连接页出现「已经连上」后，点「打开 my.at.cn」。
-
-默认界面里打开「助手」，点这台电脑，就可以和刚才选中的助手对话。若你改用了经典对话，则在左侧点这台电脑。
-
-不要点「接入新电脑」。那一页只用来查找还没确认的电脑。
+不要点「接入新电脑」。那一页只用来查找还没绑定的电脑。
 
 ### 下次再用
 
-再做第 1 步到第 4 步。已经确认过、并且没有删除的电脑，不用重新确认。
+再运行第 1～2 步的安装或 npx 命令即可。已经绑定、并且没有删除的电脑不用重新确认。
 
 ### 如果没有成功
 
-- 页面提示连接失败：再点一次「连接」。
-- 「助手」里没有这台电脑：先看终端窗口是否还开着，再看登录的是不是刚才确认时用的那个账户。
-- 这台电脑以前连过别的账户：先在那个账户里删除这台电脑，再重新连接。
+- 确认页没有自动打开：点击授权弹窗里的「打开确认页」（或允许浏览器弹出新标签页），登录并确认这台电脑。
+- 「助手」里没有这台电脑：确认后台常驻服务仍在运行（重新运行 `npx @artec/atlink`），并检查登录的是不是刚才确认时用的账户。
+- 如果提示授权失败：关闭弹窗后重新打开助手开关，页面会重新发起设备授权。
 
 同一份说明也放在 [docs/connect-my.md](docs/connect-my.md)。
 
@@ -128,7 +119,7 @@ ATLink 是一个 MIT 许可的协议与工具链，用于在不开放入站端�
 | --- | --- |
 | [`crates/atlink-core`](crates/atlink-core/README.md) | Sans-I/O 协议核心：SAS、Ed25519、信任状态机、投递账本规则、出站脱敏、线缆帧、分片、MCP 门控、接力配额与可选扩展线缆类型。 |
 | [`crates/atlink-client`](crates/atlink-client/README.md) | 同步阻塞本机客户端（零 Tokio）：设备绑定、动态发现、反向 WebSocket、SQLite 持久化账本、Worker 心跳、权限审批、动态与控制泵。 |
-| [`crates/atlink-cli`](crates/atlink-cli/README.md) | `atlink` 命令行工具，提供 `open`、`connect`、`bind`、`trust-key`、`run`、`service`、`update`、`migrate`、`status` 与 `*-tasks`；内置 `127.0.0.1:9527` 管理页、macOS 菜单栏托盘与登录自启开关、签名在线更新器、11 个专属适配器，并支持通过 `-- <agent-cmd> [args...]` 桥接任意 stdio ACP Agent。 |
+| [`crates/atlink-cli`](crates/atlink-cli/README.md) | `atlink` 命令行工具，提供 `open`、`connect`、`bind`、`trust-key`、`run`、`service`、`update`、`migrate`、`status` 与 `*-tasks`；内置 `127.0.0.1:9527` 管理页、macOS 与 Windows 原生系统托盘及登录自启控制、签名在线更新器、11 个专属适配器，并支持通过 `-- <agent-cmd> [args...]` 桥接任意 stdio ACP Agent。 |
 | [`crates/atlink-test-hub`](crates/atlink-test-hub/README.md) | P0 故障注入测试 Hub 夹具：崩溃窗口、租约仲裁、恶意绑定钩子、MCP 门控与房间同步检查。 |
 | [`packages/atlink-web`](packages/atlink-web/README.md) | 零运行时依赖的 Web/Node 工具库，与 Rust 核心逐字节共享 `short_sas`、WebCrypto Ed25519 与帧分片实现。 |
 | [`npm/@artec/atlink`](npm/@artec/atlink/package.json) | npm 启动器包与平台相关 `optionalDependencies` 骨架，用于 `npx @artec/atlink`。 |
@@ -189,7 +180,7 @@ atlink run --state-dir ~/.atlink --project demo=/path/to/project -- <agent-cmd> 
 
 在 macOS 仓库根目录运行。需要 Bun、Node.js、npm、Rust、Xcode 命令行工具、Docker Desktop、cargo-xwin、LLVM 和 LLD。Apple Silicon 机器还需执行一次 `rustup target add x86_64-apple-darwin x86_64-pc-windows-msvc`。Intel Mac 将前一个目标换为 `aarch64-apple-darwin`。发布前用有 @artec 发布权限的账号登录 npmjs，按 npm 提示完成双重验证。
 
-- `bun run release patch`（或 `bun run release 0.3.0`）将同步版本、构建并公开发布五个 npm 包；五包核验通过后，若本机存在 `~/.atlink-release/atlink-update-signing-key.json`，还会自动从线上 `https://cdn.artec.net/atlink/latest.json` 计算下一个递增 `sequence`、签发 `latest.json` 并创建/更新 GitHub Release，触发 `.github/workflows/mirror-r2.yml` 验签核对 npmjs 五包字节后自动上传清单到 Cloudflare R2 CDN。可选 `--notes "更新说明"` 与 `--no-cdn`。
+- `bun run release patch`（或 `bun run release 0.3.3`）将同步版本、构建并公开发布五个 npm 包；五包核验通过后，若本机存在 `~/.atlink-release/atlink-update-signing-key.json`，还会自动从线上 `https://cdn.artec.net/atlink/latest.json` 计算下一个递增 `sequence`、签发 `latest.json` 并创建/更新 GitHub Release，触发 `.github/workflows/mirror-r2.yml` 验签核对 npmjs 五包字节后自动上传清单到 Cloudflare R2 CDN。可选 `--notes "更新说明"` 与 `--no-cdn`。
 - `bun run update:keygen` 仅在首次需要生成 ATLink 专属离线生产 Ed25519 密钥对时运行（拒绝写入仓库内，私钥保存在仓库外 `0600` 文件）。
 - `bun run bump patch` 只改版本，同步根 Cargo.toml、Cargo.lock、五个 package.json 和主包四项可选依赖。随后用 `bun run release` 发布当前版本，避免再次升版。
 - `bun run pack:npm` 只构建并校验当前版本，产物在 `dist/npm/<版本>/`。Linux 默认使用 Docker 的 amd64 Rust 镜像，可用 `ATLINK_LINUX_IMAGE` 指定相同工具链的本地 amd64 镜像。

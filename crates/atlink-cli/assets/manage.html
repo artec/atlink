@@ -1113,10 +1113,10 @@
           <div class="stack" style="gap: 0.65rem;">
             <div class="cmd-box">
               <div>
-                <div class="list-row-title">在终端绑定或重新确认这台电脑</div>
-                <code>atlink bind</code>
+                <div class="list-row-title">手动重新绑定命令（通常无需操作）</div>
+                <code>npx @artec/atlink bind</code>
               </div>
-              <button class="btn secondary sm" type="button" data-copy="atlink bind">复制命令</button>
+              <button class="btn secondary sm" type="button" data-copy="npx @artec/atlink bind">复制命令</button>
             </div>
             <div class="cmd-box">
               <div>
@@ -1225,6 +1225,22 @@
     </div>
   </dialog>
 
+  <!-- 设备授权弹窗 -->
+  <dialog id="bind-dialog" aria-labelledby="bind-dialog-title">
+    <div class="dialog-head">
+      <h3 id="bind-dialog-title">授权这台电脑</h3>
+    </div>
+    <div class="dialog-body">
+      <p class="hint" id="bind-dialog-message" style="margin: 0;">正在准备设备授权…</p>
+      <div class="folder-chip" id="bind-code" hidden>确认码：<strong id="bind-code-value"></strong></div>
+      <p class="hint" style="margin: 0;">在打开的确认页登录并确认后，会自动完成绑定并启用助手。</p>
+    </div>
+    <div class="dialog-foot">
+      <button class="btn primary" id="bind-open" type="button" hidden>打开确认页</button>
+      <button class="btn secondary" id="bind-close" type="button">后台继续</button>
+    </div>
+  </dialog>
+
   <!-- 退出确认弹窗 -->
   <dialog id="quit-dialog" closedby="any" aria-labelledby="quit-title">
     <div class="dialog-head">
@@ -1308,6 +1324,9 @@
     let browsePath = "";
     let selectedJobKey = "";
     let enableAfterPick = false;
+    let bindPending = false;
+    let bindDismissed = false;
+    let bindPopupUrl = "";
     let lastLiveDigest = "";
     let toastTimer = null;
     let pendingUpdateVersion = "";
@@ -1509,13 +1528,13 @@
         : (state.paused ? "点击恢复即可重新上线" : "与顶部菜单栏实时同步");
 
       $("metric-account").textContent = state.account || "尚未绑定";
-      $("metric-account-sub").textContent = state.bound ? "已建立本机安全会话" : "可通过终端 atlink bind 绑定";
+      $("metric-account-sub").textContent = state.bound ? "已建立本机安全会话" : "开启助手时自动引导授权";
 
       $("account-pill").textContent = state.bound ? "已绑定" : "尚未绑定";
       $("account-pill").className = "pill " + (state.bound ? "ok" : "");
       $("account-line").textContent = state.bound
         ? ("当前设备：" + state.computer + " · " + state.account + "。这里仅展示脱敏标识。")
-        : "这台电脑还没有绑定账号。运行下方终端命令即可安全配对。";
+        : "这台电脑还没有绑定账号。开启助手时会在当前页面自动完成设备授权。";
 
       $("current-version-pill").textContent = state.version ? ("当前 v" + state.version) : "预览版";
       const journal = state.updateJournal;
@@ -1655,7 +1674,7 @@
         pick.className = "btn outline sm";
         pick.disabled = state.disconnected;
         pick.textContent = item.folder ? "更改文件夹" : "选择文件夹";
-        pick.onclick = () => openPicker(item.instanceKey || item.adapterId, false);
+        pick.onclick = () => openPicker(item.instanceKey || item.adapterId, true);
         actions.append(pick);
 
         if (LIVE && item.instanceKey) {
@@ -1827,6 +1846,7 @@
       $("browse-path").textContent = data.path;
       $("browse-up").disabled = !data.parent;
       $("browse-up").onclick = () => data.parent && loadDirs(data.parent);
+      $("browse-dirs").scrollTop = 0;
       if (!data.dirs || data.dirs.length === 0) {
         const empty = document.createElement("div");
         empty.className = "empty-state";
@@ -1879,7 +1899,90 @@
       };
     }
 
+    function setBanner(message, danger = false) {
+      const banner = $("live-banner");
+      banner.hidden = !message;
+      banner.className = "banner" + (danger ? " danger" : "");
+      banner.textContent = message || "";
+    }
+
+    function showBindDialog(data) {
+      $("bind-dialog-message").textContent = data.message || "等待完成设备授权…";
+      $("bind-code").hidden = !data.userCode;
+      $("bind-code-value").textContent = data.userCode || "";
+      const open = $("bind-open");
+      open.hidden = !data.confirmUrl;
+      if (data.confirmUrl) {
+        open.dataset.url = data.confirmUrl;
+        if (bindPopupUrl !== data.confirmUrl) {
+          bindPopupUrl = data.confirmUrl;
+          window.open(data.confirmUrl, "_blank", "noopener");
+        }
+      }
+      if (!bindDismissed && !$("bind-dialog").open) $("bind-dialog").showModal();
+    }
+
+    async function refreshBindStatus() {
+      if (!LIVE) return;
+      try {
+        const res = await fetch("/status");
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data.phase === "binding") {
+          bindPending = true;
+          showBindDialog(data);
+        } else if (data.phase === "error" && bindPending) {
+          bindPending = false;
+          if ($("bind-dialog").open) $("bind-dialog").close();
+          setBanner(data.message || "设备授权失败，请重试。", true);
+          await loadLive(true);
+        } else if (data.phase === "done" && bindPending) {
+          bindPending = false;
+          if ($("bind-dialog").open) $("bind-dialog").close();
+          setBanner("");
+          await loadLive(true);
+          showToast(data.message || "已绑定并启用助手");
+        }
+      } catch {}
+    }
+
+    async function startBindAndEnable(item) {
+      if (!LIVE) return;
+      bindPending = true;
+      bindDismissed = false;
+      bindPopupUrl = "";
+      item.enabled = false;
+      render();
+      setBanner("正在准备设备授权…");
+      const url = "/bind/start?adapterId=" + encodeURIComponent(item.adapterId)
+        + "&projectId=default"
+        + "&projectDir=" + encodeURIComponent(item.folder || "");
+      try {
+        const res = await fetch(url, { method: "POST", headers: writeHeaders() });
+        const data = await res.json().catch(() => ({}));
+        if (res.status === 409) {
+          await refreshBindStatus();
+          return;
+        }
+        if (!res.ok || data.ok === false) {
+          bindPending = false;
+          setBanner(data.error || "无法开始设备授权，请稍后重试。", true);
+          await loadLive(true);
+          return;
+        }
+        await refreshBindStatus();
+      } catch {
+        bindPending = false;
+        setBanner("无法连接本机服务，请稍后重试。", true);
+      }
+    }
+
     async function setAssistantEnabled(item, enabled) {
+      if (LIVE && enabled && !state.bound) {
+        if (!item.folder) { openPicker(item.adapterId, true); return; }
+        await startBindAndEnable(item);
+        return;
+      }
       item.enabled = enabled;
       if (!LIVE) {
         item.status = enabled ? "online" : "closed";
@@ -2250,16 +2353,28 @@
       const item = assistantById(pickingFor);
       if (item) item.folder = browsePath;
       $("picker-dialog").close("confirm");
-      const turnOn = !!(item && (item.enabled || enableAfterPick));
       enableAfterPick = false;
-      if (LIVE && item) void setAssistantEnabled(item, turnOn);
-      else {
+      if (LIVE && item) {
+        if (!state.bound) void startBindAndEnable(item);
+        else void setAssistantEnabled(item, true);
+      } else {
         render();
         showToast("已授权文件夹");
       }
     };
 
+    $("bind-open").onclick = () => {
+      const url = $("bind-open").dataset.url;
+      if (url) window.open(url, "_blank", "noopener");
+    };
+    $("bind-close").onclick = () => {
+      bindDismissed = true;
+      $("bind-dialog").close();
+    };
+    $("bind-dialog").addEventListener("cancel", () => { bindDismissed = true; });
+
     enableBackdropClose($("picker-dialog"), cancelPicker);
+    enableBackdropClose($("bind-dialog"), () => { bindDismissed = true; });
     enableBackdropClose($("quit-dialog"));
     enableBackdropClose($("update-dialog"));
 
@@ -2292,6 +2407,12 @@
 
     if (LIVE) {
       void loadLive(true);
+      void refreshBindStatus();
+      setInterval(() => {
+        if (document.visibilityState === "visible" && (!state.disconnected || awaitingRestart)) {
+          void refreshBindStatus();
+        }
+      }, 1000);
       setInterval(() => {
         if (document.visibilityState === "visible" && !anyDialogOpen() && (!state.disconnected || awaitingRestart)) {
           void loadLive(false);

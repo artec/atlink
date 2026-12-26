@@ -1226,7 +1226,10 @@ mod tests {
         let root = isolated_root("normalize-app");
         let prog = root.join("program");
         let app_exe = prog.join("ATLink.app/Contents/MacOS/ATLink");
-        let ver_bin = prog.join("versions/0.3.2/darwin-arm64/atlink");
+        let ver_bin = prog.join(format!(
+            "versions/{}/darwin-arm64/atlink",
+            env!("CARGO_PKG_VERSION")
+        ));
         let plain = prog.join("ATLink");
         fs::create_dir_all(app_exe.parent().unwrap()).unwrap();
         fs::create_dir_all(ver_bin.parent().unwrap()).unwrap();

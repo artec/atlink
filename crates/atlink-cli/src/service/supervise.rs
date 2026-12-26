@@ -108,9 +108,10 @@ pub fn spawn_slot(
     slot: &mut InstanceSlot,
     config_root: &Path,
     worker_program: Option<&Path>,
+    service_program: Option<&Path>,
 ) -> Result<()> {
     slot.generation = slot.generation.saturating_add(1);
-    let mut child = spawn_worker_process(config_root, slot, worker_program)?;
+    let mut child = spawn_worker_process(config_root, slot, worker_program, service_program)?;
     let stdin = child.stdin.take();
     slot.worker = Some(WorkerProc { child, stdin });
     slot.last_failure = None;
@@ -177,9 +178,11 @@ fn spawn_worker_process(
     config_root: &Path,
     slot: &InstanceSlot,
     worker_program: Option<&Path>,
+    service_program: Option<&Path>,
 ) -> Result<Child> {
     let layout = layout_for(config_root);
     let program = worker_program
+        .or(service_program)
         .map(Path::to_path_buf)
         .unwrap_or_else(|| layout.program_path.clone());
     let mut cmd = Command::new(&program);

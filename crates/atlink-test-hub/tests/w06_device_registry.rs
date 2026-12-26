@@ -31,7 +31,7 @@ fn bind_opts(world: &PublicFixtureWorld, state_dir: std::path::PathBuf) -> BindO
         machine_label: "office-mac".into(),
         software: ClientSoftwareInfo {
             name: "w06".into(),
-            version: "0.3.0".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
         },
         allow_loopback: true,
         max_poll_attempts: 5,

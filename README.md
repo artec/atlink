@@ -4,13 +4,15 @@ English | [中文](README.zh.md)
 
 Open reverse-dial ACP protocol, Sans-I/O Rust protocol core, blocking native client, and generic bridge CLI for connecting local AI agents.
 
-## ATLink 0.3.x
+## ATLink 0.3.3
 
-0.3.x introduces a single-user resident service with multi-assistant process isolation, device registry support (`deviceId` + independent per-assistant `agentId`), a redesigned local management UI on `127.0.0.1:9527`, native macOS & Windows system trays with real login-start toggles, legacy `0.2.x` migration, and Ed25519-signed online auto-updates (signed `latest.json` and platform tarballs served from CDN with automatic npmjs fallback, verified against the embedded production trust root).
+The 0.3.x line introduces a single-user resident service with multi-assistant process isolation, device registry support (`deviceId` + independent per-assistant `agentId`), a redesigned local management UI on `127.0.0.1:9527`, native macOS & Windows system trays with real login-start toggles, legacy `0.2.x` migration, and Ed25519-signed online auto-updates (signed `latest.json` and platform tarballs served from CDN with automatic npmjs fallback, verified against the embedded production trust root).
+
+ATLink 0.3.3 adds signed one-line installers for macOS/Linux and Windows, the stable `ATLink.app` / `ATLink.exe` launcher layout, Windows Authenticode signing and verification, and scheduled background update checks (automatic installation remains off by default).
 
 Dedicated adapters for [Codex](docs/codex.md), [Claude Code](docs/claude.md), [Grok](docs/grok.md), [Antigravity (`agy`)](docs/antigravity.md), [Gemini CLI](docs/gemini.md), [OpenCode](docs/opencode.md), [Pi](docs/pi.md), [DeepSeek](docs/deepseek.md), [Qoder](docs/qoder.md), [MiniMax](docs/minimax.md) and [Kimi](docs/kimi.md) support project and session selection, on-demand Q&A history, attachments, scheduled tasks and briefings. The client checks session and turn identities, expires pending approvals and validates final receipts on reconnect.
 
-> Platform status: macOS Apple Silicon is verified end-to-end; Windows x64, Linux x64, and macOS Intel native runtime verification plus extended external-agent soak drills will follow after the initial 0.3.0 release.
+> Current version: **0.3.3** (workspace, lockfile, and all five npm packages aligned). Platform status: macOS Apple Silicon is verified end-to-end; Windows x64, Linux x64, and macOS Intel native runtime verification plus extended external-agent soak drills remain pending.
 
 The wire protocol stays at **ATLink v0**. Rust integrations constructing `WorkerOutbound::PermissionRequest` must supply `expires_at_ms` (absolute Unix time in milliseconds). When matching this variant, bind the field or use `..`. The CLI and its four platform packages share the same exact version. The web SDK is versioned separately.
 
@@ -54,40 +56,29 @@ Both methods install the exact same signed binaries into `~/.atlink/program/` (`
 
 You can safely close the Terminal window afterward—the resident service stays running in the background. To run a one-off temporary session without installing the resident launcher, pass `--once` (`npx @artec/atlink --once`).
 
-### 3. Choose a folder and an assistant
+### 3. Choose a folder and enable an assistant
 
-1. Click **Choose folder** and pick the folder the assistant should work in.
-2. Click the assistant you want, for example Codex. If it is not in the list, it is not installed on this computer yet.
+In the management UI (`http://127.0.0.1:9527/`), click **Choose folder** and pick the folder the assistant should work in, then switch on the assistant you want, for example Grok or Codex. If it is not in the list, it is not installed on this computer yet.
 
-### 4. Connect
+If this computer has not been bound yet, ATLink automatically starts device authorization, opens the confirmation page, and shows a confirmation code in the dialog. Sign in to my.at.cn and confirm this computer there; ATLink then completes binding and enables the assistant automatically. No extra terminal command is needed.
 
-Click **Connect**.
+### 4. Start chatting
 
-If this is the first time:
+After the assistant shows online, open `https://my.at.cn`.
 
-1. Click **Open confirmation page**.
-2. Sign in to the my.at.cn account you want to use.
-3. Confirm this computer as the page asks.
+In the default view, open **Assistants**, then click this computer to chat with the assistant you enabled. If you switched to classic chat, click this computer on the left.
 
-After confirmation, you do not need to go back and click a second time.
-
-### 5. Start chatting
-
-When the connect page says it is connected, click **Open my.at.cn**.
-
-In the default view, open **Assistants**, then click this computer to chat with the assistant you selected. If you switched to classic chat, click this computer on the left.
-
-Do not click **Connect a new computer**. That page is only for finding a computer that has not been confirmed yet.
+Do not click **Connect a new computer**. That page is only for finding a computer that has not been bound yet.
 
 ### Next time
 
-Do steps 1 to 4 again. A computer that is already confirmed, and has not been removed, does not need to be confirmed again.
+Run the install or npx command from steps 1–2 again. A computer that is already bound and has not been removed does not need to be confirmed again.
 
 ### If it did not work
 
-- If the page says the connection failed, click **Connect** again.
-- If this computer is not under Assistants, check that the Terminal window is still open, and that you signed in with the same account used for confirmation.
-- If this computer was connected to another account before, remove it from that account first, then connect again.
+- If the confirmation page did not open automatically, click **Open confirmation page** in the authorization dialog (or allow the new tab in your browser), then sign in and confirm this computer.
+- If this computer is not under Assistants, confirm the background resident service is running (reopen `npx @artec/atlink`) and that you signed in with the same account used for confirmation.
+- If authorization fails, close the dialog and switch the assistant on again to restart the authorization flow.
 
 The Chinese guide is also available in [docs/connect-my.md](docs/connect-my.md).
 
@@ -108,7 +99,7 @@ Core boundaries:
 | --- | --- |
 | [`crates/atlink-core`](crates/atlink-core/README.md) | Sans-I/O protocol core: SAS, Ed25519, trust state machine, delivery ledger rules, outbound scrubbing, wire frames, chunking, MCP gate, relay quotas, and optional extension wire types. |
 | [`crates/atlink-client`](crates/atlink-client/README.md) | Blocking native client (no Tokio): device binding, discovery, reverse WebSocket, durable SQLite ledger, worker heartbeat, permission approvals, activity and control pumps. |
-| [`crates/atlink-cli`](crates/atlink-cli/README.md) | `atlink` CLI with `open`, `connect`, `bind`, `trust-key`, `run`, `service`, `update`, `migrate`, `status`, and `*-tasks`; includes the local `127.0.0.1:9527` management UI, native macOS menu bar tray with login-start toggle, signed online updater, dedicated adapters for 11 agents, and generic stdio ACP bridging via `-- <agent-cmd> [args...]`. |
+| [`crates/atlink-cli`](crates/atlink-cli/README.md) | `atlink` CLI with `open`, `connect`, `bind`, `trust-key`, `run`, `service`, `update`, `migrate`, `status`, and `*-tasks`; includes the local `127.0.0.1:9527` management UI, native macOS and Windows system trays with login-start controls, signed online updater, dedicated adapters for 11 agents, and generic stdio ACP bridging via `-- <agent-cmd> [args...]`. |
 | [`crates/atlink-test-hub`](crates/atlink-test-hub/README.md) | P0 fault-injection test Hub fixture: crash windows, lease arbitration, malicious-bind hooks, MCP gates, and room sync checks. |
 | [`packages/atlink-web`](packages/atlink-web/README.md) | Zero-runtime-dependency Web/Node library sharing `short_sas`, WebCrypto Ed25519, and frame chunking with the Rust core. |
 | [`npm/@artec/atlink`](npm/@artec/atlink/package.json) | npm launcher package and platform-specific `optionalDependencies` skeleton for `npx @artec/atlink`. |

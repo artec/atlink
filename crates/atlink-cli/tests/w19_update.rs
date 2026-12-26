@@ -21,7 +21,7 @@ use std::process::Command;
 const TEST_SEED_HEX: &str = "b6161bde84d56669281079e2cc63fabca132a6d169659c1058c9da7d2e8369c6";
 const TEST_PUB_HEX: &str = "6152b51c64578b4409d91b4b44686aa7c5c47920e74d18de0dc3658ed2978011";
 const TEST_KEY_ID: &str = "ed25519:9e259de5563bad9c69c6d29995a11b01";
-const NEXT: &str = "0.3.0";
+const NEXT: &str = env!("CARGO_PKG_VERSION");
 
 fn short_root(tag: &str) -> PathBuf {
     let root = PathBuf::from(format!(

@@ -224,6 +224,7 @@
         $("browse-path").textContent = data.path;
         $("browse-up").disabled = !data.parent;
         $("browse-up").onclick = () => data.parent && loadDirs(data.parent);
+        $("browse-dirs").scrollTop = 0;
         $("browse-dirs").replaceChildren(...(data.dirs || []).map((name) => {
           const button = document.createElement("button");
           button.className = "ghost";

@@ -6,6 +6,8 @@ Generic stdio ACP bridge CLI and dedicated local agent adapters for ATLink v0 (b
 
 ## Overview
 
+This workspace tracks ATLink **0.3.3**; the CLI and its four platform binary packages share the same exact version.
+
 `atlink-cli` connects local AI agents to an ATLink Hub through `atlink-client`. The generic bridge contains no agent-name special cases: any stdio ACP command can be passed after `--`. In addition, the crate ships dedicated adapters (sharing `agent_jobs` scheduling, on-demand Q&A history, attachments, and briefings) for [Codex](../../docs/codex.md), [Claude Code](../../docs/claude.md), [Grok](../../docs/grok.md), [Antigravity (`agy`)](../../docs/antigravity.md), [Gemini CLI](../../docs/gemini.md), [OpenCode](../../docs/opencode.md), [Pi](../../docs/pi.md), [DeepSeek](../../docs/deepseek.md), [Qoder](../../docs/qoder.md), [MiniMax](../../docs/minimax.md), and [Kimi](../../docs/kimi.md). It also provides `StdioAcpBackend` as a library type for tests and embedded hosts.
 
 Build:
@@ -16,13 +18,37 @@ cargo build -p atlink-cli
 ./target/debug/atlink --version
 ```
 
-The npm package `@artec/atlink` is a small launcher around this binary.
+The npm package `@artec/atlink` installs and launches this binary; the one-line macOS/Linux and Windows installers use the same signed `~/.atlink/program/` layout without requiring Node.js.
 
 ## Commands
 
 ### `atlink` / `atlink open` and `atlink connect`
 
-Running `atlink` with no arguments (or `npx @artec/atlink` / `atlink open`) automatically installs the stable launcher under `~/.atlink/program/launcher`, starts the background resident service (with the macOS menu bar tray icon), and opens the management UI (`http://127.0.0.1:9527/`). When already running it wakes the existing instance; when stopped it restarts automatically. Pass `--once` (or `--temporary`) for a foreground temporary session without installing a resident launcher. `atlink connect` runs the direct terminal connect flow.
+Running `atlink` with no arguments (or `npx @artec/atlink` / `atlink open`) automatically installs or updates the stable launcher under `~/.atlink/program/` (`ATLink.app` on macOS, `ATLink.exe` on Windows, with launcher/version bookkeeping), starts the background resident service with the native macOS or Windows system tray, and opens the management UI (`http://127.0.0.1:9527/`). `curl -fsSL https://cdn.artec.net/atlink/install.sh | sh` on macOS/Linux and `irm https://cdn.artec.net/atlink/install.ps1 | iex` in Windows PowerShell bootstrap the same signed layout without Node.js. When already running, the CLI wakes the existing instance; when stopped, it restarts automatically. Pass `--once` (or `--temporary`) for a foreground temporary session without installing a resident launcher. `atlink connect` runs the direct terminal connect flow.
+
+### `atlink service`
+
+```text
+atlink service status|locate|wake|run|start|stop|restart|install|uninstall|update [--state-dir <dir>]
+```
+
+Inspects and controls the background resident service and stable launcher, including login-start integration, detached startup and service-driven updates.
+
+### `atlink update`
+
+```text
+atlink update [--check] [--yes] [--recover] [--state-dir <dir>]
+```
+
+Checks or installs a newer release after verifying the Ed25519-signed manifest and exact package size/SHA-256, with staging, self-check, rollback recovery, and CDN-to-npmjs fallback. Background checks run shortly after service startup and then every 24 hours; automatic installation is off by default and can be enabled from the management UI or tray.
+
+### `atlink migrate`
+
+```text
+atlink migrate [preview|apply|resume] [--state-dir <dir>] [--confirm-adapter <id>]
+```
+
+Previews, applies, or resumes migration of legacy `0.2.x` state into the `instances/<instanceKey>/` layout, optionally confirming a specific adapter mapping.
 
 ### `atlink bind`
 
@@ -35,6 +61,7 @@ Runs the Hub-hosted device authorization flow, prints the terminal QR code and u
 - The resulting binding is always locked to `aal1_hub_hosted`.
 - `--allow-loopback` enables plain `http://`/`ws://` only for loopback hosts during local testing. Do not use it in production.
 - Requires an explicit `[y/N]` prompt on the terminal before saving.
+- If the resident service is running, `bind` first stops it through local IPC, acquires exclusive write access, performs binding, and restarts the service afterward. Re-run `npx @artec/atlink` to reopen the management UI if needed.
 - Prints `agentId` and `ledgerId` on success.
 
 ### `atlink trust-key`
@@ -70,20 +97,20 @@ The child process uses line-delimited JSON-RPC 2.0. The bridge handles `initiali
 ### Scheduled task management
 
 ```text
-atlink codex-tasks list | enable <id> | pause <id> [--state-dir <dir>]
-atlink claude-tasks list | enable <id> | pause <id> [--state-dir <dir>]
-atlink grok-tasks list | enable <id> | pause <id> [--state-dir <dir>]
-atlink agy-tasks list | enable <id> | pause <id> [--state-dir <dir>]
-atlink gemini-tasks list | enable <id> | pause <id> [--state-dir <dir>]
-atlink opencode-tasks list | enable <id> | pause <id> [--state-dir <dir>]
-atlink pi-tasks list | enable <id> | pause <id> [--state-dir <dir>]
-atlink deepseek-tasks list | enable <id> | pause <id> [--state-dir <dir>]
-atlink qoder-tasks list | enable <id> | pause <id> [--state-dir <dir>]
-atlink minimax-tasks list | enable <id> | pause <id> [--state-dir <dir>]
-atlink kimi-tasks list | enable <id> | pause <id> [--state-dir <dir>]
+atlink codex-tasks list | enable <id> | pause <id> [--state-dir <dir>] [--instance-key <key>]
+atlink claude-tasks list | enable <id> | pause <id> [--state-dir <dir>] [--instance-key <key>]
+atlink grok-tasks list | enable <id> | pause <id> [--state-dir <dir>] [--instance-key <key>]
+atlink agy-tasks list | enable <id> | pause <id> [--state-dir <dir>] [--instance-key <key>]
+atlink gemini-tasks list | enable <id> | pause <id> [--state-dir <dir>] [--instance-key <key>]
+atlink opencode-tasks list | enable <id> | pause <id> [--state-dir <dir>] [--instance-key <key>]
+atlink pi-tasks list | enable <id> | pause <id> [--state-dir <dir>] [--instance-key <key>]
+atlink deepseek-tasks list | enable <id> | pause <id> [--state-dir <dir>] [--instance-key <key>]
+atlink qoder-tasks list | enable <id> | pause <id> [--state-dir <dir>] [--instance-key <key>]
+atlink minimax-tasks list | enable <id> | pause <id> [--state-dir <dir>] [--instance-key <key>]
+atlink kimi-tasks list | enable <id> | pause <id> [--state-dir <dir>] [--instance-key <key>]
 ```
 
-Lists, enables (authorizes locally), or pauses scheduled tasks stored in each adapter's dedicated SQLite database inside the state directory (`codex-jobs.sqlite`, `claude-jobs.sqlite`, `grok-jobs.sqlite`, `agy-jobs.sqlite`, `gemini-jobs.sqlite`, `opencode-jobs.sqlite`, `pi-jobs.sqlite`, `deepseek-jobs.sqlite`, `qoder-jobs.sqlite`, `minimax-jobs.sqlite`, `kimi-jobs.sqlite`).
+Lists, enables (authorizes locally), or pauses scheduled tasks stored in each adapter's dedicated SQLite database inside the state directory (`codex-jobs.sqlite`, `claude-jobs.sqlite`, `grok-jobs.sqlite`, `agy-jobs.sqlite`, `gemini-jobs.sqlite`, `opencode-jobs.sqlite`, `pi-jobs.sqlite`, `deepseek-jobs.sqlite`, `qoder-jobs.sqlite`, `minimax-jobs.sqlite`, `kimi-jobs.sqlite`). Use `--instance-key <key>` to select a specific registered adapter instance for the same assistant.
 
 ### `atlink status`
 

@@ -466,7 +466,7 @@ test("生产更新密钥生成拒绝写入仓库内，并可签发通过生产�
       version: NEXT,
       keyPath: keyFile,
       sequence: 3,
-      releaseNotes: "0.3.0 正式发版说明",
+      releaseNotes: "0.3.3 正式发版说明",
     });
     expect(outFile).toBe(join(outDir, "latest.json"));
     expect(signed.keyId).toBe(created.keyId);
@@ -570,11 +570,11 @@ test("macOS 签名配置、Info.plist 与 codesign 验签校验规则", () => {
     adhoc: false,
   });
 
-  const plist = renderMacosAppInfoPlist("0.3.2");
+  const plist = renderMacosAppInfoPlist("0.3.3");
   expect(plist).toContain("<string>ATLink</string>");
   expect(plist).toContain("<string>cn.at.atlink</string>");
   expect(plist).toContain("<string>ATLink</string>");
-  expect(plist).toContain("<string>0.3.2</string>");
+  expect(plist).toContain("<string>0.3.3</string>");
   expect(plist).toContain("<key>LSUIElement</key>\n  <true/>");
 
   const valid = [
