@@ -93,17 +93,33 @@ fn handle_set_auto_update(
 /// 启动独立更新子进程执行下载、排空、原子切换与新版本拉起，避免与当前 `ServiceHost` 发生 IPC 自锁。
 pub(super) fn spawn_apply_worker(config_root: &Path, req: &UpdateRequest) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("无法定位当前程序：{e}"))?;
+    let log_dir = config_root.join("recovery");
+    let _ = atlink_client::ensure_secure_dir_0700(&log_dir);
+    let log_path = log_dir.join("update-worker.log");
+    let stderr_stdio = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(&log_path)
+        .map(std::process::Stdio::from)
+        .unwrap_or_else(|_| std::process::Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&log_path, std::fs::Permissions::from_mode(0o600));
+    }
     let mut cmd = std::process::Command::new(exe);
     cmd.args(["update", "--yes", "--state-dir"])
         .arg(config_root)
         .env("ATLINK_STATE_DIR", config_root)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
+        .stderr(stderr_stdio);
     if let Some(remote) = &req.remote {
         cmd.env(super::remote::MANIFEST_URL_ENV, &remote.manifest_url)
             .env(super::remote::NPM_REGISTRY_URL_ENV, &remote.registry_url);
     }
+    super::host::detach_process(&mut cmd);
     cmd.spawn()
         .map(|_| ())
         .map_err(|e| format!("无法启动更新进程：{e}"))

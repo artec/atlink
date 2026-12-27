@@ -200,8 +200,8 @@ fn apply_after_consent(
     }
     ensure_bootstrap_program_layout(&resolved, layout)?;
     download_and_verify(&resolved, layout, journal)?;
-    wait_and_drain(&resolved, gate, journal)?;
-    switch_and_accept(&resolved, gate, layout, journal)
+    let was_paused = wait_and_drain(&resolved, gate, journal)?;
+    switch_and_accept(&resolved, gate, layout, journal, was_paused)
 }
 
 /// 确保配置根下已安装稳定的常驻入口（macOS 优先已签名 `ATLink.app/Contents/MacOS/ATLink`，其余为 `ATLink`）。
@@ -470,13 +470,14 @@ fn wait_and_drain(
     req: &UpdateRequest,
     gate: &dyn ServiceGate,
     journal: &mut UpdateJournal,
-) -> Result<()> {
+) -> Result<bool> {
     persist_stage(&req.config_root, journal, UpdateStage::WaitingIdle)?;
     if let Err(err) = wait_until_idle(req, gate) {
         persist_stage(&req.config_root, journal, UpdateStage::Postponed)?;
         return Err(err);
     }
     let view = view_from_gate(gate)?;
+    let was_paused = view.paused;
     persist_stage(&req.config_root, journal, UpdateStage::Draining)?;
     if let Err(err) = require_drain_or_postpone(&view, req.auto_switch) {
         let _ = gate.resume();
@@ -485,19 +486,26 @@ fn wait_and_drain(
     }
     gate.pause()?;
     if view.in_flight > 0 {
-        let _ = gate.resume();
+        if !was_paused {
+            let _ = gate.resume();
+        }
         persist_stage(&req.config_root, journal, UpdateStage::Postponed)?;
         return Err(UpdateError::new("drain-timeout", "排空超时，已恢复服务"));
     }
     persist_stage(&req.config_root, journal, UpdateStage::Stopping)?;
-    gate.quit()?;
+    if let Err(err) = gate.quit() {
+        if !was_paused {
+            let _ = gate.resume();
+        }
+        return Err(err);
+    }
     if gate.scheduler_count() > 0 {
         return Err(UpdateError::new(
             "scheduler-conflict",
             "旧调度器仍持锁，禁止启动第二份",
         ));
     }
-    Ok(())
+    Ok(was_paused)
 }
 
 fn switch_and_accept(
@@ -505,6 +513,7 @@ fn switch_and_accept(
     gate: &dyn ServiceGate,
     layout: &ProgramLayout,
     journal: &mut UpdateJournal,
+    was_paused: bool,
 ) -> Result<UpdateOutcome> {
     let mark = capture_ledger_mark(&req.config_root)?;
     save_ledger_mark(&req.config_root, &mark)?;
@@ -518,7 +527,7 @@ fn switch_and_accept(
             "切换后中断，等待续作",
         ));
     }
-    accept_new_version(req, gate, layout, journal)
+    accept_new_version(req, gate, layout, journal, was_paused)
 }
 
 fn accept_new_version(
@@ -526,16 +535,22 @@ fn accept_new_version(
     gate: &dyn ServiceGate,
     layout: &ProgramLayout,
     journal: &mut UpdateJournal,
+    was_paused: bool,
 ) -> Result<UpdateOutcome> {
     persist_stage(&req.config_root, journal, UpdateStage::SelfChecking)?;
     let host = host_target()?;
     let binary = layout.binary_path(&journal.to_version, host);
     let isolated = isolated_self_check_root(&req.config_root)?;
     match run_self_check(&binary, &isolated, &journal.to_version, req.fault) {
-        Ok(_) => finish_accept(req, gate, layout, journal),
+        Ok(_) => finish_accept(req, gate, layout, journal, was_paused),
         Err(err) => {
+            eprintln!("[atlink-update] 新版本自检失败，正在回滚：{err}");
             rollback_program(&req.config_root, layout, journal)?;
-            let _ = gate.start();
+            if let Err(restart_err) = gate.start() {
+                eprintln!("[atlink-update] 回滚后重启旧服务失败：{restart_err}");
+            } else if !was_paused {
+                let _ = gate.resume();
+            }
             Err(err)
         }
     }
@@ -546,6 +561,7 @@ fn finish_accept(
     gate: &dyn ServiceGate,
     layout: &ProgramLayout,
     journal: &mut UpdateJournal,
+    was_paused: bool,
 ) -> Result<UpdateOutcome> {
     accept_offline_healthy(req.fault, true)?;
     if req.fault == FaultInject::OfflineHealthy
@@ -560,9 +576,17 @@ fn finish_accept(
         ));
     }
     if let Err(err) = gate.start() {
+        eprintln!("[atlink-update] 启动新版本服务失败，正在回滚：{err}");
         rollback_program(&req.config_root, layout, journal)?;
-        let _ = gate.start();
+        if let Err(restart_err) = gate.start() {
+            eprintln!("[atlink-update] 回滚后重启旧服务失败：{restart_err}");
+        } else if !was_paused {
+            let _ = gate.resume();
+        }
         return Err(err);
+    }
+    if !was_paused {
+        let _ = gate.resume();
     }
     remember_sequence(req)?;
     persist_stage(&req.config_root, journal, UpdateStage::Accepted)?;

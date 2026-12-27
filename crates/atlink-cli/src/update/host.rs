@@ -44,8 +44,20 @@ impl ServiceGate for IpcGate<'_> {
     }
 
     fn quit(&self) -> Result<()> {
+        let snap = self.snapshot()?;
+        let wait_panel = snap
+            .get("panelEnabled")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
         let rev = snap_revision(self.root)?;
-        ipc_ok(self.root, ControlOp::Quit, Some(rev), Some("update-quit"))
+        ipc_ok(self.root, ControlOp::Quit, Some(rev), Some("update-quit"))?;
+        // 必须等旧服务彻底释放实例锁、IPC 套接字与 127.0.0.1:9527，避免新版本启动撞上端口或锁而秒退。
+        crate::service::wait_for_service_stopped(
+            self.root,
+            wait_panel,
+            std::time::Duration::from_secs(12),
+        )
+        .map_err(|e| UpdateError::new("stop-timeout", e))
     }
 
     fn start(&self) -> Result<()> {
@@ -58,13 +70,21 @@ impl ServiceGate for IpcGate<'_> {
         if ipc_available(self.root) {
             return Ok(());
         }
-        let mut child = std::process::Command::new(program)
-            .args(["service", "run", "--state-dir"])
+        // 启动前再等一瞬确保旧进程已彻底释放锁与管理页端口（尤其回滚重拉时）。
+        let _ = crate::service::wait_for_service_stopped(
+            self.root,
+            true,
+            std::time::Duration::from_secs(3),
+        );
+        let mut cmd = std::process::Command::new(program);
+        cmd.args(["service", "run", "--state-dir"])
             .arg(self.root)
             .env("ATLINK_STATE_DIR", self.root)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        detach_process(&mut cmd);
+        let mut child = cmd
             .spawn()
             .map_err(|e| UpdateError::new("start", e.to_string()))?;
         wait_for_started_ipc(self.root, &mut child)
@@ -191,5 +211,87 @@ fn wait_for_started_ipc(root: &Path, child: &mut std::process::Child) -> Result<
             return Err(UpdateError::new("start-timeout", "等待新服务 IPC 超时"));
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+/// 将子进程脱离父服务会话/进程组，避免旧服务退出时连带杀死更新进程或新拉起的服务。
+pub(super) fn detach_process(cmd: &mut std::process::Command) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        unsafe {
+            cmd.pre_exec(|| {
+                unsafe extern "C" {
+                    fn setsid() -> i32;
+                }
+                if setsid() < 0 {
+                    Err(std::io::Error::last_os_error())
+                } else {
+                    Ok(())
+                }
+            });
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(crate::platform::windows::hidden_spawn_flags());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::control::test_support::short_temp_root;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn wait_for_service_stopped_blocks_until_instance_lock_released() {
+        let root = short_temp_root("upd-stop");
+        let lock = crate::control::InstanceLock::acquire(&root).expect("acquire lock");
+        let held_err =
+            crate::service::wait_for_service_stopped(&root, false, Duration::from_millis(120));
+        assert!(held_err.is_err(), "持锁期间不得提前判定旧服务已退出");
+
+        let start = Instant::now();
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(120));
+            drop(lock);
+        });
+        crate::service::wait_for_service_stopped(&root, false, Duration::from_secs(2))
+            .expect("释放锁后应立即返回 Ok");
+        releaser.join().unwrap();
+        assert!(start.elapsed() >= Duration::from_millis(100));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn memory_gate_resume_helper_preserves_running_and_paused_intent() {
+        let running = MemoryGate {
+            snapshot: serde_json::json!({
+                "paused": false,
+                "online": false,
+                "drainNegotiated": true,
+                "inFlight": 0,
+                "instances": []
+            }),
+            paused: false,
+            schedulers: 0,
+            started: 0,
+        };
+        assert!(!view_from_gate(&running).unwrap().paused);
+        let paused = MemoryGate {
+            snapshot: serde_json::json!({
+                "paused": true,
+                "online": false,
+                "drainNegotiated": true,
+                "inFlight": 0,
+                "instances": []
+            }),
+            paused: true,
+            schedulers: 0,
+            started: 0,
+        };
+        assert!(view_from_gate(&paused).unwrap().paused);
     }
 }

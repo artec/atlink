@@ -304,19 +304,29 @@ pub fn stop_service_for_exclusive_write(root: &Path) -> Result<bool, String> {
             stopped.error.unwrap_or_else(|| "unknown".into())
         ));
     }
-    let deadline = Instant::now() + Duration::from_secs(8);
     // 无面板服务不持有 9527，不能等另一个配置根的管理页退出。旧服务仍按有面板处理。
     let wait_panel = snap
         .result
         .as_ref()
         .and_then(|v| v["panelEnabled"].as_bool())
         .unwrap_or(true);
+    wait_for_service_stopped(root, wait_panel, Duration::from_secs(8))?;
+    Ok(true)
+}
+
+/// 等待目标配置根的常驻服务彻底释放实例锁、IPC 套接字与（可选的）`127.0.0.1:9527` 管理页端口。
+pub fn wait_for_service_stopped(
+    root: &Path,
+    wait_panel: bool,
+    timeout: Duration,
+) -> Result<(), String> {
+    let deadline = Instant::now() + timeout;
     let panel_addr = std::net::SocketAddr::from(([127, 0, 0, 1], crate::control::PANEL_PORT));
     while Instant::now() < deadline {
         let panel_busy = wait_panel
             && std::net::TcpStream::connect_timeout(&panel_addr, Duration::from_millis(50)).is_ok();
         if !crate::runtime::locate_service(root).running && !panel_busy {
-            return Ok(true);
+            return Ok(());
         }
         thread::sleep(Duration::from_millis(40));
     }

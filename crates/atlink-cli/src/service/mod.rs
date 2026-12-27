@@ -21,6 +21,7 @@ pub use assistants::{
 pub use cli::{
     PreparedRun, prepare_run, run_cli, run_main, run_worker_cli, start_detached_service,
     start_detached_service_with_program, stop_service_for_exclusive_write,
+    wait_for_service_stopped,
 };
 pub use host::{ServiceHost, ServiceOptions};
 pub use ledger::LedgerLock;

@@ -218,10 +218,12 @@ pub fn parse_tray_snapshot(result: Option<&Value>) -> Option<TraySnapshot> {
 }
 
 pub fn build_tray_menu_view(snapshot: Option<&TraySnapshot>, login_start: bool) -> TrayMenuView {
+    let brand = concat!("ATLink v", env!("CARGO_PKG_VERSION"));
     let Some(snap) = snapshot else {
+        let offline = format!("{brand} · 服务未连接");
         return TrayMenuView {
-            status_line: "ATLink · 服务未连接".into(),
-            tooltip: "ATLink · 服务未连接".into(),
+            status_line: offline.clone(),
+            tooltip: offline,
             can_pause: false,
             can_resume: false,
             login_start,
@@ -234,21 +236,21 @@ pub fn build_tray_menu_view(snapshot: Option<&TraySnapshot>, login_start: bool) 
     };
     let (status_line, tip_base, can_pause, can_resume) = if snap.paused {
         (
-            "ATLink · 已暂停（不接新任务）".into(),
-            "ATLink · 已暂停".into(),
+            format!("{brand} · 已暂停（不接新任务）"),
+            format!("{brand} · 已暂停"),
             false,
             true,
         )
     } else if snap.online_count > 0 {
-        let text = format!("ATLink · 运行中（{} 个助手在线）", snap.online_count);
+        let text = format!("{brand} · 运行中（{} 个助手在线）", snap.online_count);
         (text.clone(), text, true, false)
     } else if snap.enabled_count > 0 {
-        let text = format!("ATLink · 运行中（{} 个助手已启用）", snap.enabled_count);
+        let text = format!("{brand} · 运行中（{} 个助手已启用）", snap.enabled_count);
         (text.clone(), text, true, false)
     } else {
         (
-            "ATLink · 运行中（尚未启用助手）".into(),
-            "ATLink · 运行中".into(),
+            format!("{brand} · 运行中（尚未启用助手）"),
+            format!("{brand} · 运行中"),
             true,
             false,
         )
@@ -1399,9 +1401,12 @@ mod tests {
             "instances": [{"enabled": true, "online": true}],
             "updateCheck": {"available": true, "version": "0.3.4"}
         });
+        let expected_brand = concat!("ATLink v", env!("CARGO_PKG_VERSION"));
         let snap = parse_tray_snapshot(Some(&raw)).unwrap();
         let view = build_tray_menu_view(Some(&snap), true);
+        assert!(view.status_line.starts_with(expected_brand));
         assert_eq!(view.update_menu_title, "发现新版本 v0.3.4…");
+        assert!(view.tooltip.starts_with(expected_brand));
         assert!(view.tooltip.contains("0.3.4"));
         assert!(view.can_pause && !view.can_resume && view.login_start);
 

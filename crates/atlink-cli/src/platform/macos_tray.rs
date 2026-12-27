@@ -594,10 +594,12 @@ fn parse_tray_snapshot(result: Option<&Value>) -> Option<TraySnapshot> {
 }
 
 fn build_tray_menu_view(snapshot: Option<&TraySnapshot>, login_start: bool) -> TrayMenuView {
+    let brand = concat!("ATLink v", env!("CARGO_PKG_VERSION"));
     let Some(snap) = snapshot else {
+        let offline = format!("{brand} · 服务未连接");
         return TrayMenuView {
-            status_line: "ATLink · 服务未连接".into(),
-            tooltip: "ATLink · 服务未连接".into(),
+            status_line: offline.clone(),
+            tooltip: offline,
             can_pause: false,
             can_resume: false,
             dim_icon: true,
@@ -611,8 +613,8 @@ fn build_tray_menu_view(snapshot: Option<&TraySnapshot>, login_start: bool) -> T
     };
     if snap.paused {
         return TrayMenuView {
-            status_line: "ATLink · 已暂停（不接新任务）".into(),
-            tooltip: format!("ATLink · 已暂停{update_suffix}"),
+            status_line: format!("{brand} · 已暂停（不接新任务）"),
+            tooltip: format!("{brand} · 已暂停{update_suffix}"),
             can_pause: false,
             can_resume: true,
             dim_icon: true,
@@ -621,7 +623,7 @@ fn build_tray_menu_view(snapshot: Option<&TraySnapshot>, login_start: bool) -> T
         };
     }
     if snap.online_count > 0 {
-        let text = format!("ATLink · 运行中（{} 个助手在线）", snap.online_count);
+        let text = format!("{brand} · 运行中（{} 个助手在线）", snap.online_count);
         return TrayMenuView {
             status_line: text.clone(),
             tooltip: format!("{text}{update_suffix}"),
@@ -633,7 +635,7 @@ fn build_tray_menu_view(snapshot: Option<&TraySnapshot>, login_start: bool) -> T
         };
     }
     if snap.enabled_count > 0 {
-        let text = format!("ATLink · 运行中（{} 个助手已启用）", snap.enabled_count);
+        let text = format!("{brand} · 运行中（{} 个助手已启用）", snap.enabled_count);
         return TrayMenuView {
             status_line: text.clone(),
             tooltip: format!("{text}{update_suffix}"),
@@ -645,8 +647,8 @@ fn build_tray_menu_view(snapshot: Option<&TraySnapshot>, login_start: bool) -> T
         };
     }
     TrayMenuView {
-        status_line: "ATLink · 运行中（尚未启用助手）".into(),
-        tooltip: format!("ATLink · 运行中{update_suffix}"),
+        status_line: format!("{brand} · 运行中（尚未启用助手）"),
+        tooltip: format!("{brand} · 运行中{update_suffix}"),
         can_pause: true,
         can_resume: false,
         dim_icon: false,
@@ -1195,10 +1197,13 @@ mod tests {
 
     #[test]
     fn tray_menu_view_tracks_paused_online_and_offline_states() {
+        let expected_brand = concat!("ATLink v", env!("CARGO_PKG_VERSION"));
         let offline = build_tray_menu_view(None, false);
         assert!(
             !offline.can_pause && !offline.can_resume && offline.dim_icon && !offline.login_start
         );
+        assert!(offline.status_line.starts_with(expected_brand));
+        assert!(offline.tooltip.starts_with(expected_brand));
 
         let paused = build_tray_menu_view(
             Some(&TraySnapshot {
@@ -1210,6 +1215,7 @@ mod tests {
             true,
         );
         assert!(!paused.can_pause && paused.can_resume && paused.dim_icon && paused.login_start);
+        assert!(paused.status_line.starts_with(expected_brand));
         assert!(paused.status_line.contains("已暂停"));
         assert_eq!(paused.update_menu_title, "检查更新");
 
@@ -1223,8 +1229,10 @@ mod tests {
             true,
         );
         assert!(online.can_pause && !online.can_resume && !online.dim_icon && online.login_start);
+        assert!(online.status_line.starts_with(expected_brand));
         assert!(online.status_line.contains("2 个助手在线"));
         assert_eq!(online.update_menu_title, "发现新版本 v0.3.4…");
+        assert!(online.tooltip.starts_with(expected_brand));
         assert!(online.tooltip.contains("0.3.4"));
 
         let idle = build_tray_menu_view(
