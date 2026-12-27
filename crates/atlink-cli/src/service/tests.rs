@@ -776,9 +776,92 @@ fn exclusive_write_helper_stops_running_service_and_releases_lock() {
     let handle = spawn_host(root.clone(), None);
     wait_ipc(&root);
     assert!(reject_if_writer_conflict(&root).is_err());
+    assert_eq!(snapshot(&root)["panelEnabled"], false);
     assert!(super::stop_service_for_exclusive_write(&root).unwrap());
     let _ = handle.join();
     assert!(reject_if_writer_conflict(&root).is_ok());
     assert!(!super::stop_service_for_exclusive_write(&root).unwrap());
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[cfg(unix)]
+#[test]
+fn revoked_instances_leave_snapshot_and_config_but_keep_tombstone() {
+    let root = short_root("prune-revoked");
+    let _home = isolated_home(&root);
+    seed_two_sleep_instances(&root);
+    let mut revoked = atlink_client::InstanceEnablement::load(&root, "inst-b").unwrap();
+    revoked.enabled = false;
+    revoked.revoked = true;
+    revoked.save(&root).unwrap();
+    let store = crate::control::ConfigStore::open(&root).unwrap();
+    let mut cfg = store.load_or_default().unwrap();
+    cfg.instances = vec![
+        crate::control::InstanceConfig {
+            instance_key: "inst-a".into(),
+            adapter_id: "codex".into(),
+            enabled: true,
+        },
+        crate::control::InstanceConfig {
+            instance_key: "inst-b".into(),
+            adapter_id: "claude".into(),
+            enabled: true,
+        },
+    ];
+    cfg.desired_state = "running".into();
+    store.save_atomic(&cfg).unwrap();
+
+    let handle = spawn_host(root.clone(), Some(PathBuf::from("/bin/sleep")));
+    wait_ipc(&root);
+    let snap = snapshot(&root);
+    let instances = snap["instances"].as_array().cloned().unwrap_or_default();
+    assert_eq!(instances.len(), 1, "{snap}");
+    assert_eq!(instances[0]["instanceKey"], "inst-a");
+    let disk = crate::control::ConfigStore::open(&root)
+        .unwrap()
+        .load_or_default()
+        .unwrap();
+    assert_eq!(disk.instances.len(), 1);
+    assert_eq!(disk.instances[0].instance_key, "inst-a");
+    assert!(!root.join("runtime").join("workers").join("inst-b").exists());
+    assert!(root.join("instances").join("inst-b").exists());
+    assert!(
+        atlink_client::InstanceEnablement::load(&root, "inst-b")
+            .unwrap()
+            .revoked
+    );
+    stop_host(&root);
+    let _ = handle.join();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[cfg(unix)]
+#[test]
+fn revoked_instances_cannot_return_through_a_shared_worker_spec() {
+    let root = short_root("revoked-fallback");
+    seed_two_sleep_instances(&root);
+    save_worker_spec(&root, &sample_spec(&root)).unwrap();
+    let mut options = ServiceOptions::new(root.clone());
+    options.skip_panel = true;
+    options.worker_program = Some(PathBuf::from("/bin/sleep"));
+    let mut host = ServiceHost::start(options).unwrap();
+    let mut row = atlink_client::InstanceEnablement::load(&root, "inst-b").unwrap();
+    row.enabled = false;
+    row.save(&root).unwrap();
+    let disabled = host.handle(ControlRequest::new(ControlOp::Snapshot, ipc_root(&root)));
+    let disabled = disabled.result.unwrap();
+    assert_eq!(disabled["instances"][1]["instanceKey"], "inst-b");
+    assert_eq!(disabled["instances"][1]["enabled"], false);
+    assert!(disabled["instances"][1]["workerPid"].is_null());
+    row.revoked = true;
+    row.save(&root).unwrap();
+    for _ in 0..2 {
+        let resp = host.handle(ControlRequest::new(ControlOp::Snapshot, ipc_root(&root)));
+        let snap = resp.result.unwrap();
+        let rows = snap["instances"].as_array().unwrap();
+        assert_eq!(rows.len(), 1, "{snap}");
+        assert_eq!(rows[0]["instanceKey"], "inst-a");
+    }
+    drop(host);
+    let _ = std::fs::remove_dir_all(root);
 }

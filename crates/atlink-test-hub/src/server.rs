@@ -276,6 +276,16 @@ impl TestHub {
             .unwrap_or(0)
     }
 
+    /// 模拟网页端删除助手：只吊销云端登记，不触碰本机文件。
+    pub fn revoke_registry_assistant(&self, agent_id: &str) {
+        self.state
+            .lock()
+            .unwrap()
+            .store
+            .revoke_instance_agent(agent_id)
+            .unwrap();
+    }
+
     /// 模拟 Hub 立即崩溃停止（保留磁盘 `hub.sqlite`，可随后用同一 `db_path` 重启）。
     pub fn stop(mut self) {
         self.shutdown.store(true, Ordering::Release);

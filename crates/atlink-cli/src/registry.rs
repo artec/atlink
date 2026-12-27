@@ -494,6 +494,17 @@ pub fn hooks_for_dedicated(id: DedicatedId) -> TaskHooks {
 }
 
 impl DedicatedId {
+    /// ACP 的 name 是实现标识，title 与本机助手列表展示名一致。
+    pub(crate) fn agent_info(self) -> serde_json::Value {
+        let id = self.adapter_id();
+        let name = match self {
+            Self::Antigravity => "antigravity",
+            _ => id,
+        };
+        let title = record(id).expect("registered adapter").label;
+        serde_json::json!({"name": name, "title": title, "version": env!("CARGO_PKG_VERSION")})
+    }
+
     pub const fn adapter_id(self) -> &'static str {
         match self {
             Self::Codex => "codex",

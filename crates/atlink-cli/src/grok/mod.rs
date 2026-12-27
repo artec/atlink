@@ -268,7 +268,7 @@ impl GrokBackend {
 impl AgentBackend for GrokBackend {
     fn initialize(&mut self, _: Value) -> Result<Value> {
         let mut result = self.rpc()?.init.clone();
-        result["agentInfo"] = json!({"name":"grok","version":env!("CARGO_PKG_VERSION")});
+        result["agentInfo"] = crate::registry::DedicatedId::Grok.agent_info();
         let enabled = self.cfg.jobs.is_some();
         let history = self.cfg.history;
         let meta = result["agentCapabilities"]["_meta"]

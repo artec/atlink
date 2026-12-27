@@ -19,14 +19,14 @@ use atlink_core::{
         AssistantCardinality, CAPABILITY_PROBE_TIMEOUT_MS, ChallengePurpose, DeviceAddRequest,
         DeviceAssistantCredential, DeviceRecoverRequest, DeviceRecoverTokenRequest,
         DeviceRecoverTokenResponse, DeviceRegisterRequest, DeviceRegisterResponse,
-        DeviceRegistryGrant, DeviceRevokeRequest, DeviceRevokeResponse, DeviceUnbindRequest,
-        DeviceUnbindResponse, HubCapabilitiesRequest, HubCapabilitiesResponse, PATH_CAPABILITIES,
-        PATH_REGISTRY_ADD, PATH_REGISTRY_CHALLENGE, PATH_REGISTRY_RECOVER,
-        PATH_REGISTRY_RECOVER_DEVICE, PATH_REGISTRY_REGISTER, PATH_REGISTRY_REVOKE,
-        PATH_REGISTRY_UNBIND, PROTOCOL_VERSION, RegistryChallengeRequest,
-        RegistryChallengeResponse, assistant_cardinality, device_add_payload,
-        device_recover_payload, device_recover_token_payload, device_register_payload,
-        device_revoke_payload, device_unbind_payload,
+        DeviceRegistryGrant, DeviceRevokeRequest, DeviceRevokeResponse, DeviceStatusRequest,
+        DeviceStatusResponse, DeviceUnbindRequest, DeviceUnbindResponse, HubCapabilitiesRequest,
+        HubCapabilitiesResponse, PATH_CAPABILITIES, PATH_REGISTRY_ADD, PATH_REGISTRY_CHALLENGE,
+        PATH_REGISTRY_RECOVER, PATH_REGISTRY_RECOVER_DEVICE, PATH_REGISTRY_REGISTER,
+        PATH_REGISTRY_REVOKE, PATH_REGISTRY_STATUS, PATH_REGISTRY_UNBIND, PROTOCOL_VERSION,
+        RegistryChallengeRequest, RegistryChallengeResponse, assistant_cardinality,
+        device_add_payload, device_recover_payload, device_recover_token_payload,
+        device_register_payload, device_revoke_payload, device_unbind_payload,
     },
 };
 use base64::Engine;
@@ -153,11 +153,54 @@ pub fn register_device_after_bind(
         && !pending.enabled
         && !pending.revoked
     {
-        return resume_register(opts, first, pending);
+        if pending_register_matches_identity(&pending, first) {
+            return resume_register(opts, first, pending);
+        }
+        discard_stale_register_intent(&opts.state_dir, &pending)?;
     }
     let intent = fresh_register_intent(first, grant_add_assistants)?;
     persist_intent_or_refuse(&opts.state_dir, &intent)?;
     resume_register(opts, first, intent)
+}
+
+fn pending_register_matches_identity(intent: &RegistryIntent, first: &BoundIdentity) -> bool {
+    intent.first_agent_id.as_deref() == Some(first.agent_id.as_str())
+        && intent.ledger_id == first.ledger_id
+        && intent.instance_id == first.instance_id
+}
+
+fn discard_stale_register_intent(
+    state_dir: &Path,
+    pending: &RegistryIntent,
+) -> Result<(), ClientError> {
+    remove_if_exists(
+        &crate::storage::device_dir(state_dir).join(crate::storage::REGISTRY_INTENT_FILE_NAME),
+    )?;
+    let Ok(dir) = instance_dir(state_dir, &pending.instance_key) else {
+        return Ok(());
+    };
+    let matches_pending =
+        load_instance_intent(state_dir, &pending.instance_key)?.is_some_and(|inst| {
+            inst.kind == RegistryIntentKind::Add
+                && inst.instance_key == pending.instance_key
+                && inst.idempotency_key == pending.idempotency_key
+                && inst.ledger_id == pending.ledger_id
+                && inst.instance_id == pending.instance_id
+                && inst.first_agent_id == pending.first_agent_id
+        });
+    if matches_pending {
+        remove_if_exists(&dir.join(crate::storage::REGISTRY_INTENT_FILE_NAME))?;
+        let _ = std::fs::remove_dir(&dir);
+    }
+    Ok(())
+}
+
+fn remove_if_exists(path: &Path) -> Result<(), ClientError> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err.into()),
+    }
 }
 
 fn persist_instance_credentials(
@@ -266,6 +309,54 @@ pub fn is_device_auth_revoked(err: &ClientError) -> bool {
         }
         _ => false,
     }
+}
+
+/// 按 Hub 设备状态同步云端已删除/撤销的助手：清空本地令牌并标记实例已撤销。
+/// 这样暂停或离线的助手也能在云端删除后从本机管理页移除，且旧目录仍留下不可复用墓碑。
+pub fn sync_revoked_assistants(opts: &RegistryClientOptions) -> Result<Vec<String>, ClientError> {
+    let device = require_active_device(&opts.state_dir)?;
+    if opts.hub_url.trim_end_matches('/') != device.hub_url.trim_end_matches('/') {
+        return Err(ClientError::BindFailed(
+            "设备状态查询与登记的 Hub 不一致".into(),
+        ));
+    }
+    let http = open_registry_http(opts)?;
+    let url = join_hub_path(&opts.hub_url, PATH_REGISTRY_STATUS)?;
+    http.fence.validate_machine_http_endpoint(&url)?;
+    let req = DeviceStatusRequest {
+        device_id: device.device_id.clone(),
+    };
+    if !req.valid() {
+        return Err(ClientError::BindFailed("设备状态请求字段非法".into()));
+    }
+    let resp: DeviceStatusResponse = post_json_with_bearer(
+        &http.http,
+        &url,
+        device.require_device_token()?,
+        &req,
+        HttpEndpointKind::DeviceFlow,
+    )?;
+    if resp.device_id != device.device_id
+        || require_active_device(&opts.state_dir)?.device_id != device.device_id
+    {
+        return Err(ClientError::BindFailed("设备状态响应不匹配".into()));
+    }
+    let mut revoked = Vec::new();
+    for assistant in resp.assistants.into_iter().filter(|item| item.revoked) {
+        let Ok(row) = InstanceEnablement::load(&opts.state_dir, &assistant.instance_key) else {
+            continue;
+        };
+        if row.agent_id != assistant.agent_id || row.revoked {
+            continue;
+        }
+        disable_revoked_instance(
+            &opts.state_dir,
+            &assistant.instance_key,
+            &assistant.agent_id,
+        )?;
+        revoked.push(assistant.instance_key);
+    }
+    Ok(revoked)
 }
 
 /// 运行期收到 `4001 token_revoked` 且位于 `instances/<key>` 目录时，同步标记实例已吊销。

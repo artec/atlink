@@ -224,7 +224,7 @@ impl AgentBackend for ClaudeBackend {
             return Err(error());
         }
         Ok(
-            json!({"protocolVersion":1,"agentInfo":{"name":"claude","version":env!("CARGO_PKG_VERSION")},
+            json!({"protocolVersion":1,"agentInfo":crate::registry::DedicatedId::Claude.agent_info(),
  "agentCapabilities":{"loadSession":true,"_meta":{CAP_DELIVERY_FINALIZED:true,CAP_FRAME_CHUNK:true,CAP_SESSION_RESUME:true,CAP_PROJECTS_LIST:true,CAP_SESSIONS_LIST:true,CAP_SESSION_HISTORY:self.cfg.history,
  CAP_ATTACHMENTS:self.cfg.jobs.is_some(),CAP_ACTIVITY_PUBLISH:self.cfg.jobs.is_some(),
  CAP_SCHEDULES_DRAFT:self.cfg.jobs.is_some(),CAP_BRIEFINGS_FOLLOWUP:self.cfg.jobs.is_some()}}}),

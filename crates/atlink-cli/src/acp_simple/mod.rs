@@ -312,6 +312,7 @@ impl AgentBackend for SimpleAcpBackend {
         let mut result = self.rpc()?.init.clone();
         result["agentInfo"] = json!({
             "name": spec.agent_info_name,
+            "title": spec.label,
             "version": env!("CARGO_PKG_VERSION")
         });
         let enabled = self.cfg.jobs.is_some();

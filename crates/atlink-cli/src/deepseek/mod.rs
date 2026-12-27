@@ -303,7 +303,7 @@ impl DeepSeekBackend {
 impl AgentBackend for DeepSeekBackend {
     fn initialize(&mut self, _: Value) -> Result<Value> {
         let mut result = self.rpc()?.init.clone();
-        result["agentInfo"] = json!({"name":"deepseek","version":env!("CARGO_PKG_VERSION")});
+        result["agentInfo"] = crate::registry::DedicatedId::DeepSeek.agent_info();
         let enabled = self.cfg.jobs.is_some();
         let history = self.cfg.history;
         if !result["agentCapabilities"].is_object() {

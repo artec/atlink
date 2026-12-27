@@ -492,12 +492,18 @@ fn three_instances_isolate_hung_revoked_and_answering() {
     });
     assert_eq!(instance(&snap, "inst-ok")["online"], true, "{snap}");
     assert_eq!(instance(&snap, "inst-hung")["online"], false, "{snap}");
-    assert_eq!(instance(&snap, "inst-revoked")["online"], false, "{snap}");
     assert_eq!(snap["result"]["online"], true, "{snap}");
-    assert!(
-        instance(&snap, "inst-revoked")["workerPid"].is_null(),
+    assert_eq!(
+        snap["result"]["instances"].as_array().unwrap().len(),
+        2,
         "{snap}"
     );
+    assert!(
+        InstanceEnablement::load(&root, "inst-revoked")
+            .unwrap()
+            .revoked
+    );
+    assert!(!root.join("runtime/workers/inst-revoked").exists());
     let hello = ipc_call(
         &root,
         json!({

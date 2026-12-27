@@ -6,7 +6,7 @@ use atlink_client::{
     finish_bind_with_optional_registry, instance_dir, instance_may_accept_work,
     load_worker_identity, perform_device_bind, recover_device_assistant,
     register_device_after_bind, resume_pending_registry, revoke_device_assistant,
-    worker_assistant_materials,
+    sync_revoked_assistants, worker_assistant_materials,
 };
 use atlink_core::wire::{AssistantCardinality, ClientSoftwareInfo};
 use atlink_test_hub::PublicFixtureWorld;
@@ -157,6 +157,48 @@ fn crash_after_intent_resumes_same_instance() {
     assert_eq!(resumed.agent_id, added.agent_id);
     assert_eq!(world.hub().registry_active_assistant_count(), 2);
     assert!(instance_may_accept_work(&state, &added_key));
+}
+
+#[test]
+fn rebind_after_failed_registration_discards_stale_pending_intent() {
+    let world = PublicFixtureWorld::start();
+    world.hub().set_device_registry_enabled(true);
+    let state = client_state(&world, "stale-intent");
+    let old_identity = bind_first(&world, &state);
+    let stale_key = atlink_client::generate_random_hex_id(16).unwrap();
+    let stale = atlink_client::RegistryIntent {
+        kind: atlink_client::RegistryIntentKind::Register,
+        instance_key: stale_key.clone(),
+        idempotency_key: atlink_client::generate_random_hex_id(16).unwrap(),
+        ledger_id: old_identity.ledger_id.clone(),
+        instance_id: old_identity.instance_id.clone(),
+        host_signing_pkcs8_base64: old_identity.host_signing_pkcs8_base64.clone(),
+        device_signing_pkcs8_base64: Some(old_identity.host_signing_pkcs8_base64.clone()),
+        first_agent_id: Some(old_identity.agent_id.clone()),
+        add_assistants: true,
+        device_id: None,
+        enabled: false,
+        revoked: false,
+    };
+    stale.persist(&state).unwrap();
+    let mut stale_instance = stale.clone();
+    stale_instance.kind = atlink_client::RegistryIntentKind::Add;
+    stale_instance.persist(&state).unwrap();
+
+    let fresh_identity = bind_first(&world, &state);
+    assert_ne!(fresh_identity.agent_id, old_identity.agent_id);
+    let opts = registry_opts(&world, state.clone());
+    let (device, instance_key) = register_device_after_bind(&opts, &fresh_identity, true).unwrap();
+    assert_eq!(device.first_agent_id, fresh_identity.agent_id);
+    assert_ne!(instance_key, stale_key);
+    assert_eq!(world.hub().registry_device_count(), 1);
+    assert!(!instance_dir(&state, &stale_key).unwrap().exists());
+    let root_intent: Value =
+        serde_json::from_slice(&fs::read(state.join("device").join("intent.json")).unwrap())
+            .unwrap();
+    assert_eq!(root_intent["firstAgentId"], fresh_identity.agent_id);
+    assert_eq!(root_intent["instanceKey"], instance_key);
+    assert!(instance_may_accept_work(&state, &instance_key));
 }
 
 #[test]
@@ -321,4 +363,50 @@ fn assistant_token_cannot_mint_sibling_and_revoke_survives_restart() {
     assert!(device_dump.contains("deviceToken") || device_dump.contains("device_token"));
     assert!(!worker_dump.contains("deviceToken"));
     let _ = DeviceRegistrationRecord::load_from_state_dir(&state).unwrap();
+}
+
+#[test]
+fn device_status_sync_revokes_assistant_deleted_on_web() {
+    let world = PublicFixtureWorld::start();
+    world.hub().set_device_registry_enabled(true);
+    let state = client_state(&world, "remote-delete");
+    let identity = bind_first(&world, &state);
+    let opts = registry_opts(&world, state.clone());
+    let (_device, first_key) = register_device_after_bind(&opts, &identity, true).unwrap();
+    let added = add_device_assistant(&opts, &identity).unwrap();
+    let added_key = fs::read_dir(state.join("instances"))
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .find(|k| k != &first_key)
+        .unwrap();
+    world.hub().revoke_registry_assistant(&added.agent_id);
+    assert!(instance_may_accept_work(&state, &added_key));
+    let revoked = sync_revoked_assistants(&opts).unwrap();
+    assert_eq!(revoked, vec![added_key.clone()]);
+    let row = atlink_client::InstanceEnablement::load(&state, &added_key).unwrap();
+    assert!(row.revoked);
+    assert!(!row.enabled);
+    assert!(!instance_may_accept_work(&state, &added_key));
+    assert!(instance_may_accept_work(&state, &first_key));
+    assert!(sync_revoked_assistants(&opts).unwrap().is_empty());
+    let identity_after =
+        BoundIdentity::load_from_dir(&instance_dir(&state, &added_key).unwrap()).unwrap();
+    assert!(identity_after.require_agent_token().is_err());
+}
+
+#[test]
+fn revocation_sync_refuses_a_different_hub_before_requesting_status() {
+    let world = PublicFixtureWorld::start();
+    world.hub().set_device_registry_enabled(true);
+    let state = client_state(&world, "status-scope");
+    let identity = bind_first(&world, &state);
+    let mut opts = registry_opts(&world, state.clone());
+    let (_, key) = register_device_after_bind(&opts, &identity, true).unwrap();
+    opts.hub_url.push_str("/different");
+    assert!(matches!(
+        sync_revoked_assistants(&opts),
+        Err(ClientError::BindFailed(reason)) if reason == "设备状态查询与登记的 Hub 不一致"
+    ));
+    assert!(instance_may_accept_work(&state, &key));
 }

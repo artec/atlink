@@ -111,24 +111,11 @@ impl BindInteraction for PanelBindInteraction {
     }
 }
 
-fn bind_machine_label(adapter_id: &str) -> String {
-    let label = atlink_cli::registry::record(adapter_id)
-        .map(|item| item.label)
-        .unwrap_or("助手");
-    let host = std::env::var("HOSTNAME").unwrap_or_default();
-    let host = host.trim();
-    if host.is_empty() || host == "这台电脑" || host == "local-machine" {
-        label.to_string()
-    } else {
-        format!("{label} · {host}")
-    }
-}
-
-fn resident_bind_options(root: &Path, hub_url: &str, adapter_id: &str) -> BindOptions {
+fn resident_bind_options(root: &Path, hub_url: &str) -> BindOptions {
     BindOptions {
         hub_url: hub_url.to_string(),
         state_dir: root.to_path_buf(),
-        machine_label: bind_machine_label(adapter_id),
+        machine_label: computer_label(),
         software: atlink_core::wire::ClientSoftwareInfo {
             name: "atlink-cli".into(),
             version: env!("CARGO_PKG_VERSION").into(),
@@ -205,7 +192,7 @@ fn run_resident_bind_and_enable(
         .ok()
         .is_some_and(|device| !device.unbound);
     if !already_bound {
-        let opts = resident_bind_options(root, hub_url, adapter_id);
+        let opts = resident_bind_options(root, hub_url);
         let mut ui = PanelBindInteraction::new(Arc::clone(panel));
         match atlink_cli::bind::bind_and_register(&opts, &mut ui, Some(adapter_id)) {
             Ok(BoundDeviceOutcome::DeviceRegistry { .. }) => {}
@@ -1948,8 +1935,9 @@ fn read_json_file(path: &Path) -> Option<serde_json::Value> {
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
 
-fn computer_label() -> String {
+pub(crate) fn computer_label() -> String {
     std::env::var("HOSTNAME")
+        .or_else(|_| std::env::var("COMPUTERNAME"))
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
@@ -2506,6 +2494,13 @@ mod bind_flow_tests {
     use super::*;
     use std::sync::Arc;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn resident_binding_names_the_computer_independently_of_the_first_adapter() {
+        let root = Path::new(".");
+        let opts = resident_bind_options(root, "https://example.test");
+        assert_eq!(opts.machine_label, computer_label());
+    }
 
     #[test]
     fn resident_binding_automatically_enables_selected_assistant() {

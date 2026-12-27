@@ -145,3 +145,43 @@ fn loopback_hub_url_allows_local_bind() {
     assert!(!loopback_bind_allowed("https://link.at.cn"));
     assert!(!loopback_bind_allowed("http://example.com"));
 }
+
+#[test]
+fn switching_after_web_removal_and_retrying_keeps_one_active_assistant() {
+    use atlink_client::{InstanceEnablement, RegistryClientOptions, sync_revoked_assistants};
+    let world = PublicFixtureWorld::start();
+    world.hub().set_device_registry_enabled(true);
+    let state = isolated_state(&world, "switch");
+    bind_and_register(
+        &bind_opts(&world, state.clone()),
+        &mut AcceptSas,
+        Some("grok"),
+    )
+    .unwrap();
+    let project = project_dir(&state);
+    let grok = enable_assistant(&state, "grok", "default", &project, true).unwrap();
+    disable_assistant(&state, "grok").unwrap();
+    let opts = RegistryClientOptions {
+        hub_url: world.hub().hub_url(),
+        state_dir: state.clone(),
+        allow_loopback: true,
+    };
+    let remove = |key: &str| {
+        let row = InstanceEnablement::load(&state, key).unwrap();
+        world.hub().revoke_registry_assistant(&row.agent_id);
+        assert_eq!(sync_revoked_assistants(&opts).unwrap(), [key]);
+        assert!(InstanceEnablement::load(&state, key).unwrap().revoked);
+    };
+    remove(&grok);
+    let enable = || enable_assistant(&state, "agy", "default", &project, true).unwrap();
+    let old = enable();
+    assert_ne!(old, grok);
+    assert_eq!(enable(), old);
+    remove(&old);
+    let new = enable();
+    assert_ne!(old, new);
+    assert_eq!(enable(), new);
+    assert_eq!(atlink_cli::service::enabled_instance_keys(&state), [new]);
+    assert_eq!(world.hub().registry_device_count(), 1);
+    assert_eq!(world.hub().registry_active_assistant_count(), 1);
+}

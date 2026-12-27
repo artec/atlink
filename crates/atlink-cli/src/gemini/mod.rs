@@ -295,7 +295,7 @@ impl AgentBackend for GeminiBackend {
     fn initialize(&mut self, _: Value) -> Result<Value> {
         let cwd = self.default_cwd()?;
         let mut result = self.rpc_for(&cwd)?.init.clone();
-        result["agentInfo"] = json!({"name":"gemini","version":env!("CARGO_PKG_VERSION")});
+        result["agentInfo"] = crate::registry::DedicatedId::Gemini.agent_info();
         let enabled = self.cfg.jobs.is_some();
         let history = self.cfg.history;
         if !result["agentCapabilities"].is_object() {

@@ -264,7 +264,7 @@ impl QoderBackend {
 impl AgentBackend for QoderBackend {
     fn initialize(&mut self, _: Value) -> Result<Value> {
         let mut result = self.rpc()?.init.clone();
-        result["agentInfo"] = json!({"name":"qoder","version":env!("CARGO_PKG_VERSION")});
+        result["agentInfo"] = crate::registry::DedicatedId::Qoder.agent_info();
         let enabled = self.cfg.jobs.is_some();
         let history = self.cfg.history;
         if !result["agentCapabilities"].is_object() {

@@ -148,7 +148,7 @@ fn add_assistant_instance(
     instance_key_for_agent(root, &added.agent_id).ok_or_else(|| "添加助手后找不到实例".into())
 }
 
-fn instance_is_revoked(root: &Path, instance_key: &str) -> bool {
+pub(super) fn instance_is_revoked(root: &Path, instance_key: &str) -> bool {
     InstanceEnablement::load(root, instance_key)
         .ok()
         .is_some_and(|row| row.revoked)

@@ -117,6 +117,7 @@ fn directory_and_scope() {
     let (mut backend, cwd) = fixture();
     let init = backend.initialize(json!({})).unwrap();
     assert_eq!(init["agentInfo"]["name"], "antigravity");
+    assert_eq!(init["agentInfo"]["title"], "agy");
     assert_eq!(
         init["agentCapabilities"]["_meta"][CAP_SESSION_HISTORY],
         true

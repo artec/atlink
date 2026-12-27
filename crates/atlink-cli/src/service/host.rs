@@ -59,6 +59,7 @@ pub struct ServiceHost {
     paused_keys: BTreeSet<String>,
     worker_program: Option<PathBuf>,
     service_program: Option<PathBuf>,
+    panel_enabled: bool,
     last_exit: Option<String>,
     last_failure: Option<String>,
     quit: Arc<AtomicBool>,
@@ -90,6 +91,7 @@ impl ServiceHost {
             paused_keys,
             worker_program: options.worker_program,
             service_program,
+            panel_enabled: !options.skip_panel,
             last_exit: None,
             last_failure: None,
             quit: Arc::new(AtomicBool::new(false)),
@@ -112,8 +114,11 @@ impl ServiceHost {
         let server = bind_user_ipc(&host.root, host.lock.as_ref().expect("instance lock"))?;
         let checker_root = host.root.clone();
         let checker_stop = Arc::clone(&host.quit);
+        let registry_root = host.root.clone();
+        let registry_stop = Arc::clone(&host.quit);
         drop(host);
         spawn_supervisor(Arc::clone(&shared));
+        spawn_registry_revocation_sync(registry_root, registry_stop);
         crate::update::spawn_periodic_update_checker(checker_root, checker_stop);
         ipc_loop(&server, Arc::clone(&shared));
         let mut host = shared.lock().expect("host");
@@ -194,6 +199,7 @@ impl ServiceHost {
                 "lastFailure": self.last_failure,
                 "generation": self.generation,
                 "workerPid": self.legacy_pid().or_else(|| self.first_pid()),
+                "panelEnabled": self.panel_enabled,
                 "programPath": crate::runtime::current_program_path().to_string_lossy(),
                 "instances": self.instances_json(&instances),
                 "managementUrl": management_url(),
@@ -398,6 +404,49 @@ impl ServiceHost {
         }
     }
 
+    /// 云端删除或连接 4001 吊销后，清掉本地配置/工作槽并隐藏旧助手；保留实例目录墓碑禁止复用。
+    fn prune_revoked_instances(&mut self) {
+        let mut candidates: BTreeSet<String> = self.slots.keys().cloned().collect();
+        candidates.extend(self.paused_keys.iter().cloned());
+        candidates.extend(
+            self.config
+                .instances
+                .iter()
+                .map(|item| item.instance_key.clone()),
+        );
+        let revoked: Vec<String> = candidates
+            .into_iter()
+            .filter(|key| super::assistants::instance_is_revoked(&self.root, key))
+            .collect();
+        if revoked.is_empty() {
+            return;
+        }
+        let mut paused_changed = false;
+        for key in &revoked {
+            if let Some(mut slot) = self.slots.remove(key)
+                && slot.alive()
+            {
+                stop_slot(&mut slot, "agent_revoked");
+            }
+            let _ = std::fs::remove_dir_all(self.root.join("runtime").join("workers").join(key));
+            if self.paused_keys.remove(key) {
+                paused_changed = true;
+            }
+        }
+        if paused_changed {
+            let _ = save_paused_keys(&self.root, &self.paused_keys);
+        }
+        self.absorb_disk_instances();
+        let mut next = self.config.clone();
+        next.instances
+            .retain(|item| !revoked.contains(&item.instance_key));
+        if next.instances.len() != self.config.instances.len()
+            && let Ok(saved) = self.store.save_next(next)
+        {
+            self.config = saved;
+        }
+    }
+
     fn poll_workers(&mut self) {
         self.reload_slots();
         self.reap_all();
@@ -413,12 +462,14 @@ impl ServiceHost {
         let keys = discover_instance_keys(&self.root);
         if keys.is_empty() {
             self.ensure_legacy_slot();
-            return;
+        } else {
+            self.slots.remove(LEGACY_SLOT_KEY);
+            for key in keys {
+                self.upsert_instance_slot(&key);
+            }
         }
-        self.slots.remove(LEGACY_SLOT_KEY);
-        for key in keys {
-            self.upsert_instance_slot(&key);
-        }
+        // 全部入口先清理，再生成快照或拉起进程，避免共享配置重新带回已撤销实例。
+        self.prune_revoked_instances();
     }
 
     fn ensure_legacy_slot(&mut self) {
@@ -553,7 +604,15 @@ impl ServiceHost {
 
     fn instances_json(&self, views: &[InstanceView]) -> Value {
         if views.is_empty() {
-            return json!(self.config.instances);
+            let active: Vec<_> = self
+                .config
+                .instances
+                .iter()
+                .filter(|item| {
+                    !super::assistants::instance_is_revoked(&self.root, &item.instance_key)
+                })
+                .collect();
+            return json!(active);
         }
         json!(views.iter().map(InstanceView::to_json).collect::<Vec<_>>())
     }
@@ -703,6 +762,9 @@ fn current_build_service_program(root: &Path) -> Option<PathBuf> {
 
 fn fallback_spec(root: &Path, key: &str) -> Option<WorkerSpec> {
     let mut spec = load_worker_spec(root)?;
+    if super::assistants::instance_is_revoked(root, key) {
+        return None;
+    }
     spec.instance_key = key.to_string();
     Some(spec)
 }
@@ -773,6 +835,36 @@ fn spawn_supervisor(shared: Arc<Mutex<ServiceHost>>) {
             thread::sleep(Duration::from_millis(50));
         }
     });
+}
+
+fn spawn_registry_revocation_sync(root: PathBuf, quit: Arc<AtomicBool>) {
+    thread::spawn(move || {
+        while !quit.load(Ordering::Acquire) {
+            sync_device_revocations(&root);
+            for _ in 0..50 {
+                if quit.load(Ordering::Acquire) {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+        }
+    });
+}
+
+fn sync_device_revocations(root: &Path) {
+    let Ok(device) = atlink_client::DeviceRegistrationRecord::load_from_state_dir(root) else {
+        return;
+    };
+    if device.unbound || device.registration_blocked {
+        return;
+    }
+    let allow_loopback = resume_allows_loopback(root, &device.hub_url);
+    let opts = atlink_client::RegistryClientOptions {
+        hub_url: device.hub_url,
+        state_dir: root.to_path_buf(),
+        allow_loopback,
+    };
+    let _ = atlink_client::sync_revoked_assistants(&opts);
 }
 
 fn ipc_loop(server: &IpcServer, shared: Arc<Mutex<ServiceHost>>) {

@@ -22,7 +22,8 @@ pub use registry::{
     add_device_assistant, finish_bind_with_optional_registry, is_device_auth_revoked,
     mark_device_unbound_locally, perform_device_bind_with_registry, probe_hub_capabilities,
     recover_device_assistant, register_device_after_bind, resume_pending_registry,
-    revoke_device_assistant, unbind_registered_device, worker_assistant_materials,
+    revoke_device_assistant, sync_revoked_assistants, unbind_registered_device,
+    worker_assistant_materials,
 };
 pub use storage::{
     BoundIdentity, DEVICE_DIR_NAME, DEVICE_REGISTRATION_FILE_NAME, DeviceRegistrationRecord,

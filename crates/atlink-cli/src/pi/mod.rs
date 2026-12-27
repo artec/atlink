@@ -336,7 +336,7 @@ impl AgentBackend for PiBackend {
         let history = self.cfg.history;
         Ok(json!({
             "protocolVersion": 1,
-            "agentInfo": {"name": "pi", "version": env!("CARGO_PKG_VERSION")},
+            "agentInfo": crate::registry::DedicatedId::Pi.agent_info(),
             "agentCapabilities": {
                 "loadSession": true,
                 "promptCapabilities": {"image": true, "embeddedContext": false},

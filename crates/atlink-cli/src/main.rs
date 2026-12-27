@@ -145,17 +145,6 @@ fn software_info() -> ClientSoftwareInfo {
     }
 }
 
-/// 网页连接时把所选助手写进电脑名称，列表里能直接认出是哪一个。
-fn panel_machine_label(agent_label: &str) -> String {
-    let host = env::var("HOSTNAME").unwrap_or_default();
-    let host = host.trim();
-    if host.is_empty() || host == "这台电脑" || host == "local-machine" {
-        agent_label.to_string()
-    } else {
-        format!("{agent_label} · {host}")
-    }
-}
-
 fn cmd_bind(args: &[String]) -> Result<(), String> {
     let mut hub_url = env::var("ATLINK_HUB_URL").unwrap_or_else(|_| DEFAULT_HUB_URL.to_string());
     let mut state_dir = default_state_dir();
@@ -490,16 +479,10 @@ fn spawn_online_watch(panel: Arc<panel::Panel>, online: Arc<AtomicBool>, done: A
 }
 
 fn bind_for_panel(panel: Arc<panel::Panel>, state_dir: &std::path::Path) -> Result<(), String> {
-    let agent_label = panel
-        .state
-        .lock()
-        .map_err(|_| "连接页状态不可用".to_string())?
-        .agent_label
-        .clone();
     let opts = BindOptions {
         hub_url: env::var("ATLINK_HUB_URL").unwrap_or_else(|_| DEFAULT_HUB_URL.to_string()),
         state_dir: state_dir.to_path_buf(),
-        machine_label: panel_machine_label(&agent_label),
+        machine_label: panel::computer_label(),
         software: software_info(),
         allow_loopback: atlink_cli::bind::bind_allow_loopback(
             &env::var("ATLINK_HUB_URL").unwrap_or_else(|_| DEFAULT_HUB_URL.to_string()),
