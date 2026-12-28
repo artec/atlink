@@ -5,6 +5,10 @@
 //! - 挂出 `trayTemplate.png` / `trayTemplate@2x.png` 图标与实时菜单；「登录时启动」仅在用户点击时写入或移除当前用户 LaunchAgents（测试环境受 `ATLINK_PLATFORM_HOME` 隔离）。
 //! - 必须运行在主线程；菜单展开与后台轮询均通过本机 IPC 与 `ServiceHost` 实时双向同步。
 
+#[path = "macos_tray/alerts.rs"]
+mod alerts;
+use alerts::show_alert;
+
 use super::{MenuAction, TRAY_TEMPLATE_18, TRAY_TEMPLATE_36, management_url, menu_bar_items};
 use crate::control::canonical_config_root;
 use crate::control::contract::{ControlOp, ControlRequest};
@@ -446,11 +450,7 @@ fn handle_check_update_action(root: &Path) {
         show_alert("检查更新", &reply.message);
         return;
     }
-    let title = format!(
-        "发现新版本 {}",
-        reply.version.as_deref().unwrap_or("新版本")
-    );
-    if show_confirm_alert(&title, &reply.message, "立即更新", "稍后再说") {
+    if alerts::confirm_update(reply.version.as_deref(), &reply.message) {
         match send_control_write(
             root,
             ControlOp::Update,
@@ -459,7 +459,7 @@ fn handle_check_update_action(root: &Path) {
         ) {
             Ok(_) => show_alert(
                 "正在更新 ATLink",
-                "已开始在后台下载并校验签名，待助手空闲后将自动切换到新版本并重新挂载菜单栏。",
+                "正在后台下载并校验更新。助手空闲后，ATLink 会自动切换到新版本。",
             ),
             Err(err) => show_alert("启动更新失败", &err),
         }
@@ -517,15 +517,19 @@ fn format_update_alert(
 ) -> String {
     let current = env!("CARGO_PKG_VERSION");
     if available {
-        let target = version.unwrap_or("新版本");
-        let detail = if notes.trim().is_empty() {
-            String::new()
-        } else {
-            format!("\n\n更新内容：{}", notes.trim())
-        };
-        return format!(
-            "发现可用版本 {target}（当前 {current}）。点击「立即更新」后将在后台完成签名与哈希校验、等待空闲并自动切换到新版本。{detail}"
-        );
+        // 版本已在对比卡中展示，跳过发布清单自动生成的同名标题。
+        let notes = notes.trim();
+        if let Some((first, version)) = notes.lines().next().zip(version) {
+            let heading = first.trim().to_ascii_lowercase();
+            let number = heading.strip_prefix("atlink ").unwrap_or(&heading).trim();
+            if number
+                .trim_start_matches('v')
+                .eq_ignore_ascii_case(version.trim_start_matches('v'))
+            {
+                return notes[first.len()..].trim().to_owned();
+            }
+        }
+        return notes.to_owned();
     }
     match reason {
         "up-to-date" | "not-newer" => format!("当前已是最新版本（{current}）。"),
@@ -955,43 +959,6 @@ fn cleanup_tray() {
     }
 }
 
-fn show_alert(title: &str, body: &str) {
-    unsafe {
-        activate_app_for_alert();
-        let Ok(alert_cls) = cls("NSAlert") else {
-            return;
-        };
-        let alert = msg0_id(msg0_id(alert_cls, sel("alloc")), sel("init"));
-        if alert.is_null() {
-            return;
-        }
-        msg1_id(alert, sel("setMessageText:"), ns_string(title));
-        msg1_id(alert, sel("setInformativeText:"), ns_string(body));
-        let _ = msg0_isize(alert, sel("runModal"));
-        msg0_void(alert, sel("release"));
-    }
-}
-
-fn show_confirm_alert(title: &str, body: &str, ok_label: &str, cancel_label: &str) -> bool {
-    unsafe {
-        activate_app_for_alert();
-        let Ok(alert_cls) = cls("NSAlert") else {
-            return false;
-        };
-        let alert = msg0_id(msg0_id(alert_cls, sel("alloc")), sel("init"));
-        if alert.is_null() {
-            return false;
-        }
-        msg1_id(alert, sel("setMessageText:"), ns_string(title));
-        msg1_id(alert, sel("setInformativeText:"), ns_string(body));
-        let _ = msg1_id_id(alert, sel("addButtonWithTitle:"), ns_string(ok_label));
-        let _ = msg1_id_id(alert, sel("addButtonWithTitle:"), ns_string(cancel_label));
-        let response = msg0_isize(alert, sel("runModal"));
-        msg0_void(alert, sel("release"));
-        response == NS_ALERT_FIRST_BUTTON_RETURN
-    }
-}
-
 unsafe fn activate_app_for_alert() {
     unsafe {
         if let Ok(app_cls) = cls("NSApplication") {
@@ -1321,7 +1288,19 @@ mod tests {
         assert!(net_err.contains("网络"));
 
         let available = format_update_alert(true, Some("0.4.0"), "complete", "新增多助手支持");
-        assert!(available.contains("0.4.0"));
-        assert!(available.contains("新增多助手支持"));
+        assert_eq!(available, "新增多助手支持");
+    }
+
+    #[test]
+    fn update_alert_omits_placeholder_notes_but_keeps_real_changes() {
+        let body = |notes| format_update_alert(true, Some("0.4.0"), "complete", notes);
+        for heading in ["", "ATLink 0.4.0", " atlink v0.4.0 ", "v0.4.0"] {
+            assert_eq!(body(heading), "");
+        }
+        assert_eq!(body("ATLink 0.4.0\n修复连接问题"), "修复连接问题");
+        assert_eq!(
+            body("ATLink 0.4.0 支持离线更新"),
+            "ATLink 0.4.0 支持离线更新"
+        );
     }
 }
