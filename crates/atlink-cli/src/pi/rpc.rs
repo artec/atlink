@@ -8,6 +8,7 @@ use std::{
 
 pub(super) struct Rpc {
     child: Child,
+    diagnostic: crate::acp_runtime::process::Diagnostic,
     inbox: Receiver<Value>,
     id: u64,
     pub session_id: Option<String>,
@@ -25,7 +26,7 @@ impl Rpc {
             .current_dir(cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+            .stderr(Stdio::piped());
         for (k, v) in extra_env {
             cmd.env(k, v);
         }
@@ -53,6 +54,7 @@ impl Rpc {
             }
         });
         let mut rpc = Self {
+            diagnostic: crate::acp_runtime::process::Diagnostic::watch(&mut child),
             child,
             inbox,
             id: 0,
@@ -75,7 +77,7 @@ impl Rpc {
         match self.inbox.recv_timeout(Duration::from_millis(200)) {
             Ok(v) => Ok(Some(v)),
             Err(RecvTimeoutError::Timeout) => Ok(None),
-            Err(_) => Err(error()),
+            Err(_) => Err(self.diagnostic.failed()),
         }
     }
     pub fn cancel_ui(&mut self, v: &Value) -> Result<()> {
@@ -112,7 +114,7 @@ impl Rpc {
             }
             if v["type"] == "response" && v["id"] == id {
                 if v["success"] != true {
-                    return Err(error());
+                    return Err(crate::acp_runtime::process::message_error(&v["error"]));
                 }
                 return Ok(v.get("data").cloned().unwrap_or_else(|| json!({})));
             }

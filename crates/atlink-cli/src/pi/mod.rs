@@ -1,13 +1,15 @@
 //! Pi (`pi --mode rpc`) 官方 JSONL RPC 适配。只接受本机显式映射的项目。
+mod controls;
 mod history;
+use crate::acp_runtime::native::Selection;
 mod rpc;
 mod runner;
 #[cfg(test)]
 mod tests;
 mod turn;
 
+use crate::acp_runtime::files;
 use crate::agent_jobs::{self, FollowupCancel, JobKind};
-use crate::grok::files;
 use atlink_client::{
     AgentBackend, CancelHandle, ClientError, PermissionRequester, TurnStreamEvent,
     backend::{ControlHandle, ScheduleAuthority},
@@ -102,7 +104,10 @@ impl Config {
     }
 }
 #[derive(Default)]
-struct Cancel(Mutex<Option<(String, bool)>>);
+struct Cancel(
+    Mutex<Option<(String, bool)>>,
+    crate::acp_runtime::steer::Steering,
+);
 impl Cancel {
     fn stopped(&self) -> bool {
         self.0
@@ -113,6 +118,13 @@ impl Cancel {
     }
 }
 impl CancelHandle for Cancel {
+    fn steer_turn(&self, params: Value) -> Result<Value> {
+        if self.stopped() {
+            return Err(ClientError::Backend("cancelled".into()));
+        }
+        self.1.submit(params)
+    }
+
     fn cancel_session(&self, id: &str) {
         if let Some((session, flag)) = &mut *self.0.lock().unwrap()
             && session == id
@@ -308,7 +320,7 @@ impl PiBackend {
             .filter(|(c, _)| c == cwd)
             .map(|(_, r)| r)
             .ok_or_else(error)?;
-        let outcome = turn::run(rpc, params, || cancel.stopped(), emit)?;
+        let outcome = turn::run(rpc, params, &cancel.1, || cancel.stopped(), emit)?;
         let result = outcome.reason;
         if outcome.started {
             self.turn_counts.insert(id.into(), turn_index + 1);
@@ -341,7 +353,7 @@ impl AgentBackend for PiBackend {
                 "loadSession": true,
                 "promptCapabilities": {"image": true, "embeddedContext": false},
                 "_meta": {
-                    CAP_DELIVERY_FINALIZED: true,
+                    (atlink_core::wire::ext::CAP_TURN_STEER):true,(atlink_core::wire::ext::CAP_SESSION_CONTROLS):true,CAP_DELIVERY_FINALIZED: true,
                     CAP_FRAME_CHUNK: true,
                     CAP_SESSION_RESUME: true,
                     CAP_SESSIONS_LIST: true,
@@ -354,6 +366,26 @@ impl AgentBackend for PiBackend {
                 }
             }
         }))
+    }
+    fn session_controls(&mut self, project_id: &str, session_id: &str) -> Result<Value> {
+        self.controls(project_id, session_id)
+    }
+    fn set_session_control(&mut self, params: Value) -> Result<Value> {
+        let p: atlink_core::wire::ext::SetSessionControl = serde_json::from_value(params)?;
+        let snapshot = self.controls(&p.project_id, &p.session_id)?;
+        let mut sel = Selection::default();
+        sel.set(&p, &snapshot)?;
+        let cwd = self.routes.get(&p.session_id).cloned().ok_or_else(error)?;
+        let rpc = self.rpc_for(&cwd)?;
+        if let Some(model) = sel.model {
+            let (provider, id) = model.split_once('/').ok_or_else(error)?;
+            rpc.call("set_model", json!({"provider":provider,"modelId":id}))?;
+        } else if let Some(level) = sel.effort {
+            rpc.call("set_thinking_level", json!({"level":level}))?;
+        } else {
+            return Err(error());
+        }
+        self.controls(&p.project_id, &p.session_id)
     }
     fn control_handle(&self) -> Option<Arc<dyn ControlHandle>> {
         self.cfg
@@ -447,6 +479,20 @@ impl AgentBackend for PiBackend {
             self.routes.insert(session.session_id.clone(), cwd.clone());
         }
         Ok(Some(sessions))
+    }
+    fn run_readonly(
+        &mut self,
+        project: &str,
+        session: &str,
+        text: &str,
+        emit: &mut dyn FnMut(TurnStreamEvent),
+    ) -> std::result::Result<String, ClientError> {
+        let jobs = self
+            .cfg
+            .jobs
+            .as_ref()
+            .ok_or_else(|| ClientError::Backend("readonly_unavailable".into()))?;
+        jobs.run_readonly(project, session, text, self.cancel.as_ref(), emit)
     }
     fn run_prompt(
         &mut self,

@@ -2,6 +2,11 @@
 //! 3 秒落盘 ACK、分片重组与权限审批单飞六检引擎（零 Tokio）。
 
 mod activity;
+mod session_controls;
+use atlink_core::wire::{
+    CAP_PERMISSION_PREVIEW, METHOD_STEER,
+    ext::{METHOD_SESSION_CONTROLS, METHOD_SESSION_SET_CONTROL},
+};
 mod control;
 use atlink_core::wire::ext::{CAP_BRIEFINGS_FOLLOWUP, PREPARE_FOLLOWUP};
 pub mod worker;
@@ -68,6 +73,7 @@ pub struct LocalPermissionCommand {
 /// 反向拨号运行配置。
 #[derive(Debug, Clone)]
 pub struct ReverseDialConfig {
+    pub reload: Arc<AtomicBool>,
     pub state_dir: PathBuf,
     pub software: ClientSoftwareInfo,
     pub conflict_policy: ConflictPolicy,
@@ -90,6 +96,7 @@ impl ReverseDialConfig {
         scrubber: OutboundScrubber,
     ) -> Self {
         Self {
+            reload: Default::default(),
             state_dir,
             software,
             conflict_policy: ConflictPolicy::Reject,
@@ -198,6 +205,11 @@ impl ReverseDialRunner {
         }
     }
 
+    pub fn with_reload_flag(mut self, flag: Arc<AtomicBool>) -> Self {
+        self.config.reload = flag;
+        self
+    }
+
     /// 绑定在线状态标志：`lifecycle/ready` 发出后置 `true`，断连或退出时自动重置为 `false`。
     pub fn with_online_flag(mut self, online: Arc<AtomicBool>) -> Self {
         self.online = Some(online);
@@ -281,6 +293,12 @@ impl ReverseDialRunner {
         let mut last_cfg = ClientConfig::default();
 
         while !self.shutdown.load(Ordering::Acquire) {
+            if self.config.reload.load(Ordering::Acquire)
+                && !worker.active_turn.load(Ordering::Acquire)
+                && ledger.known_in_flight_deliveries()?.is_empty()
+            {
+                return Ok(());
+            }
             if let Some(max) = self.config.max_reconnect_attempts
                 && attempts >= max
             {
@@ -408,6 +426,7 @@ struct ActiveWsSession<'a> {
     next_rpc_seq: u64,
     control: control::Control,
     activity: Option<activity::ActivityPump>,
+    extensions: session_controls::Extensions,
     chunking_negotiated: bool,
     drain_negotiated: bool,
     draining: bool,
@@ -459,6 +478,7 @@ impl<'a> ActiveWsSession<'a> {
             next_rpc_seq: 1,
             control: Default::default(),
             activity: None,
+            extensions: Default::default(),
             chunking_negotiated: false,
             drain_negotiated: false,
             draining: false,
@@ -488,6 +508,13 @@ impl<'a> ActiveWsSession<'a> {
 
         while !self.shutdown.load(Ordering::Acquire) {
             self.drain_worker_outbound()?;
+            if self.config.reload.load(Ordering::Acquire)
+                && !self.worker.active_turn.load(Ordering::Acquire)
+                && self.pending_finalized_rpcs.is_empty()
+                && self.ledger.known_in_flight_deliveries()?.is_empty()
+            {
+                break;
+            }
             self.drain_local_permissions()?;
             self.drain_control()?;
             self.pump_activity()?;
@@ -527,6 +554,7 @@ impl<'a> ActiveWsSession<'a> {
                 }
                 self.prepare_activity(recipient, &mut enriched)?;
                 self.configure_control(&peer, &mut enriched);
+                self.configure_session_extensions(&peer, &mut enriched);
                 self.send_json_frame(&JsonRpcFrame::success(id, enriched))?;
                 return Ok(());
             }
@@ -576,6 +604,9 @@ impl<'a> ActiveWsSession<'a> {
             return self.handle_response_or_control(frame);
         }
         match frame.method.as_deref().unwrap_or("") {
+            METHOD_SESSION_CONTROLS | METHOD_SESSION_SET_CONTROL | METHOD_STEER => {
+                self.session_extension(frame)
+            }
             PREPARE_FOLLOWUP => {
                 if let Some(id) = frame.id.clone()
                     && self.reject_if_draining(id)?
@@ -598,6 +629,7 @@ impl<'a> ActiveWsSession<'a> {
                     .and_then(|p| p.get("sessionId"))
                     .and_then(Value::as_str)
                 {
+                    self.extensions.cancel(sid);
                     self.cancel_handle.cancel_session(sid);
                 }
                 Ok(())
@@ -656,7 +688,7 @@ impl<'a> ActiveWsSession<'a> {
     }
 
     fn reject_if_draining(&mut self, id: JsonRpcId) -> Result<bool, ClientError> {
-        if !self.draining {
+        if !self.draining && !self.config.reload.load(Ordering::Acquire) {
             return Ok(false);
         }
         self.send_json_frame(&JsonRpcFrame::error(Some(id), 409, "drain_in_progress"))?;
@@ -846,27 +878,18 @@ impl<'a> ActiveWsSession<'a> {
             followup,
         )?;
 
-        let ack_params = match &ack_decision {
-            LocalAckDecision::Accepted => DeliveryAckParams {
-                delivery_id: delivery_id.clone(),
-                status: DeliveryAckStatus::Accepted,
-                reason: None,
-            },
-            LocalAckDecision::BusyQueued => DeliveryAckParams {
-                delivery_id: delivery_id.clone(),
-                status: DeliveryAckStatus::BusyQueued,
-                reason: None,
-            },
-            LocalAckDecision::Duplicate => DeliveryAckParams {
-                delivery_id: delivery_id.clone(),
-                status: DeliveryAckStatus::Duplicate,
-                reason: None,
-            },
-            LocalAckDecision::Rejected { reason } => DeliveryAckParams {
-                delivery_id: delivery_id.clone(),
-                status: DeliveryAckStatus::Rejected,
-                reason: Some((*reason).to_string()),
-            },
+        let (status, reason) = match &ack_decision {
+            LocalAckDecision::Accepted => (DeliveryAckStatus::Accepted, None),
+            LocalAckDecision::BusyQueued => (DeliveryAckStatus::BusyQueued, None),
+            LocalAckDecision::Duplicate => (DeliveryAckStatus::Duplicate, None),
+            LocalAckDecision::Rejected { reason } => {
+                (DeliveryAckStatus::Rejected, Some((*reason).to_string()))
+            }
+        };
+        let ack_params = DeliveryAckParams {
+            delivery_id: delivery_id.clone(),
+            status,
+            reason,
         };
         self.send_json_frame(&JsonRpcFrame::notification(
             METHOD_DELIVERY_ACK,
@@ -875,6 +898,7 @@ impl<'a> ActiveWsSession<'a> {
 
         match ack_decision {
             LocalAckDecision::Accepted | LocalAckDecision::BusyQueued => {
+                self.extensions.admit(&session_id, &turn_token);
                 self.worker
                     .cmd_tx
                     .send(WorkerCommand::RunPrompt {
@@ -910,6 +934,8 @@ impl<'a> ActiveWsSession<'a> {
                     self.emit_signed_permission_request(request, expires_at_ms, reply_tx)?;
                 }
                 WorkerOutbound::PromptCompleted { rpc_id, finalized } => {
+                    self.extensions
+                        .finish(&finalized.session_id, &finalized.turn_token);
                     self.persist_and_emit_turn_finalized(rpc_id, finalized)?;
                 }
                 WorkerOutbound::PromptFailed {
@@ -951,15 +977,48 @@ impl<'a> ActiveWsSession<'a> {
         self.send_json_frame(&fin_frame)
     }
 
+    fn permission_display(
+        &self,
+        req: &BackendPermissionRequest,
+    ) -> (
+        Vec<atlink_core::PermissionOption>,
+        String,
+        Option<atlink_core::wire::PermissionPreview>,
+        String,
+    ) {
+        let mut filtered = filter_outbound_permission_options(&req.options);
+        let scrubber = &self.config.scrubber;
+        for o in &mut filtered {
+            o.name = scrubber.action_label(&o.name, 128);
+        }
+        let clean_summary = scrubber.action_label(&req.summary_text, 512);
+        let preview = self.extensions.preview.then(|| {
+            let input = req.raw_input.as_ref().unwrap_or(&Value::Null);
+            scrubber.permission_preview(
+                &req.summary_text,
+                input,
+                req.perm_request_id.as_deref().is_some_and(|id| {
+                    self.worker
+                        .control
+                        .as_ref()
+                        .is_some_and(|h| h.allow_detail_preview(id))
+                }),
+            )
+        });
+        let summary_sha = preview.as_ref().map_or_else(
+            || sha256_hex_lower(clean_summary.as_bytes()),
+            |p| sha256_hex_lower(&p.summary_bytes(&clean_summary)),
+        );
+        (filtered, clean_summary, preview, summary_sha)
+    }
+
     fn emit_signed_permission_request(
         &mut self,
         req: BackendPermissionRequest,
         expires_at_ms: u64,
         reply_tx: SyncSender<Result<String, ClientError>>,
     ) -> Result<(), ClientError> {
-        let filtered = filter_outbound_permission_options(&req.options);
-        let clean_summary = self.config.scrubber.scrub_text(&req.summary_text);
-        let summary_sha = sha256_hex_lower(clean_summary.as_bytes());
+        let (filtered, clean_summary, preview, summary_sha) = self.permission_display(&req);
         let canonical_opts = canonical_json(&serde_json::to_value(&filtered)?);
         let perm_request_id = match req.perm_request_id.as_deref().map(str::trim) {
             Some(custom) if !custom.is_empty() => custom.to_string(),
@@ -999,7 +1058,7 @@ impl<'a> ActiveWsSession<'a> {
         self.pending_perm_replies
             .insert(perm_request_id.clone(), (rpc_id.clone(), reply_tx));
 
-        let params = json!({
+        let mut params = json!({
             "sessionId": req.session_id,
             "toolCall": {
                 "toolCallId": req.tool_call_id,
@@ -1013,6 +1072,9 @@ impl<'a> ActiveWsSession<'a> {
                 META_EXPIRES_AT_MS: expires_at_ms,
             }
         });
+        if let Some(p) = preview {
+            params["_meta"]["cn.at/preview"] = json!(p);
+        }
         self.send_json_frame(&JsonRpcFrame::request(
             rpc_id,
             "session/request_permission",
@@ -1145,6 +1207,10 @@ impl<'a> ActiveWsSession<'a> {
             Ok(approved) => {
                 if let Some((_, tx)) = self.pending_perm_replies.remove(perm_req_id) {
                     self.pending_perm_by_rpc.remove(rpc_key);
+                    *self.worker.heartbeat.reason.lock().unwrap() =
+                        self.identity.keyring.get(&approved.key_id).and_then(|key| {
+                            verified_reason(&key.public_key, sig_b64, &parsed.meta)
+                        });
                     let _ = tx.send(Ok(approved.option_id));
                 }
             }
@@ -1460,4 +1526,35 @@ impl Drop for SessionGuard<'_> {
             flag.store(false, Ordering::Release);
         }
     }
+}
+
+// 拒绝附言绑定本次已验签的审批签名。旧端和无效附言均只保留审批裁决。
+fn verified_reason(
+    key: &atlink_core::Ed25519PublicKey,
+    approval: &str,
+    meta: &Map<String, Value>,
+) -> Option<String> {
+    let reason = meta.get("cn.at/reason")?.as_str()?;
+    if reason.is_empty() || reason.chars().count() > 200 || reason.chars().any(char::is_control) {
+        return None;
+    }
+    let sig = Ed25519Signature::from_base64(meta.get("cn.at/reasonSig")?.as_str()?).ok()?;
+    let payload = format!("ATLINK-REJECT-REASON-V0\n{approval}\n{reason}");
+    atlink_core::crypto::verify_ed25519(key, payload.as_bytes(), &sig).ok()?;
+    Some(reason.to_owned())
+}
+
+#[test]
+fn rejection_note_is_bound_to_approval_and_text() {
+    let key = Ed25519KeyPair::from_seed(&[7; 32]).unwrap();
+    let proof = key
+        .sign("ATLINK-REJECT-REASON-V0\nabc\n换方案".as_bytes())
+        .to_base64();
+    let mut meta = json!({"cn.at/reason":"换方案","cn.at/reasonSig":proof});
+    let key = key.public_key();
+    let check = |a: &str, m: &Value| verified_reason(&key, a, m.as_object().unwrap());
+    assert_eq!(check("abc", &meta).as_deref(), Some("换方案"));
+    assert_eq!(check("def", &meta), None);
+    meta["cn.at/reason"] = json!("继续执行");
+    assert_eq!(check("abc", &meta), None);
 }

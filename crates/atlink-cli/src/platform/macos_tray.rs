@@ -82,6 +82,7 @@ unsafe extern "C" {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct TraySnapshot {
+    pending_notice: String,
     paused: bool,
     online_count: usize,
     enabled_count: usize,
@@ -256,10 +257,19 @@ unsafe fn build_menu(target: Id, view: &TrayMenuView) -> Result<Id, String> {
             msg0_id(cls("NSMenuItem")?, sel("alloc")),
             sel("initWithTitle:action:keyEquivalent:"),
             ns_string(&view.status_line),
-            NIL,
+            sel("onMenuAction:"),
             empty,
         );
-        msg1_bool(header, sel("setEnabled:"), NO);
+        msg1_id(header, sel("setTarget:"), target);
+        msg1_bool(
+            header,
+            sel("setEnabled:"),
+            if view.status_line.contains("待批") || view.status_line.contains("待审批") {
+                YES
+            } else {
+                NO
+            },
+        );
         msg1_isize(header, sel("setTag:"), STATUS_HEADER_TAG);
         msg1_id(menu, sel("addItem:"), header);
         let _ = msg0_id(header, sel("autorelease"));
@@ -360,7 +370,7 @@ extern "C" fn on_menu_needs_update(_this: Id, _cmd: Sel, menu: Id) {
 
 extern "C" fn on_menu_action(_this: Id, _cmd: Sel, sender: Id) {
     let tag = unsafe { msg0_isize(sender, sel("tag")) };
-    let Some(action) = action_for_tag(tag) else {
+    let Some(action) = action_for_tag(if tag == STATUS_HEADER_TAG { 0 } else { tag }) else {
         return;
     };
     let (root, stop_flag) = {
@@ -586,6 +596,10 @@ fn parse_tray_snapshot(result: Option<&Value>) -> Option<TraySnapshot> {
         .filter(|ver| !ver.is_empty())
         .map(str::to_string);
     Some(TraySnapshot {
+        pending_notice: value["pendingNotice"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned(),
         paused,
         online_count,
         enabled_count,
@@ -606,6 +620,11 @@ fn build_tray_menu_view(snapshot: Option<&TraySnapshot>, login_start: bool) -> T
             login_start,
             update_menu_title: "检查更新".into(),
         };
+    };
+    let brand = if snap.pending_notice.is_empty() {
+        brand.to_owned()
+    } else {
+        format!("{brand} · {}", snap.pending_notice)
     };
     let (update_menu_title, update_suffix) = match snap.update_available_version.as_deref() {
         Some(ver) => (format!("发现新版本 v{ver}…"), format!(" · 有新版本 v{ver}")),
@@ -665,7 +684,15 @@ unsafe fn refresh_menu_from_view(menu: Id, view: &TrayMenuView) {
         let header = msg1_isize_id(menu, sel("itemWithTag:"), STATUS_HEADER_TAG);
         if !header.is_null() {
             msg1_id(header, sel("setTitle:"), ns_string(&view.status_line));
-            msg1_bool(header, sel("setEnabled:"), NO);
+            msg1_bool(
+                header,
+                sel("setEnabled:"),
+                if view.status_line.contains("待批") || view.status_line.contains("待审批") {
+                    YES
+                } else {
+                    NO
+                },
+            );
         }
         let pause_item = msg1_isize_id(menu, sel("itemWithTag:"), PAUSE_ITEM_TAG);
         if !pause_item.is_null() {
@@ -717,6 +744,12 @@ unsafe fn apply_button_view(status_item: Id, dim_icon: bool, tooltip: &str) {
             return;
         }
         msg1_id(button, sel("setToolTip:"), ns_string(tooltip));
+        let badge = if tooltip.contains("待批") || tooltip.contains("待审批") {
+            "•"
+        } else {
+            ""
+        };
+        msg1_id(button, sel("setTitle:"), ns_string(badge));
         let appear_sel = sel("setAppearsDisabled:");
         if msg1_sel_bool(button, sel("respondsToSelector:"), appear_sel) != NO {
             msg1_bool(button, appear_sel, if dim_icon { YES } else { NO });
@@ -1207,6 +1240,7 @@ mod tests {
 
         let paused = build_tray_menu_view(
             Some(&TraySnapshot {
+                pending_notice: String::new(),
                 paused: true,
                 online_count: 0,
                 enabled_count: 2,
@@ -1221,6 +1255,7 @@ mod tests {
 
         let online = build_tray_menu_view(
             Some(&TraySnapshot {
+                pending_notice: String::new(),
                 paused: false,
                 online_count: 2,
                 enabled_count: 3,
@@ -1237,6 +1272,7 @@ mod tests {
 
         let idle = build_tray_menu_view(
             Some(&TraySnapshot {
+                pending_notice: String::new(),
                 paused: false,
                 online_count: 0,
                 enabled_count: 0,

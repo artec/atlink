@@ -1308,7 +1308,7 @@ fn manage_page_live_script_reads_snapshot_and_instance_key() {
     assert!(MANAGE_PAGE.contains("退出 ATLink"));
 }
 
-const MAX_REQUEST_BYTES: usize = 16 * 1024;
+const MAX_REQUEST_BYTES: usize = 64 * 1024;
 
 fn read_http_request<R: Read>(reader: &mut R) -> std::io::Result<Option<String>> {
     let mut buf = Vec::with_capacity(2048);
@@ -1320,8 +1320,24 @@ fn read_http_request<R: Read>(reader: &mut R) -> std::io::Result<Option<String>>
             return Ok(None);
         }
         buf.extend_from_slice(&chunk[..got]);
-        if buf.windows(4).any(|w| w == b"\r\n\r\n") {
-            return Ok(Some(String::from_utf8_lossy(&buf).into_owned()));
+        if let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            let headers = String::from_utf8_lossy(&buf[..end]);
+            if header_value(&headers, "transfer-encoding").is_some() {
+                return Ok(None);
+            }
+            let Ok(size) = header_value(&headers, "content-length")
+                .unwrap_or("0")
+                .parse::<usize>()
+            else {
+                return Ok(None);
+            };
+            if size > MAX_REQUEST_BYTES - end - 4 {
+                return Ok(None);
+            }
+            let total = end + 4 + size;
+            if buf.len() >= total {
+                return Ok(String::from_utf8(buf[..total].to_vec()).ok());
+            }
         }
     }
     Ok(None)
@@ -1753,7 +1769,10 @@ fn live_service_revision(gate: &ResidentGate) -> Result<u64, (u16, String)> {
 fn is_live_manage_route(method: &str, path: &str) -> bool {
     matches!(
         (method, path),
-        ("GET", "/snapshot") | ("POST", "/control") | ("POST", "/bind/start")
+        ("GET", "/snapshot")
+            | ("POST", "/diagnose")
+            | ("POST", "/control")
+            | ("POST", "/bind/start")
     ) || path.starts_with("/jobs/")
 }
 
@@ -1768,6 +1787,18 @@ fn route_resident_live(
 ) -> std::io::Result<()> {
     match (method, path) {
         ("GET", "/snapshot") => write_live_snapshot(stream, gate),
+        ("POST", "/diagnose") => {
+            let id = query_value(query, "adapterId").unwrap_or_default();
+            let value = match atlink_cli::service::diagnose(&id) {
+                Ok(version) => serde_json::json!({"version":version}),
+                Err(code) => serde_json::json!({"code":code}),
+            };
+            write_response(
+                stream,
+                "application/json; charset=utf-8",
+                &value.to_string(),
+            )
+        }
         ("POST", "/control") => write_live_control(stream, gate, req, query),
         ("POST", "/bind/start") => write_live_bind_start(stream, gate, panel, query),
         ("POST", _) if path.starts_with("/jobs/") => {
@@ -1885,10 +1916,37 @@ fn enrich_snapshot(
         atlink_cli::update::update_check_snapshot(root, env!("CARGO_PKG_VERSION"));
     value["agents"] = serde_json::json!(agent_choices());
     value["projects"] = project_map(root, &value);
-    value["computer"] = serde_json::json!(computer_label());
+    enrich_instance_settings(root, &mut value);
+    value["computer"] = serde_json::json!(
+        std::fs::read_to_string(root.join("computer-label")).unwrap_or_else(|_| computer_label())
+    );
     value["account"] = serde_json::json!(account_label(root));
     value["bound"] = serde_json::json!(device_bound(root));
     value
+}
+
+fn enrich_instance_settings(root: &Path, value: &mut serde_json::Value) {
+    let Some(instances) = value["instances"].as_array_mut() else {
+        return;
+    };
+    for item in instances {
+        let Some(key) = item["instanceKey"].as_str() else {
+            continue;
+        };
+        let Ok(dir) = atlink_client::instance_dir(root, key) else {
+            continue;
+        };
+        let Some(spec) = atlink_cli::service::load_instance_spec(root, key) else {
+            continue;
+        };
+        item["grants"] = serde_json::json!(spec.grants());
+        item["approvalTimeoutSecs"] = serde_json::json!(spec.approval_timeout_secs);
+        item["assistantAlias"] = serde_json::json!(spec.assistant_alias);
+        item["diagnostic"] = serde_json::json!(atlink_cli::service::last_diagnostic(&dir, &spec));
+        if item["workerPid"].is_number() {
+            item["pendingApproval"] = atlink_cli::service::pending_approval(&dir);
+        }
+    }
 }
 
 fn read_update_journal_snapshot(root: &Path) -> serde_json::Value {
@@ -1985,7 +2043,21 @@ fn live_control_response(
     let operation_id = required_header(req, OPERATION_HEADER, "operation_required")?;
     let revision = required_revision(req)?;
     let instance_key = query_value(query, "instanceKey");
-    let payload = control_payload(op, query);
+    let body = req
+        .split_once("\r\n\r\n")
+        .map(|(_, body)| body)
+        .unwrap_or("");
+    let payload = if op == ControlOp::Configure && !body.is_empty() {
+        serde_json::from_str::<serde_json::Value>(body)
+            .ok()
+            .filter(|v| v["action"].is_string())
+            .ok_or((
+                400,
+                serde_json::json!({"error":"invalid_settings"}).to_string(),
+            ))?
+    } else {
+        control_payload(op, query)
+    };
     let resp = ipc_call(
         root,
         op,
@@ -2117,6 +2189,37 @@ fn live_jobs_body(gate: &ResidentGate, path: &str, query: &str) -> Result<String
     let action = path.trim_start_matches("/jobs/");
     let key = query_value(query, "instanceKey").or_else(|| query_value(query, "instance_key"));
     let (dir, adapter, project) = resolve_live_job_target(root, key.as_deref(), query)?;
+    if let Some(spec) = atlink_cli::service::current_spec(&dir) {
+        let mut rows = Vec::new();
+        for g in spec.grants() {
+            if action != "list" && query_value(query, "projectId").as_deref() != Some(&g.project_id)
+            {
+                continue;
+            }
+            let Some(data) = dispatch_adapter_tasks(&adapter, &dir, &g.host_dir, action) else {
+                return Err((
+                    400,
+                    serde_json::json!({"error":"jobs_unavailable"}).to_string(),
+                ));
+            };
+            if action != "list" {
+                return Ok(data.to_string());
+            }
+            if let Some(tasks) = data["tasks"].as_array() {
+                for mut task in tasks.iter().cloned() {
+                    task["alias"] = serde_json::json!(g.alias);
+                    rows.push(task);
+                }
+            }
+        }
+        if action == "list" {
+            return Ok(serde_json::json!({"tasks":rows}).to_string());
+        }
+        return Err((
+            403,
+            serde_json::json!({"error":"project_denied"}).to_string(),
+        ));
+    }
     dispatch_adapter_tasks(&adapter, &dir, &project, action)
         .map(|value| value.to_string())
         .ok_or((400, "{\"ok\":false,\"error\":\"jobs_unavailable\"}".into()))
@@ -2147,6 +2250,14 @@ fn resolve_live_job_target(
         return Err((
             400,
             "{\"ok\":false,\"error\":\"adapter_override_forbidden\"}".into(),
+        ));
+    }
+    if let Some(k) = chosen.as_deref()
+        && (!keys.iter().any(|key| key == k) || !atlink_client::instance_may_accept_work(root, k))
+    {
+        return Err((
+            403,
+            serde_json::json!({"error":"instance_unavailable"}).to_string(),
         ));
     }
     let adapter = chosen

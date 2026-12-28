@@ -150,6 +150,7 @@ impl AgentBackend for CountingBackend {
 
         if self.ask_permission {
             let chosen = request_permission(BackendPermissionRequest {
+                raw_input: None,
                 perm_request_id: None,
                 session_id: "sess-1".into(),
                 tool_call_id: "tc-perm".into(),
@@ -1608,68 +1609,70 @@ fn gate7_northbound_sync_403_and_ws_frame_chunk_boundary_probe() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+struct CustomPermIdBackend {
+    perm_id: String,
+    dispatched: Arc<AtomicBool>,
+    observed_choice: Arc<Mutex<Option<String>>>,
+}
+impl AgentBackend for CustomPermIdBackend {
+    fn initialize(&mut self, _params: Value) -> Result<Value, ClientError> {
+        Ok(json!({ "protocolVersion": 1, "agentCapabilities": {} }))
+    }
+    fn create_session(&mut self, _params: Value) -> Result<Value, ClientError> {
+        Ok(json!({ "sessionId": "sess-custom" }))
+    }
+    fn load_or_resume_session(&mut self, _m: &str, _p: Value) -> Result<Value, ClientError> {
+        Ok(json!({ "sessionId": "sess-custom" }))
+    }
+    fn run_prompt(
+        &mut self,
+        _params: Value,
+        emit_event: &mut dyn FnMut(TurnStreamEvent),
+        request_permission: PermissionRequester<'_>,
+    ) -> Result<String, ClientError> {
+        self.dispatched.store(true, Ordering::Release);
+        let expired = request_permission(BackendPermissionRequest {
+            raw_input: None,
+            perm_request_id: Some("expired-first".into()),
+            session_id: "sess-custom".into(),
+            tool_call_id: "stale".into(),
+            summary_text: "Expired request".into(),
+            options: vec![PermissionOption {
+                option_id: "allow_once".into(),
+                name: "Allow".into(),
+                kind: PermissionOptionKind::AllowOnce,
+            }],
+            ttl_ms: 1000,
+        });
+        assert!(expired.is_err());
+        let choice = request_permission(BackendPermissionRequest {
+            raw_input: None,
+            perm_request_id: Some(self.perm_id.clone()),
+            session_id: "sess-custom".into(),
+            tool_call_id: "tc-custom".into(),
+            summary_text: "Write project file".into(),
+            options: vec![
+                PermissionOption {
+                    option_id: "allow_once".into(),
+                    name: "Allow once".into(),
+                    kind: PermissionOptionKind::AllowOnce,
+                },
+                PermissionOption {
+                    option_id: "reject_once".into(),
+                    name: "Reject once".into(),
+                    kind: PermissionOptionKind::RejectOnce,
+                },
+            ],
+            ttl_ms: 10_000,
+        })?;
+        *self.observed_choice.lock().unwrap() = Some(choice.clone());
+        emit_event(TurnStreamEvent::TextDelta(format!("approved={choice}")));
+        Ok("end_turn".into())
+    }
+}
+
 #[test]
 fn v0_4_1_online_flag_and_caller_perm_request_id_race_work_deterministically() {
-    struct CustomPermIdBackend {
-        perm_id: String,
-        dispatched: Arc<AtomicBool>,
-        observed_choice: Arc<Mutex<Option<String>>>,
-    }
-    impl AgentBackend for CustomPermIdBackend {
-        fn initialize(&mut self, _params: Value) -> Result<Value, ClientError> {
-            Ok(json!({ "protocolVersion": 1, "agentCapabilities": {} }))
-        }
-        fn create_session(&mut self, _params: Value) -> Result<Value, ClientError> {
-            Ok(json!({ "sessionId": "sess-custom" }))
-        }
-        fn load_or_resume_session(&mut self, _m: &str, _p: Value) -> Result<Value, ClientError> {
-            Ok(json!({ "sessionId": "sess-custom" }))
-        }
-        fn run_prompt(
-            &mut self,
-            _params: Value,
-            emit_event: &mut dyn FnMut(TurnStreamEvent),
-            request_permission: PermissionRequester<'_>,
-        ) -> Result<String, ClientError> {
-            self.dispatched.store(true, Ordering::Release);
-            let expired = request_permission(BackendPermissionRequest {
-                perm_request_id: Some("expired-first".into()),
-                session_id: "sess-custom".into(),
-                tool_call_id: "stale".into(),
-                summary_text: "Expired request".into(),
-                options: vec![PermissionOption {
-                    option_id: "allow_once".into(),
-                    name: "Allow".into(),
-                    kind: PermissionOptionKind::AllowOnce,
-                }],
-                ttl_ms: 1000,
-            });
-            assert!(expired.is_err());
-            let choice = request_permission(BackendPermissionRequest {
-                perm_request_id: Some(self.perm_id.clone()),
-                session_id: "sess-custom".into(),
-                tool_call_id: "tc-custom".into(),
-                summary_text: "Write project file".into(),
-                options: vec![
-                    PermissionOption {
-                        option_id: "allow_once".into(),
-                        name: "Allow once".into(),
-                        kind: PermissionOptionKind::AllowOnce,
-                    },
-                    PermissionOption {
-                        option_id: "reject_once".into(),
-                        name: "Reject once".into(),
-                        kind: PermissionOptionKind::RejectOnce,
-                    },
-                ],
-                ttl_ms: 10_000,
-            })?;
-            *self.observed_choice.lock().unwrap() = Some(choice.clone());
-            emit_event(TurnStreamEvent::TextDelta(format!("approved={choice}")));
-            Ok("end_turn".into())
-        }
-    }
-
     let dir = temp_dir("v041-online-perm");
     let owner_kp = Ed25519KeyPair::from_seed(&[0x33; 32]).unwrap();
     let hub = TestHub::start(dir.join("hub.sqlite"), owner_kp).unwrap();

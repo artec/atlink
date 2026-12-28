@@ -4,7 +4,7 @@ English | [中文](README.zh.md)
 
 Open reverse-dial ACP protocol, Sans-I/O Rust protocol core, blocking native client, and generic bridge CLI for connecting local AI agents.
 
-## ATLink 0.3.3
+## ATLink 0.3.4
 
 The 0.3.x line introduces a single-user resident service with multi-assistant process isolation, device registry support (`deviceId` + independent per-assistant `agentId`), a redesigned local management UI on `127.0.0.1:9527`, native macOS & Windows system trays with real login-start toggles, legacy `0.2.x` migration, and Ed25519-signed online auto-updates (signed `latest.json` and platform tarballs served from CDN with automatic npmjs fallback, verified against the embedded production trust root).
 
@@ -12,7 +12,7 @@ ATLink 0.3.3 adds signed one-line installers for macOS/Linux and Windows, the st
 
 Dedicated adapters for [Codex](docs/codex.md), [Claude Code](docs/claude.md), [Grok](docs/grok.md), [Antigravity (`agy`)](docs/antigravity.md), [Gemini CLI](docs/gemini.md), [OpenCode](docs/opencode.md), [Pi](docs/pi.md), [DeepSeek](docs/deepseek.md), [Qoder](docs/qoder.md), [MiniMax](docs/minimax.md) and [Kimi](docs/kimi.md) support project and session selection, on-demand Q&A history, attachments, scheduled tasks and briefings. The client checks session and turn identities, expires pending approvals and validates final receipts on reconnect.
 
-> Current version: **0.3.3** (workspace, lockfile, and all five npm packages aligned). Platform status: macOS Apple Silicon is verified end-to-end; Windows x64, Linux x64, and macOS Intel native runtime verification plus extended external-agent soak drills remain pending.
+> Workspace version **0.3.4**. The unpublished [0.4.0 development guide](docs/upgrade-0.4.0.md) covers project permissions, assistant capabilities, approvals and self-hosting. Device and release checks are pending.
 
 The wire protocol stays at **ATLink v0**. Rust integrations constructing `WorkerOutbound::PermissionRequest` must supply `expires_at_ms` (absolute Unix time in milliseconds). When matching this variant, bind the field or use `..`. The CLI and its four platform packages share the same exact version. The web SDK is versioned separately.
 

@@ -1,5 +1,12 @@
+use crate::acp_runtime::history;
+use crate::acp_runtime::runner;
+use serde_json::json;
+fn canonical(path: &str) -> Result<String, ClientError> {
+    crate::acp_runtime::canonical(path, SPEC)
+}
 use super::*;
 use crate::agent_jobs::JobRunner;
+use atlink_core::wire::ext::HistoryRequest;
 use std::fs;
 use std::path::PathBuf;
 
@@ -120,6 +127,69 @@ fn temp_dir(tag: &str) -> PathBuf {
 
 #[test]
 fn lists_sessions_replays_history_and_enforces_permission_and_plan_mode() {
+    let (dir, proj_a_s, proj_b_s, store, wrapper) = setup_flow();
+    let mut backend = QoderBackend::new(
+        "python3",
+        &[wrapper.to_string_lossy().into_owned()],
+        &[("a".into(), proj_a_s.clone())],
+        true,
+    )
+    .unwrap();
+    let init = backend.initialize(json!({})).unwrap();
+    assert_eq!(init["agentInfo"]["name"], "qoder");
+
+    let list = backend.list_sessions(&proj_a_s).unwrap().unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].session_id, "qd_1");
+    assert!(backend.list_sessions(&proj_b_s).is_err());
+
+    let mut out = String::new();
+    let stop = backend
+        .run_prompt(
+            json!({"sessionId": "qd_1", "prompt": [{"type": "text", "text": "ping"}]}),
+            &mut |e| {
+                if let TurnStreamEvent::TextDelta(t) = e {
+                    out.push_str(&t);
+                }
+            },
+            &mut |_| Err(crate::acp_runtime::err(SPEC)),
+        )
+        .unwrap();
+    assert_eq!(stop, "end_turn");
+    assert_eq!(out, "qd:ping");
+
+    assert!(backend.control_handle().is_some());
+    let page = history::page(
+        backend.0.rpc().unwrap(),
+        None,
+        HistoryRequest {
+            project_id: "a".into(),
+            session_id: "qd_1".into(),
+            before_seq: None,
+            limit: 10,
+        },
+        &proj_a_s,
+        || true,
+    )
+    .unwrap();
+    assert_eq!(page.turns.len(), 2);
+    assert_eq!(page.turns[1].answer, "qd:ping");
+
+    // AllowAlways must be rejected.
+    let denied = backend
+        .run_prompt(
+            json!({"sessionId": "qd_1", "prompt": [{"type": "text", "text": "NEED_PERM"}]}),
+            &mut |_| {},
+            &mut |_| Ok("always".into()),
+        )
+        .unwrap();
+    assert_eq!(denied, "cancelled");
+
+    assert_readonly_job(&wrapper, &proj_a_s, &store);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+fn setup_flow() -> (PathBuf, String, String, PathBuf, PathBuf) {
     let dir = temp_dir("flow");
     let proj_a = dir.join("proj-a");
     let proj_b = dir.join("proj-b");
@@ -152,65 +222,13 @@ fn lists_sessions_replays_history_and_enforces_permission_and_plan_mode() {
     )
     .unwrap();
 
-    let mut backend = QoderBackend::new(
-        "python3",
-        &[wrapper.to_string_lossy().into_owned()],
-        &[("a".into(), proj_a_s.clone())],
-        true,
-    )
-    .unwrap();
-    let init = backend.initialize(json!({})).unwrap();
-    assert_eq!(init["agentInfo"]["name"], "qoder");
+    (dir, proj_a_s, proj_b_s, store, wrapper)
+}
 
-    let list = backend.list_sessions(&proj_a_s).unwrap().unwrap();
-    assert_eq!(list.len(), 1);
-    assert_eq!(list[0].session_id, "qd_1");
-    assert!(backend.list_sessions(&proj_b_s).is_err());
-
-    let mut out = String::new();
-    let stop = backend
-        .run_prompt(
-            json!({"sessionId": "qd_1", "prompt": [{"type": "text", "text": "ping"}]}),
-            &mut |e| {
-                if let TurnStreamEvent::TextDelta(t) = e {
-                    out.push_str(&t);
-                }
-            },
-            &mut |_| Err(error()),
-        )
-        .unwrap();
-    assert_eq!(stop, "end_turn");
-    assert_eq!(out, "qd:ping");
-
-    assert!(backend.control_handle().is_some());
-    let page = history::page(
-        backend.rpc().unwrap(),
-        None,
-        HistoryRequest {
-            project_id: "a".into(),
-            session_id: "qd_1".into(),
-            before_seq: None,
-            limit: 10,
-        },
-        &proj_a_s,
-        || true,
-    )
-    .unwrap();
-    assert_eq!(page.turns.len(), 2);
-    assert_eq!(page.turns[1].answer, "qd:ping");
-
-    // AllowAlways must be rejected.
-    let denied = backend
-        .run_prompt(
-            json!({"sessionId": "qd_1", "prompt": [{"type": "text", "text": "NEED_PERM"}]}),
-            &mut |_| {},
-            &mut |_| Ok("always".into()),
-        )
-        .unwrap();
-    assert_eq!(denied, "cancelled");
-
+fn assert_readonly_job(wrapper: &std::path::Path, proj_a_s: &str, store: &std::path::Path) {
     // Runner strips unsafe flags and calls session/set_mode("plan").
     let flag_check = runner::Runner::new(
+        SPEC,
         "qodercli",
         &[
             "--acp".into(),
@@ -221,10 +239,11 @@ fn lists_sessions_replays_history_and_enforces_permission_and_plan_mode() {
     );
     assert_eq!(flag_check.readonly_args(), vec!["--acp".to_string()]);
 
-    let job_runner = runner::Runner::new("python3", &[wrapper.to_string_lossy().into_owned()]);
+    let job_runner =
+        runner::Runner::new(SPEC, "python3", &[wrapper.to_string_lossy().into_owned()]);
     let mut job_out = String::new();
     let job_res = job_runner
-        .run(&proj_a_s, "daily check", &|| false, &mut |e| {
+        .run(proj_a_s, "daily check", &|| false, &mut |e| {
             if let TurnStreamEvent::TextDelta(t) = e {
                 job_out.push_str(&t);
             }
@@ -233,8 +252,6 @@ fn lists_sessions_replays_history_and_enforces_permission_and_plan_mode() {
     assert_eq!(job_res, "end_turn");
     assert_eq!(job_out, "qd:daily check");
 
-    let saved: Value = serde_json::from_str(&fs::read_to_string(&store).unwrap()).unwrap();
+    let saved: Value = serde_json::from_str(&fs::read_to_string(store).unwrap()).unwrap();
     assert_eq!(saved["modes"][0]["modeId"], "plan");
-
-    let _ = fs::remove_dir_all(&dir);
 }

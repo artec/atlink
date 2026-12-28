@@ -1,5 +1,12 @@
+use crate::acp_runtime::history;
+use crate::acp_runtime::runner;
+use serde_json::json;
+fn canonical(path: &str) -> Result<String, ClientError> {
+    crate::acp_runtime::canonical(path, SPEC)
+}
 use super::*;
 use crate::agent_jobs::JobRunner;
+use atlink_core::wire::ext::HistoryRequest;
 use std::fs;
 use std::path::PathBuf;
 
@@ -190,7 +197,7 @@ fn filters_child_sessions_and_other_cwd_and_replays_history() {
         .run_prompt(
             json!({"sessionId": "ses_1", "prompt": [{"type": "text", "text": "CHILD_UPDATE ping"}]}),
             &mut |e| events.push(e),
-            &mut |_| Err(error()),
+            &mut |_| Err(crate::acp_runtime::err(SPEC)),
         )
         .unwrap();
     assert_eq!(reason, "end_turn");
@@ -205,7 +212,7 @@ fn filters_child_sessions_and_other_cwd_and_replays_history() {
 
     assert!(backend.control_handle().is_some());
     let page = history::page(
-        backend.rpc().unwrap(),
+        backend.0.rpc().unwrap(),
         None,
         HistoryRequest {
             project_id: "a".into(),
@@ -264,13 +271,14 @@ fn permission_strips_allow_always_and_runner_enforces_plan_mode() {
     assert_eq!(reason, "cancelled");
 
     // Scheduled readonly runner must call session/set_mode("plan") and reject permissions.
-    let runner = runner::Runner::new("python3", &[wrapper.to_string_lossy().into_owned()]);
+    let runner = runner::Runner::new(SPEC, "python3", &[wrapper.to_string_lossy().into_owned()]);
     assert_eq!(
         runner.readonly_args(),
         vec![wrapper.to_string_lossy().into_owned(), "acp".into()]
     );
     let mut out = String::new();
-    let runner_direct = runner::Runner::new("python3", &[wrapper.to_string_lossy().into_owned()]);
+    let runner_direct =
+        runner::Runner::new(SPEC, "python3", &[wrapper.to_string_lossy().into_owned()]);
     let res = runner_direct
         .run(&proj_s, "daily summary", &|| false, &mut |e| {
             if let TurnStreamEvent::TextDelta(t) = e {

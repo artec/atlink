@@ -113,6 +113,9 @@ fn spec_from_args(args: &[String]) -> Result<Option<WorkerSpec>, String> {
         .filter(|items| !items.is_empty())
         .ok_or_else(|| "常驻运行需要 `-- <agent-cmd> [args...]`".to_string())?;
     Ok(Some(WorkerSpec {
+        projects: vec![],
+        approval_timeout_secs: 180,
+        assistant_alias: String::new(),
         project_id: id.into(),
         project_dir: dir.into(),
         command: resolve_program(&cmd[0]),

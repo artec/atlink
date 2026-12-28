@@ -1069,6 +1069,60 @@ fn lost_registry_response(err: &ClientError) -> bool {
     matches!(err, ClientError::HttpTransport(_))
 }
 
+/// 仅向登记时的 Hub 发起操作。返回结果不能用于另一台设备或重绑后的身份。
+fn device_profile_request(
+    opts: &RegistryClientOptions,
+    action: &str,
+    body: serde_json::Value,
+) -> Result<serde_json::Value, ClientError> {
+    let device = require_active_device(&opts.state_dir)?;
+    if opts.hub_url.trim_end_matches('/') != device.hub_url.trim_end_matches('/')
+        || device.device_id.is_empty()
+        || !device
+            .device_id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c))
+    {
+        return Err(ClientError::BindFailed("设备资料请求与登记不匹配".into()));
+    }
+    let http = open_registry_http(opts)?;
+    let path = format!("/link/v0/devices/{}/{action}", device.device_id);
+    let url = join_hub_path(&device.hub_url, &path)?;
+    http.fence.validate_machine_http_endpoint(&url)?;
+    let response = post_json_with_bearer(
+        &http.http,
+        &url,
+        device.require_device_token()?,
+        &body,
+        HttpEndpointKind::DeviceFlow,
+    )?;
+    let active = require_active_device(&opts.state_dir)?;
+    if active.device_id != device.device_id || active.hub_url != device.hub_url {
+        return Err(ClientError::BindFailed("设备资料响应不匹配".into()));
+    }
+    Ok(response)
+}
+
+pub fn rename_registered_device(
+    opts: &RegistryClientOptions,
+    label: &str,
+) -> Result<(), ClientError> {
+    let label = label.trim();
+    if label.is_empty()
+        || label.chars().count() > 64
+        || label.contains(['/', '\\'])
+        || label.chars().any(char::is_control)
+    {
+        return Err(ClientError::BindFailed("电脑名称不合法".into()));
+    }
+    device_profile_request(opts, "rename", serde_json::json!({"machineLabel":label}))?;
+    Ok(())
+}
+
+pub fn device_candidates(opts: &RegistryClientOptions) -> Result<serde_json::Value, ClientError> {
+    device_profile_request(opts, "candidates", serde_json::json!({}))
+}
+
 #[cfg(test)]
 mod credential_layout {
     use super::{disable_revoked_instance, persist_instance_credentials};

@@ -1,9 +1,9 @@
 //! 服务主进程：独占锁、IPC 循环、逐实例工作进程监督与快照。
 
+mod notices;
+mod settings;
 use super::pause::{instance_is_paused, load_paused_keys, save_paused_keys};
-use super::spec::{
-    WorkerSpec, discover_instance_keys, load_instance_spec, load_worker_spec, save_worker_spec,
-};
+use super::spec::{WorkerSpec, discover_instance_keys, load_instance_spec, load_worker_spec};
 use super::status::{online_from_status, read_instance_status, read_worker_status};
 use super::supervise::{
     InstanceSlot, actual_state, may_spawn, reap_slot, refresh_block_reason, spawn_slot, stop_slot,
@@ -57,6 +57,7 @@ pub struct ServiceHost {
     operations: HashMap<String, StoredOp>,
     slots: BTreeMap<String, InstanceSlot>,
     paused_keys: BTreeSet<String>,
+    notices: notices::Notices,
     worker_program: Option<PathBuf>,
     service_program: Option<PathBuf>,
     panel_enabled: bool,
@@ -89,6 +90,7 @@ impl ServiceHost {
             operations: HashMap::new(),
             slots: BTreeMap::new(),
             paused_keys,
+            notices: notices::Notices::default(),
             worker_program: options.worker_program,
             service_program,
             panel_enabled: !options.skip_panel,
@@ -118,6 +120,7 @@ impl ServiceHost {
         let registry_stop = Arc::clone(&host.quit);
         drop(host);
         spawn_supervisor(Arc::clone(&shared));
+        notices::spawn(Arc::clone(&shared));
         spawn_registry_revocation_sync(registry_root, registry_stop);
         crate::update::spawn_periodic_update_checker(checker_root, checker_stop);
         ipc_loop(&server, Arc::clone(&shared));
@@ -160,6 +163,7 @@ impl ServiceHost {
                 &req.payload,
             ),
             ControlOp::PlatformInstall => self.platform_install(req),
+            ControlOp::Configure if req.payload.get("action").is_some() => self.settings(req),
             ControlOp::Configure => self.configure_assistant(req),
             ControlOp::OperationStatus => self.operation_status(req),
         }
@@ -202,6 +206,8 @@ impl ServiceHost {
                 "panelEnabled": self.panel_enabled,
                 "programPath": crate::runtime::current_program_path().to_string_lossy(),
                 "instances": self.instances_json(&instances),
+                "pendingNotice":self.notices.summary(),
+                "pendingDrafts":self.notices.drafts,
                 "managementUrl": management_url(),
                 "drainNegotiated": snapshot_drain_negotiated(&self.root, &instances),
                 "inFlight": snapshot_in_flight(&self.root, &instances),
@@ -238,31 +244,11 @@ impl ServiceHost {
     }
 
     fn configure_assistant(&mut self, req: &ControlRequest) -> ControlResponse {
-        let adapter_id = req
-            .payload
-            .get("adapterId")
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
-        let enabled = req
-            .payload
-            .get("enabled")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(true);
-        let project_id = req
-            .payload
-            .get("projectId")
-            .and_then(|v| v.as_str())
-            .unwrap_or("default");
-        let project_dir = req
-            .payload
-            .get("projectDir")
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
-        let allow_loopback = req
-            .payload
-            .get("allowLoopback")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
+        let adapter_id = req.payload["adapterId"].as_str().unwrap_or("");
+        let enabled = req.payload["enabled"].as_bool().unwrap_or(true);
+        let project_id = req.payload["projectId"].as_str().unwrap_or("default");
+        let project_dir = req.payload["projectDir"].as_str().unwrap_or("");
+        let allow_loopback = req.payload["allowLoopback"].as_bool().unwrap_or(false);
         let before_revision = self.config.revision;
         let previous = super::assistants::instance_key_for_adapter(&self.root, adapter_id)
             .and_then(|key| load_instance_spec(&self.root, &key));
@@ -486,7 +472,7 @@ impl ServiceHost {
     }
 
     fn upsert_instance_slot(&mut self, key: &str) {
-        let spec = load_instance_spec(&self.root, key).or_else(|| fallback_spec(&self.root, key));
+        let spec = super::spec::resolved_spec(&self.root, key).ok().flatten();
         let Some(spec) = spec else {
             return;
         };
@@ -760,15 +746,6 @@ fn current_build_service_program(root: &Path) -> Option<PathBuf> {
     }
 }
 
-fn fallback_spec(root: &Path, key: &str) -> Option<WorkerSpec> {
-    let mut spec = load_worker_spec(root)?;
-    if super::assistants::instance_is_revoked(root, key) {
-        return None;
-    }
-    spec.instance_key = key.to_string();
-    Some(spec)
-}
-
 fn maybe_resume_registry(root: &Path) {
     let Ok(device) = atlink_client::DeviceRegistrationRecord::load_from_state_dir(root) else {
         return;
@@ -940,11 +917,7 @@ fn clear_user_quit(root: &Path) {
 }
 
 pub fn save_spec_from_cli(root: &Path, spec: &WorkerSpec) -> Result<()> {
-    if spec.instance_key.is_empty() {
-        save_worker_spec(root, spec)
-    } else {
-        super::spec::save_instance_spec(root, spec)
-    }
+    super::spec::save_launch_spec(root, spec)
 }
 
 /// 供测试读取当前配置。
@@ -988,6 +961,9 @@ mod loopback_tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("project")).unwrap();
         let spec = WorkerSpec {
+            projects: vec![],
+            approval_timeout_secs: 180,
+            assistant_alias: String::new(),
             project_id: "default".into(),
             project_dir: root.join("project").to_string_lossy().into_owned(),
             command: "python3".into(),

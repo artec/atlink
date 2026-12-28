@@ -15,7 +15,7 @@ pub mod update;
 pub use connect::{FoundAgent, command_on_path, detect_agents, detect_agents_on_path};
 pub use registry::{ConstructRequest, DedicatedId, RunBackend, construct_backend};
 pub use stdio_acp::StdioAcpBackend;
-mod acp_simple;
+mod acp_runtime;
 pub mod antigravity;
 pub mod claude;
 pub mod codex;
@@ -27,3 +27,6 @@ pub mod minimax;
 pub mod opencode;
 pub mod pi;
 pub mod qoder;
+
+mod artifacts;
+mod host_features;

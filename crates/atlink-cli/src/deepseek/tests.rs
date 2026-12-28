@@ -1,5 +1,12 @@
+use crate::acp_runtime::history;
+use crate::acp_runtime::runner;
+use serde_json::json;
+fn canonical(path: &str) -> Result<String, ClientError> {
+    crate::acp_runtime::canonical(path, SPEC)
+}
 use super::*;
 use crate::agent_jobs::JobRunner;
+use atlink_core::wire::ext::HistoryRequest;
 use std::fs;
 use std::path::PathBuf;
 
@@ -142,8 +149,8 @@ fn uses_session_resume_without_load_session_and_serves_local_history() {
         true,
     )
     .unwrap();
-    let deliveries = history::Deliveries::open(&state).unwrap();
-    Arc::get_mut(&mut backend.cfg).unwrap().deliveries = Some(deliveries);
+    let deliveries = history::Deliveries::open(&state, SPEC).unwrap();
+    Arc::get_mut(&mut backend.0.cfg).unwrap().deliveries = Some(deliveries);
 
     let init = backend.initialize(json!({})).unwrap();
     assert_eq!(init["agentInfo"]["name"], "deepseek");
@@ -159,46 +166,15 @@ fn uses_session_resume_without_load_session_and_serves_local_history() {
     let saved: Value = serde_json::from_str(&fs::read_to_string(&store).unwrap()).unwrap();
     assert_eq!(saved["resumed"], json!(["dsh_1"]));
 
-    let mut out = String::new();
-    let stop = backend
-        .run_prompt(
-            json!({
-                "sessionId": "dsh_1",
-                "prompt": [{"type": "text", "text": "hello dsh"}],
-                "_meta": {"cn.at/deliveryId": "del-1"}
-            }),
-            &mut |e| {
-                if let TurnStreamEvent::TextDelta(t) = e {
-                    out.push_str(&t);
-                }
-            },
-            &mut |_| Err(error()),
-        )
-        .unwrap();
-    assert_eq!(stop, "end_turn");
-    assert_eq!(out, "dsh:hello dsh");
-
-    let cfg = Arc::clone(&backend.cfg);
-    let page = history::page(
-        backend.rpc().unwrap(),
-        cfg.deliveries.as_ref(),
-        HistoryRequest {
-            project_id: "p".into(),
-            session_id: "dsh_1".into(),
-            before_seq: None,
-            limit: 10,
-        },
-        &proj_s,
-        || true,
-    )
-    .unwrap();
-    assert_eq!(page.turns.len(), 1);
-    assert_eq!(page.turns[0].question, "hello dsh");
-    assert_eq!(page.turns[0].answer, "dsh:hello dsh");
-    assert_eq!(page.turns[0].delivery_id.as_deref(), Some("del-1"));
-
+    assert_turn_history(&mut backend, &proj_s);
     // Runner tolerates unsupported session/set_mode and rejects permissions.
-    let job_runner = runner::Runner::new("python3", &[wrapper.to_string_lossy().into_owned()]);
+    let job_runner =
+        runner::Runner::new(SPEC, "python3", &[wrapper.to_string_lossy().into_owned()]);
+    assert!(
+        job_runner
+            .run_restricted(&proj_s, "restricted", &|| false, &mut |_| {})
+            .is_err()
+    );
     let mut job_out = String::new();
     let job_res = job_runner
         .run(&proj_s, "briefing", &|| false, &mut |e| {
@@ -216,4 +192,44 @@ fn uses_session_resume_without_load_session_and_serves_local_history() {
     assert_eq!(blocked, "cancelled");
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+fn assert_turn_history(backend: &mut DeepSeekBackend, proj_s: &str) {
+    let mut out = String::new();
+    let stop = backend
+        .run_prompt(
+            json!({
+                "sessionId": "dsh_1",
+                "prompt": [{"type": "text", "text": "hello dsh"}],
+                "_meta": {"cn.at/deliveryId": "del-1"}
+            }),
+            &mut |e| {
+                if let TurnStreamEvent::TextDelta(t) = e {
+                    out.push_str(&t);
+                }
+            },
+            &mut |_| Err(crate::acp_runtime::err(SPEC)),
+        )
+        .unwrap();
+    assert_eq!(stop, "end_turn");
+    assert_eq!(out, "dsh:hello dsh");
+
+    let cfg = Arc::clone(&backend.0.cfg);
+    let page = history::page(
+        backend.0.rpc().unwrap(),
+        cfg.deliveries.as_ref(),
+        HistoryRequest {
+            project_id: "p".into(),
+            session_id: "dsh_1".into(),
+            before_seq: None,
+            limit: 10,
+        },
+        proj_s,
+        || true,
+    )
+    .unwrap();
+    assert_eq!(page.turns.len(), 1);
+    assert_eq!(page.turns[0].question, "hello dsh");
+    assert_eq!(page.turns[0].answer, "dsh:hello dsh");
+    assert_eq!(page.turns[0].delivery_id.as_deref(), Some("del-1"));
 }

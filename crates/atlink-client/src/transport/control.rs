@@ -102,7 +102,8 @@ impl ActiveWsSession<'_> {
         let history = both(CAP_SESSION_HISTORY);
         let skills = both(CAP_SKILLS);
         let connectors = both(CAP_CONNECTORS);
-        if history || schedules || away || memory || skills || connectors {
+        let attachments = both(CAP_ATTACHMENTS);
+        if history || schedules || away || memory || skills || connectors || attachments {
             self.control.connection =
                 serde_json::from_value::<ScheduleConnection>(peer[SCHEDULE_CONNECTION].clone())
                     .ok()
@@ -111,6 +112,14 @@ impl ActiveWsSession<'_> {
                             && valid_activity_id(&c.connection_id)
                             && Some(c.lease_epoch) == self.ledger.last_committed_lease_epoch().ok()
                     });
+        }
+        if attachments
+            && let (Some(handler), Some(c)) = (&self.worker.control, &self.control.connection)
+        {
+            handler.attachments_connected(
+                c.clone(),
+                crate::backend::ConnectionGuard(self.control.closed.clone()),
+            );
         }
         self.control.schedule = schedules && self.control.connection.is_some();
         if self.control.schedule

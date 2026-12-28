@@ -123,7 +123,12 @@ pub fn reap_slot(slot: &mut InstanceSlot, config_root: &Path, count_failure: boo
         return;
     };
     match proc.child.try_wait() {
-        Ok(Some(status)) => finish_exit(slot, config_root, format!("{status}"), count_failure),
+        Ok(Some(status)) => finish_exit(
+            slot,
+            config_root,
+            format!("{status}"),
+            count_failure && !status.success(),
+        ),
         Ok(None) => {}
         Err(err) => {
             slot.last_failure = Some(err.to_string());
@@ -195,6 +200,9 @@ fn spawn_worker_process(
         cmd.env(key, value);
     }
     if worker_program.is_none() {
+        if let Some(keys) = handoff_keys(config_root, &slot.spec) {
+            cmd.env("ATLINK_WORKER_HANDOFF", keys);
+        }
         cmd.args(worker_args(config_root, slot));
     } else {
         cmd.args(&slot.spec.args);
@@ -284,4 +292,41 @@ pub fn actual_state(
     } else {
         "stopped"
     }
+}
+
+// 只下发本实例已授权目录的公开摘要，不向工作进程传递登记钥匙。
+fn handoff_keys(root: &Path, spec: &WorkerSpec) -> Option<String> {
+    let device = atlink_client::DeviceRegistrationRecord::load_from_state_dir(root).ok()?;
+    if device.unbound || device.registration_blocked || device.device_token.is_none() {
+        return None;
+    }
+    let pair = device.device_keypair().ok()?;
+    let mut map = serde_json::Map::new();
+    for g in spec.grants() {
+        let dir = std::fs::canonicalize(g.host_dir).ok()?;
+        let key = directory_key(&pair, &device.device_id, &dir)?;
+        map.insert(g.project_id,serde_json::json!({"root":atlink_core::sha256_hex_lower(dir.to_str()?.as_bytes()),"key":key}));
+    }
+    Some(serde_json::Value::Object(map).to_string())
+}
+fn directory_key(key: &atlink_core::Ed25519KeyPair, device: &str, dir: &Path) -> Option<String> {
+    let canonical = std::fs::canonicalize(dir).ok()?;
+    let input =
+        serde_json::json!(["ATLINK-HANDOFF-DIR-V0", device, canonical.to_str()?]).to_string();
+    Some(atlink_core::sha256_hex_lower(
+        key.sign(input.as_bytes()).as_bytes(),
+    ))
+}
+#[test]
+fn handoff_identity_requires_same_device_and_canonical_directory() {
+    let base = std::env::current_dir().unwrap();
+    let key = atlink_core::Ed25519KeyPair::from_seed(&[5; 32]).unwrap();
+    let a = base.as_path();
+    let b = base.parent().unwrap();
+    let x = directory_key(&key, "one", a);
+    assert!(x.is_some());
+    assert_eq!(x, directory_key(&key, "one", &a.join(".")));
+    assert_ne!(x, directory_key(&key, "one", b));
+    assert_ne!(x, directory_key(&key, "two", a));
+    assert!(!x.unwrap().contains("项目"));
 }

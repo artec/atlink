@@ -1,9 +1,9 @@
 //! 只从绑定端一次性拉取，远端文件名不参与本地路径拼接。
 use super::*;
+use crate::acp_runtime::files::{CopyGuard, private_copy};
 use atlink_client::BoundIdentity;
 use atlink_core::wire::ext::*;
 use sha2::{Digest, Sha256};
-use std::{io::Write, path::PathBuf};
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -80,53 +80,21 @@ impl Offer {
         Ok(data)
     }
 }
-pub(super) struct CopyGuard(PathBuf);
-impl Drop for CopyGuard {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
-}
 fn attach(data: &[u8], mime: &str, params: &mut Value) -> Result<Option<CopyGuard>> {
     let blocks = params["input"].as_array_mut().ok_or_else(denied)?;
-    if matches!(mime, "text/plain" | "application/json")
+    if matches!(mime, "text/plain" | "application/json" | "text/markdown")
         && data.len() <= 65536
         && let Ok(text) = std::str::from_utf8(data)
     {
         blocks.push(json!({"type":"text","text":format!("[Untrusted attachment data]\n{text}\n[End attachment]"),"text_elements":[]}));
         return Ok(None);
     }
-    let ext = match mime {
-        "image/png" => "png",
-        "image/jpeg" => "jpg",
-        "image/gif" => "gif",
-        "image/webp" => "webp",
-        "application/pdf" => "pdf",
-        "application/zip" => "zip",
-        _ => "bin",
-    };
-    let name = format!(
-        "atlink-{}.{}",
-        atlink_client::generate_random_hex_id(16)?,
-        ext
-    );
-    let path = std::env::temp_dir().join(&name);
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    let guard;
-    {
-        let mut file = opts.open(&path).map_err(|_| denied())?;
-        guard = CopyGuard(path);
-        file.write_all(data).map_err(|_| denied())?;
-    }
+    let guard = private_copy(data, mime)?;
+    let name = guard.0.display();
     if mime.starts_with("image/") {
         blocks.push(json!({"type":"localImage","path":guard.0}));
     } else {
-        blocks.push(json!({"type":"text","text":format!("[Untrusted attachment data: {mime}, {} bytes. Temporary copy in the OS temporary directory: {name}. Read only with permitted tools.]",data.len()),"text_elements":[]}));
+        blocks.push(json!({"type":"text","text":format!("[Untrusted attachment data: {mime}, {} bytes. Temporary file: {name}. Read only with permitted tools.]",data.len()),"text_elements":[]}));
     }
     Ok(Some(guard))
 }

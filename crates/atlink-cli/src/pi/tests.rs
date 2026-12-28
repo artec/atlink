@@ -105,54 +105,7 @@ fn encode_cwd_matches_pi_session_directory_format() {
 
 #[test]
 fn scans_disk_tree_history_and_streams_rpc_prompts() {
-    let dir = temp_dir("flow");
-    let proj = dir.join("proj");
-    let agent_dir = dir.join("pi-agent");
-    fs::create_dir_all(&proj).unwrap();
-    let proj_s = canonical(proj.to_str().unwrap()).unwrap();
-    let sess_dir = agent_dir
-        .join("sessions")
-        .join(history::encode_cwd(&proj_s));
-    fs::create_dir_all(&sess_dir).unwrap();
-
-    // Pre-populate a v3 tree session with an abandoned branch and an active branch.
-    let existing = sess_dir.join("2026-12-20_existing-1.jsonl");
-    let lines = [
-        json!({"type": "session", "version": 3, "id": "existing-1", "timestamp": "2026-12-20T08:00:00Z", "cwd": proj_s}),
-        json!({"type": "session_info", "id": "i1", "parentId": null, "timestamp": "2026-12-20T08:00:01Z", "name": "Tree Session"}),
-        json!({"type": "message", "id": "m1", "parentId": "i1", "timestamp": "2026-12-20T08:01:00Z", "message": {"role": "user", "content": "first q", "timestamp": 1000}}),
-        json!({"type": "message", "id": "m2", "parentId": "m1", "timestamp": "2026-12-20T08:01:05Z", "message": {"role": "assistant", "content": [{"type": "text", "text": "first a"}], "timestamp": 2000}}),
-        // Abandoned sibling branch off m2:
-        json!({"type": "message", "id": "m_dead", "parentId": "m2", "timestamp": "2026-12-20T08:02:00Z", "message": {"role": "user", "content": "dead q", "timestamp": 2500}}),
-        // Active branch continuing from m2:
-        json!({"type": "message", "id": "m3", "parentId": "m2", "timestamp": "2026-12-20T08:03:00Z", "message": {"role": "user", "content": "second q", "timestamp": 3000}}),
-        json!({"type": "message", "id": "m4", "parentId": "m3", "timestamp": "2026-12-20T08:03:05Z", "message": {"role": "assistant", "content": [{"type": "text", "text": "second a"}], "timestamp": 4000}}),
-    ];
-    fs::write(
-        &existing,
-        lines
-            .iter()
-            .map(|v| v.to_string())
-            .collect::<Vec<_>>()
-            .join("\n")
-            + "\n",
-    )
-    .unwrap();
-
-    let log_path = dir.join("log.jsonl");
-    let script = fake_pi_script(&dir);
-    let wrapper = dir.join("run_pi.py");
-    fs::write(
-        &wrapper,
-        format!(
-            "import os, runpy\nos.environ['PI_CODING_AGENT_DIR'] = {:?}\nos.environ['FAKE_PI_LOG'] = {:?}\nrunpy.run_path({:?})\n",
-            agent_dir.to_str().unwrap(),
-            log_path.to_str().unwrap(),
-            script.to_str().unwrap()
-        ),
-    )
-    .unwrap();
-
+    let (dir, proj_s, agent_dir, log_path, wrapper) = setup_flow();
     let mut backend = PiBackend::new(
         "python3",
         &[wrapper.to_string_lossy().into_owned()],
@@ -203,7 +156,10 @@ fn scans_disk_tree_history_and_streams_rpc_prompts() {
             json!({"sessionId": sid, "prompt": [{"type": "text", "text": "UI_DIALOG hello"}]}),
             &mut |e| match e {
                 TurnStreamEvent::TextDelta(t) => text.push_str(&t),
-                TurnStreamEvent::SessionUpdate(u) if u["sessionUpdate"] == "tool_call" => {
+                TurnStreamEvent::SessionUpdate(u)
+                    if u["update"]["sessionUpdate"] == "tool_call" =>
+                {
+                    assert_eq!(u["sessionId"], sid);
                     saw_tool = true
                 }
                 _ => {}
@@ -215,6 +171,63 @@ fn scans_disk_tree_history_and_streams_rpc_prompts() {
     assert_eq!(text, "pi:UI_DIALOG hello");
     assert!(saw_tool);
 
+    assert_readonly_job(&wrapper, &proj_s, &log_path);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+fn setup_flow() -> (PathBuf, String, PathBuf, PathBuf, PathBuf) {
+    let dir = temp_dir("flow");
+    let proj = dir.join("proj");
+    let agent_dir = dir.join("pi-agent");
+    fs::create_dir_all(&proj).unwrap();
+    let proj_s = canonical(proj.to_str().unwrap()).unwrap();
+    let sess_dir = agent_dir
+        .join("sessions")
+        .join(history::encode_cwd(&proj_s));
+    fs::create_dir_all(&sess_dir).unwrap();
+
+    // Pre-populate a v3 tree session with an abandoned branch and an active branch.
+    let existing = sess_dir.join("2026-12-20_existing-1.jsonl");
+    let lines = [
+        json!({"type": "session", "version": 3, "id": "existing-1", "timestamp": "2026-12-20T08:00:00Z", "cwd": proj_s}),
+        json!({"type": "session_info", "id": "i1", "parentId": null, "timestamp": "2026-12-20T08:00:01Z", "name": "Tree Session"}),
+        json!({"type": "message", "id": "m1", "parentId": "i1", "timestamp": "2026-12-20T08:01:00Z", "message": {"role": "user", "content": "first q", "timestamp": 1000}}),
+        json!({"type": "message", "id": "m2", "parentId": "m1", "timestamp": "2026-12-20T08:01:05Z", "message": {"role": "assistant", "content": [{"type": "text", "text": "first a"}], "timestamp": 2000}}),
+        // Abandoned sibling branch off m2:
+        json!({"type": "message", "id": "m_dead", "parentId": "m2", "timestamp": "2026-12-20T08:02:00Z", "message": {"role": "user", "content": "dead q", "timestamp": 2500}}),
+        // Active branch continuing from m2:
+        json!({"type": "message", "id": "m3", "parentId": "m2", "timestamp": "2026-12-20T08:03:00Z", "message": {"role": "user", "content": "second q", "timestamp": 3000}}),
+        json!({"type": "message", "id": "m4", "parentId": "m3", "timestamp": "2026-12-20T08:03:05Z", "message": {"role": "assistant", "content": [{"type": "text", "text": "second a"}], "timestamp": 4000}}),
+    ];
+    fs::write(
+        &existing,
+        lines
+            .iter()
+            .map(|v| v.to_string())
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n",
+    )
+    .unwrap();
+
+    let log_path = dir.join("log.jsonl");
+    let script = fake_pi_script(&dir);
+    let wrapper = dir.join("run_pi.py");
+    fs::write(
+        &wrapper,
+        format!(
+            "import os, runpy\nos.environ['PI_CODING_AGENT_DIR'] = {:?}\nos.environ['FAKE_PI_LOG'] = {:?}\nrunpy.run_path({:?})\n",
+            agent_dir.to_str().unwrap(),
+            log_path.to_str().unwrap(),
+            script.to_str().unwrap()
+        ),
+    )
+    .unwrap();
+
+    (dir, proj_s, agent_dir, log_path, wrapper)
+}
+
+fn assert_readonly_job(wrapper: &std::path::Path, proj_s: &str, log_path: &std::path::Path) {
     // Scheduled readonly runner enforces --no-session, read-only tools allowlist, --no-extensions, PI_OFFLINE=1.
     let job_runner = runner::Runner::new("python3", &[wrapper.to_string_lossy().into_owned()]);
     let ro_args = job_runner.readonly_args();
@@ -227,7 +240,7 @@ fn scans_disk_tree_history_and_streams_rpc_prompts() {
     );
     let mut job_out = String::new();
     let job_res = job_runner
-        .run(&proj_s, "check repo", &|| false, &mut |e| {
+        .run(proj_s, "check repo", &|| false, &mut |e| {
             if let TurnStreamEvent::TextDelta(t) = e {
                 job_out.push_str(&t);
             }
@@ -236,9 +249,30 @@ fn scans_disk_tree_history_and_streams_rpc_prompts() {
     assert_eq!(job_res, "end_turn");
     assert_eq!(job_out, "pi:check repo");
 
-    let log_text = fs::read_to_string(&log_path).unwrap();
+    let log_text = fs::read_to_string(log_path).unwrap();
     let last_log: Value = serde_json::from_str(log_text.lines().last().unwrap()).unwrap();
     assert_eq!(last_log["offline"], "1");
+}
 
-    let _ = fs::remove_dir_all(&dir);
+#[test]
+fn readonly_drops_session_and_extension_overrides() {
+    let args = [
+        "--tools=write",
+        "--extension",
+        "unsafe.js",
+        "--session=prior",
+        "--settings=x",
+    ];
+    let runner = runner::Runner::new("pi", &args.map(String::from));
+    assert_eq!(
+        runner.readonly_args(),
+        [
+            "--mode",
+            "rpc",
+            "--no-session",
+            "--tools",
+            "read,grep,find,ls",
+            "--no-extensions"
+        ]
+    );
 }

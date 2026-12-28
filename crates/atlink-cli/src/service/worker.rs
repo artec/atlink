@@ -43,6 +43,7 @@ pub fn run_worker(launch: WorkerLaunch) -> Result<(), String> {
     let runner_dir = launch.runner_state_dir()?;
     bind_runner_state_dir(&runner_dir);
     let _ledger_lock = LedgerLock::acquire(&runner_dir)?;
+    crate::registry::cleanup_attachment_cache(&runner_dir);
     let online = Arc::new(AtomicBool::new(false));
     let drain = Arc::new(AtomicBool::new(false));
     let shutdown = Arc::new(AtomicBool::new(false));
@@ -65,7 +66,13 @@ pub fn run_worker(launch: WorkerLaunch) -> Result<(), String> {
     shutdown.store(true, Ordering::Release);
     online.store(false, Ordering::Release);
     drain.store(false, Ordering::Release);
-    write_exit_status(&launch, result.as_ref().err().cloned());
+    write_exit_status(
+        &launch,
+        result
+            .as_ref()
+            .err()
+            .map(|reason| atlink_core::wire::diagnostic_code(reason).into()),
+    );
     result
 }
 
@@ -190,7 +197,20 @@ fn run_reverse_dial(
         &launch.instance_key,
         &WorkerStatus::starting(launch.generation, std::process::id()),
     );
-    let backend = build_backend(launch, runner_dir)?;
+    let backend = crate::host_features::wrap(
+        build_backend(launch, runner_dir)?,
+        launch.spec.grants(),
+        runner_dir.to_path_buf(),
+        scrubber_for(launch)?,
+        launch.spec.approval_timeout_secs,
+    );
+    let reload = Arc::new(AtomicBool::new(false));
+    let answers = super::approvals::watch(
+        runner_dir.to_owned(),
+        launch.spec.clone(),
+        reload.clone(),
+        shutdown.clone(),
+    );
     let mut cfg = ReverseDialConfig::new(
         runner_dir.to_path_buf(),
         software_info(),
@@ -198,19 +218,25 @@ fn run_reverse_dial(
     );
     cfg.allow_loopback = launch.spec.allow_loopback;
     let mut runner = ReverseDialRunner::new(cfg, shutdown)
+        .with_reload_flag(reload)
+        .with_local_permission_rx(answers)
         .with_online_flag(online)
         .with_drain_flag(drain);
-    runner.run(backend).map_err(|e| e.to_string())
+    runner
+        .run(backend)
+        .map_err(|e| atlink_core::wire::diagnostic_code(&e.to_string()).to_owned())
 }
 
 fn build_backend(
     launch: &WorkerLaunch,
     runner_dir: &Path,
 ) -> Result<Box<dyn atlink_client::AgentBackend>, String> {
-    let projects = vec![(
-        launch.spec.project_id.clone(),
-        launch.spec.project_dir.clone(),
-    )];
+    let projects: Vec<_> = launch
+        .spec
+        .grants()
+        .into_iter()
+        .map(|g| (g.project_id, g.host_dir))
+        .collect();
     construct_backend(ConstructRequest {
         command: &launch.spec.command,
         args: &launch.spec.args,
@@ -230,9 +256,11 @@ fn scrubber_for(launch: &WorkerLaunch) -> Result<OutboundScrubber, String> {
         HostOs::Posix
     };
     let mut mapper = VirtualPathMapper::new(host, home.as_deref()).map_err(|e| e.to_string())?;
-    mapper
-        .register_project(&launch.spec.project_id, &launch.spec.project_dir)
-        .map_err(|e| e.to_string())?;
+    for g in launch.spec.grants() {
+        mapper
+            .register_project_with_name(g.project_id, &g.host_dir, Some(g.alias))
+            .map_err(|e| e.to_string())?;
+    }
     Ok(OutboundScrubber::new(DetailLevel::Summary, mapper))
 }
 
@@ -290,6 +318,11 @@ pub fn parse_worker_args(args: &[String], default_root: PathBuf) -> Result<Worke
     }
     fill_command(&mut parsed.spec, cmd_slice)?;
     parsed.spec.instance_key = parsed.instance_key.clone();
+    if let Some(spec) = super::spec::resolved_spec(&parsed.config_root, &parsed.instance_key)
+        .map_err(|e| e.to_string())?
+    {
+        parsed.spec = spec;
+    }
     parsed.spec.validate().map_err(|e| e.to_string())?;
     Ok(WorkerLaunch {
         config_root: parsed.config_root,
@@ -313,6 +346,9 @@ impl ParsedWorkerArgs {
             generation: 1,
             instance_key: String::new(),
             spec: WorkerSpec {
+                projects: vec![],
+                approval_timeout_secs: 180,
+                assistant_alias: String::new(),
                 project_id: "default".into(),
                 project_dir: String::new(),
                 command: String::new(),

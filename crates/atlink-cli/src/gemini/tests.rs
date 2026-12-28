@@ -1,5 +1,12 @@
+use crate::acp_runtime::runner;
+use serde_json::json;
+fn canonical(path: &str) -> Result<String, ClientError> {
+    crate::acp_runtime::canonical(path, SPEC)
+}
 use super::*;
+use atlink_core::wire::ext::{CAP_SESSION_HISTORY, HistoryRequest};
 use sha2::{Digest, Sha256};
+use std::path::PathBuf;
 
 const FIXTURE: &str = r#"
 import sys, json
@@ -164,6 +171,7 @@ fn disk_history_pagination_and_attachment_stripping() {
     let (backend, cwd, dir) = fixture_with_disk();
     let mut q = query("a");
     let page = backend
+        .0
         .cfg
         .read_disk_history(&cwd, &q, &|| true)
         .unwrap()
@@ -174,6 +182,7 @@ fn disk_history_pagination_and_attachment_stripping() {
     assert_eq!(page.next_before_seq, Some(2));
     q.before_seq = page.next_before_seq;
     let older = backend
+        .0
         .cfg
         .read_disk_history(&cwd, &q, &|| true)
         .unwrap()
@@ -239,6 +248,7 @@ fn prompt_filters_sessions_and_handles_permission_and_cancel() {
 fn readonly_runner_strips_yolo_and_enforces_plan_mode() {
     use crate::agent_jobs::JobRunner;
     let flags = runner::Runner::new(
+        SPEC,
         "gemini",
         &[
             "--acp".into(),
@@ -255,7 +265,7 @@ fn readonly_runner_strips_yolo_and_enforces_plan_mode() {
 
     let (_, cwd, dir) = fixture_with_disk();
     let args = vec!["-u".into(), "-c".into(), FIXTURE.into(), cwd.clone()];
-    let runner = runner::Runner::new("python3", &args);
+    let runner = runner::Runner::new(SPEC, "python3", &args);
     let mut body = String::new();
     let result = runner
         .run(&cwd, "summarize", &|| false, &mut |event| {

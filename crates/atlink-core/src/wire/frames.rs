@@ -51,6 +51,11 @@ pub const JSONRPC_INVALID_PARAMS: i64 = -32602;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VirtualProjectInfo {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access_mode: Option<String>,
+    /// 同设备同一规范目录的接力标识，缺省时不允许自动关联。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff_key: Option<String>,
     pub project_id: String,
     pub name: String,
     pub is_default: bool,
@@ -197,6 +202,8 @@ pub struct AgentCapabilities {
 /// 严格按双方 `capabilities` 与 `_meta["cn.at/*"]` 协商出的连接特性（永不按 Agent 名称分支）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct NegotiatedCapabilities {
+    pub session_controls: bool,
+    pub turn_steer: bool,
     pub activity_publish: bool,
     pub briefings_followup: bool,
     pub schedules_draft: bool,
@@ -233,6 +240,8 @@ pub fn negotiate_capabilities(
     };
 
     NegotiatedCapabilities {
+        session_controls: both_meta_true(super::ext::CAP_SESSION_CONTROLS),
+        turn_steer: both_meta_true(super::ext::CAP_TURN_STEER),
         activity_publish: both_meta_true(super::ext::CAP_ACTIVITY_PUBLISH),
         briefings_followup: both_meta_true(super::ext::CAP_BRIEFINGS_FOLLOWUP),
         schedules_draft: both_meta_true(super::ext::CAP_SCHEDULES_DRAFT),

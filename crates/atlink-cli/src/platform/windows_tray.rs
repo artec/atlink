@@ -27,6 +27,7 @@ pub const MENU_ID_QUIT: u16 = 1006;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TraySnapshot {
+    pub pending_notice: String,
     pub paused: bool,
     pub online_count: usize,
     pub enabled_count: usize,
@@ -210,6 +211,10 @@ pub fn parse_tray_snapshot(result: Option<&Value>) -> Option<TraySnapshot> {
         .filter(|ver| !ver.is_empty())
         .map(str::to_string);
     Some(TraySnapshot {
+        pending_notice: value["pendingNotice"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned(),
         paused,
         online_count,
         enabled_count,
@@ -229,6 +234,11 @@ pub fn build_tray_menu_view(snapshot: Option<&TraySnapshot>, login_start: bool) 
             login_start,
             update_menu_title: "检查更新".into(),
         };
+    };
+    let brand = if snap.pending_notice.is_empty() {
+        brand.to_owned()
+    } else {
+        format!("{brand} · {}", snap.pending_notice)
     };
     let (update_menu_title, update_suffix) = match snap.update_available_version.as_deref() {
         Some(ver) => (format!("发现新版本 v{ver}…"), format!(" · 有新版本 v{ver}")),
@@ -338,7 +348,7 @@ pub mod win32 {
         RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
     };
     use windows_sys::Win32::UI::Shell::{
-        NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
+        NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
         Shell_NotifyIconW,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -370,6 +380,7 @@ pub mod win32 {
         slot: TrayIconSlot,
         taskbar_created: u32,
         last_right_click: Option<Instant>,
+        last_notice: String,
     }
 
     pub fn detect_taskbar_theme() -> TrayTheme {
@@ -466,6 +477,7 @@ pub mod win32 {
             slot: TrayIconSlot::new(),
             taskbar_created: 0,
             last_right_click: None,
+            last_notice: String::new(),
         });
         create_tray_window(&mut ctx)?;
         add_tray_icon(&mut ctx)?;
@@ -611,12 +623,30 @@ pub mod win32 {
         Ok(())
     }
 
-    fn modify_tray_icon(ctx: &TrayContext) {
+    fn modify_tray_icon(ctx: &mut TrayContext) {
         if ctx.slot.visible_count() == 0 || ctx.icon == 0 {
             return;
         }
         let tip = ctx.view.lock().expect("view").tooltip.clone();
-        let data = notify_data(ctx.hwnd, ctx.icon, &tip);
+        let mut data = notify_data(ctx.hwnd, ctx.icon, &tip);
+        let notice = tip
+            .split(" · ")
+            .find(|part| part.contains("待批") || part.contains("待审批"))
+            .unwrap_or_default();
+        if !notice.is_empty() && ctx.last_notice != notice {
+            data.uFlags |= NIF_INFO;
+            let mut info = [0u16; 256];
+            for (slot, ch) in info.iter_mut().take(255).zip(notice.encode_utf16()) {
+                *slot = ch
+            }
+            data.szInfo = info;
+            let mut title = [0u16; 64];
+            for (slot, ch) in title.iter_mut().zip("ATLink".encode_utf16()) {
+                *slot = ch
+            }
+            data.szInfoTitle = title;
+        }
+        ctx.last_notice = notice.into();
         unsafe {
             Shell_NotifyIconW(NIM_MODIFY, &data);
         }
@@ -645,6 +675,14 @@ pub mod win32 {
         data
     }
 
+    fn append_status(menu: isize, status: &str) {
+        if status.contains("待批") || status.contains("待审批") {
+            append_text(menu, MF_STRING, MENU_ID_OPEN, status);
+        } else {
+            append_text(menu, MF_STRING | MF_GRAYED | MF_DISABLED, 0, status);
+        }
+    }
+
     fn show_context_menu(ctx: &mut TrayContext) {
         if ctx
             .last_right_click
@@ -658,12 +696,7 @@ pub mod win32 {
         if menu == 0 {
             return;
         }
-        append_text(
-            menu,
-            MF_STRING | MF_GRAYED | MF_DISABLED,
-            0,
-            &view.status_line,
-        );
+        append_status(menu, &view.status_line);
         append_sep(menu);
         append_text(menu, MF_STRING, MENU_ID_OPEN, "打开管理界面");
         append_sep(menu);

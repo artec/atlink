@@ -36,6 +36,7 @@ impl agent_jobs::JobRunner for Runner {
             id: &sid,
             first: true,
             readonly: true,
+            options: Selection::default(),
             uid: uuid()?,
             content: json!([{"type":"text","text":text}]),
         }
@@ -95,6 +96,7 @@ pub(super) struct Request<'a> {
     pub id: &'a str,
     pub first: bool,
     pub readonly: bool,
+    pub options: Selection,
     pub uid: String,
     pub content: Value,
 }
@@ -112,7 +114,6 @@ impl Request<'_> {
                 "--output-format",
                 "stream-json",
                 "--include-partial-messages",
-                "--disable-slash-commands",
                 "--permission-prompt-tool",
                 "stdio",
                 if self.first {
@@ -124,6 +125,7 @@ impl Request<'_> {
             ]);
         if self.readonly {
             cmd.args([
+                "--disable-slash-commands",
                 "--no-session-persistence",
                 "--permission-mode",
                 "dontAsk",
@@ -136,11 +138,11 @@ impl Request<'_> {
                 r#"{"disableAllHooks":true}"#,
             ]);
         } else {
-            cmd.args(["--permission-mode", "default"]);
+            self.options.claude(&mut cmd);
         }
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+            .stderr(Stdio::piped());
         cmd
     }
     fn decision(
@@ -153,7 +155,7 @@ impl Request<'_> {
         {
             json!({"behavior":"allow","updatedInput":r["input"]})
         } else {
-            json!({"behavior":"deny","message":"Not approved"})
+            json!({"behavior":"deny","message":atlink_client::take_rejection_reason().unwrap_or_else(||"Not approved".into())})
         }
     }
     fn answer<'a>(&self, v: &'a Value) -> Result<&'a str> {
@@ -180,6 +182,7 @@ impl Request<'_> {
             return Ok("cancelled".into());
         }
         let mut child = Process(self.command(program).spawn()?);
+        let mut diagnostic = crate::acp_runtime::process::Diagnostic::watch(&mut child.0);
         let rx = child.listen()?;
         child.send(json!({"type":"user","uuid":self.uid,"session_id":self.id,"message":{"role":"user","content":self.content}}))?;
         let start = Instant::now();
@@ -193,7 +196,7 @@ impl Request<'_> {
             if (self.readonly && start.elapsed() >= Duration::from_secs(300))
                 || last.elapsed() > Duration::from_secs(900)
             {
-                return Err(error());
+                return Err(ClientError::Backend("turn_timeout".into()));
             }
             if heartbeat.elapsed() >= Duration::from_secs(1) {
                 emit(TurnStreamEvent::Heartbeat);
@@ -202,7 +205,7 @@ impl Request<'_> {
             let v = match rx.recv_timeout(Duration::from_millis(120)) {
                 Ok(v) => v,
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                _ => return Err(error()),
+                _ => return Err(diagnostic.failed()),
             };
             if stop() {
                 return Ok("cancelled".into());
@@ -226,19 +229,11 @@ impl Request<'_> {
                     let decision = self.decision(&v["request"], stop, &mut permission);
                     child.send(json!({"type":"control_response","response":{"subtype":"success","request_id":rid,"response":decision}}))?;
                 }
-                Some("stream_event")
-                    if !self.readonly
-                        && v["parent_tool_use_id"].is_null()
-                        && v["session_id"] == self.id
-                        && v["event"]["delta"]["type"] == "text_delta" =>
-                {
-                    if let Some(text) = v["event"]["delta"]["text"].as_str() {
-                        emit(TurnStreamEvent::SessionUpdate(
-                            json!({"sessionId":self.id,"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}}}),
-                        ))
-                    }
-                }
+                Some("stream_event" | "user") if !self.readonly => stream_event(self.id, &v, emit),
                 Some("result") => {
+                    if v["is_error"] == true {
+                        return Err(crate::acp_runtime::process::message_error(&v["result"]));
+                    }
                     let answer = self.answer(&v)?;
                     if stop() {
                         return Ok("cancelled".into());
@@ -251,6 +246,46 @@ impl Request<'_> {
         }
     }
 }
+fn stream_event(session: &str, v: &Value, emit: &mut dyn FnMut(TurnStreamEvent)) {
+    if !v["parent_tool_use_id"].is_null() || v["session_id"] != session {
+        return;
+    }
+    let event = &v["event"];
+    let delta = &event["delta"];
+    let block = &event["content_block"];
+    let mut send = |data: Value| {
+        emit(TurnStreamEvent::SessionUpdate(
+            json!({"sessionId":session,"update":data}),
+        ))
+    };
+    match delta["type"].as_str() {
+        Some("text_delta") => send(
+            json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":delta["text"]}}),
+        ),
+        Some("thinking_delta") if delta["thinking"].is_string() => send(
+            json!({"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":delta["thinking"]}}),
+        ),
+        _ => {}
+    }
+    if block["type"] == "tool_use" {
+        send(
+            json!({"sessionUpdate":"tool_call","toolCallId":block["id"],"title":block["name"],"status":"in_progress"}),
+        )
+    }
+    if v["type"] == "user" {
+        for result in v["message"]["content"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|r| r["type"] == "tool_result")
+        {
+            send(
+                json!({"sessionUpdate":"tool_call_update","toolCallId":result["tool_use_id"],"status":if result["is_error"]==true{"failed"}else{"completed"}}),
+            )
+        }
+    }
+}
+
 fn approve(r: &Value, id: &str, permission: PermissionRequester<'_>) -> Result<bool> {
     if r["subtype"] != "can_use_tool" {
         return Ok(false);
@@ -270,7 +305,8 @@ fn approve(r: &Value, id: &str, permission: PermissionRequester<'_>) -> Result<b
         session_id: id.into(),
         tool_call_id: field(r, "tool_use_id")?.into(),
         summary_text: format!("{tool} · {summary}"),
-        ttl_ms: 60000,
+        ttl_ms: 180000,
+        raw_input: Some(crate::acp_runtime::events::preview_input(&r["input"])),
         options: vec![
             PermissionOption {
                 option_id: "accept".into(),
@@ -366,6 +402,7 @@ send(type="result",session_id="other" if target=="other" else sid,subtype="succe
             id: "id",
             first: false,
             readonly: false,
+            options: Selection::default(),
             uid: uuid().unwrap(),
             content: json!([{"type":"text","text":target}]),
         }
@@ -396,6 +433,7 @@ fn approval_is_revoked_on_cancel_and_disabled_for_jobs() {
         id: "s",
         first: false,
         readonly: false,
+        options: Selection::default(),
         uid: "u".into(),
         content: json!([]),
     };

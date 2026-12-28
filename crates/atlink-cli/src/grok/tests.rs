@@ -1,4 +1,13 @@
+use crate::acp_runtime::history;
+use crate::acp_runtime::runner;
+use serde_json::json;
+fn canonical(path: &str) -> Result<String, ClientError> {
+    crate::acp_runtime::canonical(path, SPEC)
+}
 use super::*;
+use atlink_core::wire::ext::{
+    CAP_ATTACHMENTS, CAP_SCHEDULES_DRAFT, CAP_SESSION_HISTORY, HistoryRequest,
+};
 
 const FIXTURE: &str = r#"
 import sys,json
@@ -184,20 +193,31 @@ fn interrupt_only_current_turn() {
 #[test]
 fn history_scope_and_cursor() {
     let (mut backend, cwd) = fixture();
-    assert!(history::page(backend.rpc().unwrap(), None, query("a"), "/", || true).is_err());
+    assert!(history::page(backend.0.rpc().unwrap(), None, query("a"), "/", || true).is_err());
     let mut request = query("a");
-    let page = history::page(backend.rpc().unwrap(), None, request.clone(), &cwd, || true).unwrap();
+    let page = history::page(
+        backend.0.rpc().unwrap(),
+        None,
+        request.clone(),
+        &cwd,
+        || true,
+    )
+    .unwrap();
     assert_eq!(page.turns.len(), 1);
     assert_eq!(page.turns[0].question, "question two");
     assert_eq!(page.next_before_seq, Some(2));
     request.before_seq = page.next_before_seq;
-    let older = history::page(backend.rpc().unwrap(), None, request.clone(), &cwd, || {
-        false
-    })
+    let older = history::page(
+        backend.0.rpc().unwrap(),
+        None,
+        request.clone(),
+        &cwd,
+        || false,
+    )
     .err()
     .unwrap();
     assert_eq!(older.to_string(), backend_error());
-    let older = history::page(backend.rpc().unwrap(), None, request, &cwd, || true).unwrap();
+    let older = history::page(backend.0.rpc().unwrap(), None, request, &cwd, || true).unwrap();
     assert_eq!(older.turns[0].question, "question one");
     assert_eq!(older.next_before_seq, None);
 }
@@ -209,26 +229,30 @@ fn history_delivery_tracks_native_turn_position() {
         atlink_client::generate_random_hex_id(8).unwrap()
     ));
     std::fs::create_dir(&dir).unwrap();
-    let deliveries = history::Deliveries::open(&dir).unwrap();
-    deliveries.record("gapped", 1, "delivery-second").unwrap();
+    let deliveries = history::Deliveries::open(&dir, SPEC).unwrap();
+    deliveries
+        .record("gapped", 1, "delivery-second", SPEC)
+        .unwrap();
     let page = history::page(
-        backend.rpc().unwrap(),
+        backend.0.rpc().unwrap(),
         Some(&deliveries),
         query("gapped"),
         &cwd,
         || true,
     );
-    deliveries.hide("gapped", 1).unwrap();
+    deliveries.hide("gapped", 1, SPEC).unwrap();
     let hidden = history::page(
-        backend.rpc().unwrap(),
+        backend.0.rpc().unwrap(),
         Some(&deliveries),
         query("gapped"),
         &cwd,
         || true,
     );
-    deliveries.record("gapped", 1, "delivery-second").unwrap();
+    deliveries
+        .record("gapped", 1, "delivery-second", SPEC)
+        .unwrap();
     let restored = history::page(
-        backend.rpc().unwrap(),
+        backend.0.rpc().unwrap(),
         Some(&deliveries),
         query("gapped"),
         &cwd,
@@ -251,7 +275,7 @@ fn history_delivery_tracks_native_turn_position() {
 }
 
 fn backend_error() -> String {
-    error().to_string()
+    crate::acp_runtime::err(SPEC).to_string()
 }
 
 #[test]
@@ -262,7 +286,7 @@ fn readonly_runner_uses_isolated_session() {
         .to_string_lossy()
         .into_owned();
     let args = vec!["-u".into(), "-c".into(), FIXTURE.into(), cwd.clone()];
-    let runner = runner::Runner::new("python3", &args);
+    let runner = runner::Runner::new(SPEC, "python3", &args);
     let mut body = String::new();
     let result = runner
         .run(&cwd, "summarize", &|| false, &mut |event| {
@@ -341,9 +365,9 @@ fn local_grok() {
     backend
         .load_or_resume_session("session/load", json!({"cwd":cwd,"sessionId":id}))
         .unwrap();
-    let cfg = backend.cfg.clone();
+    let cfg = backend.0.cfg.clone();
     let page = history::page(
-        backend.rpc().unwrap(),
+        backend.0.rpc().unwrap(),
         cfg.deliveries.as_ref(),
         query(&id),
         &cwd,
@@ -368,11 +392,11 @@ fn local_grok() {
     assert!(!partial.is_empty());
     drop(backend);
     let mut backend = open();
-    let cfg = backend.cfg.clone();
+    let cfg = backend.0.cfg.clone();
     let mut request = query(&id);
     request.limit = 20;
     let page = history::page(
-        backend.rpc().unwrap(),
+        backend.0.rpc().unwrap(),
         cfg.deliveries.as_ref(),
         request,
         &cwd,
@@ -381,7 +405,7 @@ fn local_grok() {
     .unwrap();
     assert_eq!(page.turns.len(), 1);
     assert_eq!(page.turns[0].delivery_id.as_deref(), Some("delivery-real"));
-    let runner = runner::Runner::new("grok", &args);
+    let runner = runner::Runner::new(SPEC, "grok", &args);
     let mut briefing = String::new();
     let stop = runner
         .run(
@@ -402,7 +426,7 @@ fn local_grok() {
 #[test]
 fn incomplete_native_turn_is_not_history() {
     let (mut b, cwd) = fixture();
-    let page = history::page(b.rpc().unwrap(), None, query("partial"), &cwd, || true).unwrap();
+    let page = history::page(b.0.rpc().unwrap(), None, query("partial"), &cwd, || true).unwrap();
     assert!(page.turns.is_empty());
 }
 
@@ -468,10 +492,10 @@ fn session_parameters_are_local_and_count_is_required() {
         b.load_or_resume_session("session/load", json!({"cwd":cwd,"sessionId":"b"}))
             .is_ok()
     );
-    assert_eq!(b.cfg.empty.lock().unwrap().get("b"), Some(&cwd));
+    assert_eq!(b.0.cfg.empty.lock().unwrap().get("b"), Some(&cwd));
     b.load_or_resume_session("session/load", json!({"cwd":cwd,"sessionId":"b"}))
         .unwrap();
-    assert!(!b.cfg.empty.lock().unwrap().contains_key("b"));
+    assert!(!b.0.cfg.empty.lock().unwrap().contains_key("b"));
 }
 
 #[test]
@@ -479,7 +503,7 @@ fn history_aborts_when_binding_expires_during_replay() {
     let (mut b, cwd) = fixture();
     let live = std::cell::Cell::new(true);
     assert!(
-        history::page(b.rpc().unwrap(), None, query("a"), &cwd, || live
+        history::page(b.0.rpc().unwrap(), None, query("a"), &cwd, || live
             .replace(false))
         .is_err()
     );

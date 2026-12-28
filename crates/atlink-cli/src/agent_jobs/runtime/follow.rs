@@ -104,7 +104,7 @@ impl Jobs {
         cancel.begin(sid);
         let mut answer = String::new();
         let stop = || cancel.stopped() || !self.allowed(&c, &k, &t);
-        let r = self.runner.run(&t.root, &text, &stop, &mut |e| {
+        let r = self.runner.run_restricted(&t.root, &text, &stop, &mut |e| {
             if let TurnStreamEvent::TextDelta(v) = &e {
                 answer = v.clone()
             } else if !matches!(e, TurnStreamEvent::SessionUpdate(_)) {

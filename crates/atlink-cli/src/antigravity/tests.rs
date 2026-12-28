@@ -1,4 +1,8 @@
 use super::*;
+use crate::acp_runtime::history;
+use crate::acp_runtime::runner;
+use atlink_core::wire::ext::{CAP_SESSION_HISTORY, HistoryRequest};
+use serde_json::json;
 
 const FIXTURE: &str = r#"
 import sys, json
@@ -117,7 +121,7 @@ fn directory_and_scope() {
     let (mut backend, cwd) = fixture();
     let init = backend.initialize(json!({})).unwrap();
     assert_eq!(init["agentInfo"]["name"], "antigravity");
-    assert_eq!(init["agentInfo"]["title"], "agy");
+    assert_eq!(init["agentInfo"]["title"], "Antigravity");
     assert_eq!(
         init["agentCapabilities"]["_meta"][CAP_SESSION_HISTORY],
         true
@@ -205,24 +209,39 @@ fn interrupt_only_current_turn() {
 fn history_scope_cursor_and_delivery_tracking() {
     let (mut backend, cwd) = fixture();
     let mut request = query("a");
-    let page = history::page(backend.rpc().unwrap(), None, request.clone(), &cwd, || true).unwrap();
+    let page = history::page(
+        backend.0.rpc().unwrap(),
+        None,
+        request.clone(),
+        &cwd,
+        || true,
+    )
+    .unwrap();
     assert_eq!(page.turns.len(), 1);
     assert_eq!(page.turns[0].question, "question two");
     assert_eq!(page.next_before_seq, Some(2));
     request.before_seq = page.next_before_seq;
     assert!(
-        history::page(backend.rpc().unwrap(), None, request.clone(), &cwd, || {
-            false
-        })
+        history::page(
+            backend.0.rpc().unwrap(),
+            None,
+            request.clone(),
+            &cwd,
+            || { false }
+        )
         .is_err()
     );
-    let older = history::page(backend.rpc().unwrap(), None, request, &cwd, || true).unwrap();
+    let older = history::page(backend.0.rpc().unwrap(), None, request, &cwd, || true).unwrap();
     assert_eq!(older.turns[0].question, "question one");
     assert_eq!(older.next_before_seq, None);
 
-    let partial = history::page(backend.rpc().unwrap(), None, query("partial"), &cwd, || {
-        true
-    })
+    let partial = history::page(
+        backend.0.rpc().unwrap(),
+        None,
+        query("partial"),
+        &cwd,
+        || true,
+    )
     .unwrap();
     assert!(partial.turns.is_empty());
 
@@ -231,11 +250,13 @@ fn history_scope_cursor_and_delivery_tracking() {
         atlink_client::generate_random_hex_id(8).unwrap()
     ));
     std::fs::create_dir(&dir).unwrap();
-    let deliveries = history::Deliveries::open(&dir).unwrap();
-    deliveries.hide("gapped", 0).unwrap();
-    deliveries.record("gapped", 1, "delivery-second").unwrap();
+    let deliveries = history::Deliveries::open(&dir, SPEC).unwrap();
+    deliveries.hide("gapped", 0, SPEC).unwrap();
+    deliveries
+        .record("gapped", 1, "delivery-second", SPEC)
+        .unwrap();
     let page = history::page(
-        backend.rpc().unwrap(),
+        backend.0.rpc().unwrap(),
         Some(&deliveries),
         HistoryRequest {
             project_id: "default".into(),
@@ -306,6 +327,7 @@ fn missing_stop_reason_cannot_finalize_partial_output() {
 fn readonly_runner_enforces_sandbox_and_plan_mode() {
     use crate::agent_jobs::JobRunner;
     let runner_flags = runner::Runner::new(
+        SPEC,
         "agy",
         &["acp".into(), "--dangerously-skip-permissions".into()],
     )
@@ -323,7 +345,7 @@ fn readonly_runner_enforces_sandbox_and_plan_mode() {
         .to_string_lossy()
         .into_owned();
     let args = vec!["-u".into(), "-c".into(), FIXTURE.into(), cwd.clone()];
-    let runner = runner::Runner::new("python3", &args);
+    let runner = runner::Runner::new(SPEC, "python3", &args);
     let mut body = String::new();
     let result = runner
         .run(&cwd, "summarize", &|| false, &mut |event| {

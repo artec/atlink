@@ -16,6 +16,8 @@ use std::{
 };
 
 mod db;
+mod inspection;
+pub(crate) use inspection::{drafts, revoke_unmapped_tasks};
 pub(crate) mod runtime;
 mod store;
 mod time;
@@ -89,6 +91,15 @@ pub(crate) trait JobRunner: Send + Sync {
         stop: &dyn Fn() -> bool,
         emit: &mut dyn FnMut(TurnStreamEvent),
     ) -> Result<String>;
+    fn run_restricted(
+        &self,
+        cwd: &str,
+        text: &str,
+        stop: &dyn Fn() -> bool,
+        emit: &mut dyn FnMut(TurnStreamEvent),
+    ) -> Result<String> {
+        self.run(cwd, text, stop, emit)
+    }
 }
 
 pub(crate) trait FollowupCancel {
@@ -153,6 +164,35 @@ impl Jobs {
                 .as_ref()
                 .is_some_and(|(_, g)| g.connected())
             && self.projects.values().any(|p| p == &root)
+            && inspection::current_attachment(&self.dir, &root)
+    }
+    pub(crate) fn run_readonly(
+        &self,
+        project: &str,
+        session: &str,
+        text: &str,
+        cancel: &dyn FollowupCancel,
+        emit: &mut dyn FnMut(TurnStreamEvent),
+    ) -> Result<String> {
+        let root = self.projects.get(project).ok_or_else(error)?;
+        let valid = || {
+            self.identity().is_ok()
+                && crate::service::current_spec(&self.dir).is_some_and(|spec| {
+                    spec.grants().iter().any(|g| {
+                        g.project_id == project
+                            && canonical(&g.host_dir).as_ref().ok() == Some(root)
+                    })
+                })
+        };
+        if !valid() {
+            return Err(error());
+        }
+        cancel.begin(session);
+        let result = self
+            .runner
+            .run_restricted(root, text, &|| cancel.stopped() || !valid(), emit);
+        cancel.end();
+        result
     }
     pub(crate) fn identity(&self) -> Result<BoundIdentity> {
         if instance_blocked(&self.dir) {
@@ -193,6 +233,7 @@ impl Jobs {
     fn mapped(&self, t: &Task) -> bool {
         self.projects.get(&t.d.project_id) == Some(&t.root)
             && canonical(&t.root).ok().as_ref() == Some(&t.root)
+            && inspection::current_task(&self.dir, t)
     }
     pub(crate) fn schedule(&self, a: &ScheduleAuthority, m: &str, p: Value) -> Reply {
         let s = self.scope(&a.connection).map_err(|_| DENIED)?;
@@ -271,7 +312,7 @@ pub(crate) fn panel_tasks_for(
     let root = canonical(root)?;
     match parts.as_slice() {
         ["list"] => local(kind, &dir, &["list".into()], Some((&root, 0))),
-        [action @ ("enable" | "pause"), id, rev] => local(
+        [action @ ("enable" | "pause" | "reject"), id, rev] => local(
             kind,
             &dir,
             &[action.to_string(), id.to_string()],
@@ -289,10 +330,14 @@ fn local(kind: JobKind, dir: &Path, args: &[String], panel: Option<(&str, u64)>)
     let tasks = load(&tx, &s.key)?;
     let visible = |t: &&Task| {
         t.phase != "deleted"
-            && panel.is_none_or(|(root, _)| t.root == root && t.d.project_id == "default")
+            && panel.is_none_or(|(root, _)| t.root == root && inspection::current_task(dir, t))
     };
     if args[0] == "list" && panel.is_some() {
-        let rows=tasks.iter().filter(visible).map(|t|json!({"id":t.id,"revision":t.revision,"title":t.d.title,"instruction":t.d.instruction,"time":t.d.time,"previous":t.d.previous_day,"phase":t.phase,"remaining":t.limit()-t.used})).collect::<Vec<_>>();
+        let rows = tasks
+            .iter()
+            .filter(visible)
+            .map(|t| inspection::task_row(&tx, &s.key, t))
+            .collect::<Result<Vec<_>>>()?;
         return Ok(json!({"recipient":s.target.owner_account_label,"tasks":rows}));
     }
     if args[0] == "list" {
@@ -311,6 +356,7 @@ fn local(kind: JobKind, dir: &Path, args: &[String], panel: Option<(&str, u64)>)
         .ok_or_else(error)?;
     if args[0] == "enable" {
         if !matches!(t.phase.as_str(), "draft" | "paused")
+            || !inspection::current_task(dir, &t)
             || t.used >= t.limit()
             || canonical(&t.root)? != t.root
         {
@@ -322,7 +368,10 @@ fn local(kind: JobKind, dir: &Path, args: &[String], panel: Option<(&str, u64)>)
         t.next = Some(time::next(&t.d.time, time::now()).ok_or_else(error)?);
         t.phase = "enabled".into();
         t.run.clear();
-    } else if t.phase == "enabled" {
+    } else if args[0] == "reject" && t.phase == "draft" && panel.is_some() {
+        t.phase = "deleted".into();
+        t.d.instruction.clear();
+    } else if args[0] == "pause" && t.phase == "enabled" {
         t.pause()
     } else {
         return Err(error());

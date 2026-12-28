@@ -1,5 +1,7 @@
 # DeepSeek 接入说明
 
+> 使用开发版常驻服务时，参阅[多项目授权、审批与升级说明](upgrade-0.4.0.md)。
+
 ATLink 专属适配器通过官方 `dsh acp`（等价入口 `dsh --profile acp`，ACP v1 stdio）直接接入本机 DeepSeek Harness CLI，支持选择项目与会话、续聊、按需读取历史问答、审批工具、接收附件，以及在本机确认后运行只读定时任务与简报追问。
 
 ## 前提条件

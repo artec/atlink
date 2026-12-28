@@ -32,6 +32,9 @@ fn sample_spec(root: &Path) -> WorkerSpec {
     let project = root.join("project");
     std::fs::create_dir_all(&project).unwrap();
     WorkerSpec {
+        projects: vec![],
+        approval_timeout_secs: 180,
+        assistant_alias: String::new(),
         project_id: "default".into(),
         project_dir: project.to_string_lossy().into_owned(),
         command: "python3".into(),
@@ -98,33 +101,59 @@ fn snapshot_reports_drain_negotiation_and_in_flight() {
 #[cfg(unix)]
 #[test]
 fn platform_install_refuses_real_home_and_accepts_isolated_home() {
+    // 使用子进程避免并发用例互相修改 HOME。显式检查真实目录匹配规则，
+    // IPC 拒绝用例不向真实 HOME 指定任何安装路径。
+    const CASE: &str = "ATLINK_TEST_INSTALL_CASE";
+    if let Ok(case) = std::env::var(CASE) {
+        check_install_ipc(case == "isolated");
+        return;
+    }
     let root = short_root("pinst");
     let home = isolated_home(&root);
+    let name = "service::tests::platform_install_refuses_real_home_and_accepts_isolated_home";
+    let same = crate::platform::resolve_isolated_platform_home(home.to_str(), None, Some(&home));
+    assert!(same.is_err());
+    for case in ["unconfigured", "isolated"] {
+        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+        cmd.args(["--exact", name])
+            .env(CASE, case)
+            .env_remove("ATLINK_PLATFORM_HOME")
+            .env_remove("HOME");
+        if case == "isolated" {
+            cmd.env("ATLINK_PLATFORM_HOME", &home);
+        }
+        let out = cmd.output().unwrap();
+        let log = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && log.contains("1 passed"),
+            "{log} {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+fn check_install_ipc(isolated: bool) {
+    let root = short_root("install-check");
     let handle = spawn_host(root.clone(), None);
     wait_ipc(&root);
-    let rev = snap_revision(&root);
     let mut req = ControlRequest::new(ControlOp::PlatformInstall, ipc_root(&root));
-    req.expected_revision = Some(rev);
-    req.operation_id = Some("pinst-real".into());
-    req.payload = json!({
-        "launcherPath": root.join("launcher").to_string_lossy(),
-        "loginStart": false
-    });
-    std::fs::write(root.join("launcher"), b"#!/bin/sh\n").unwrap();
-    let denied = IpcClient::call(&root, &req).unwrap();
-    assert!(!denied.ok, "{denied:?}");
-    assert_ne!(denied.error.as_deref(), Some("not_implemented"));
-
-    unsafe { std::env::set_var("ATLINK_PLATFORM_HOME", &home) };
-    req.operation_id = Some("pinst-iso".into());
     req.expected_revision = Some(snap_revision(&root));
-    let installed = IpcClient::call(&root, &req).unwrap();
-    unsafe { std::env::remove_var("ATLINK_PLATFORM_HOME") };
-    assert!(installed.ok, "{installed:?}");
-    assert_eq!(installed.result.unwrap()["installed"], true);
+    req.operation_id = Some("install".into());
+    req.payload = json!({"launcherPath":root.join("launcher"),"loginStart":false});
+    std::fs::write(root.join("launcher"), b"#!/bin/sh\n").unwrap();
+    let result = IpcClient::call(&root, &req).unwrap();
     stop_host(&root);
-    let _ = handle.join();
-    let _ = std::fs::remove_dir_all(&root);
+    handle.join().unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+    if isolated {
+        assert!(result.ok, "{result:?}");
+        assert_eq!(result.result.unwrap()["installed"], true);
+    } else {
+        assert!(!result.ok, "{result:?}");
+        assert_eq!(result.error.as_deref(), Some("isolated_home_required"));
+    }
 }
 
 fn snapshot(root: &Path) -> serde_json::Value {
@@ -312,6 +341,9 @@ fn seed_two_sleep_instances(root: &Path) {
         let project = root.join(format!("project-{key}"));
         std::fs::create_dir_all(&project).unwrap();
         let spec = WorkerSpec {
+            projects: vec![],
+            approval_timeout_secs: 180,
+            assistant_alias: String::new(),
             project_id: "default".into(),
             project_dir: project.to_string_lossy().into_owned(),
             command: "python3".into(),
@@ -437,6 +469,9 @@ fn running_configure_restarts_worker_on_new_project_dir() {
     std::fs::create_dir_all(&old_dir).unwrap();
     std::fs::create_dir_all(&new_dir).unwrap();
     let spec = WorkerSpec {
+        projects: vec![],
+        approval_timeout_secs: 180,
+        assistant_alias: String::new(),
         project_id: "default".into(),
         project_dir: old_dir.to_string_lossy().into_owned(),
         command: "python3".into(),
@@ -664,35 +699,7 @@ fn reconfigure_resets_backoff_and_revives_worker() {
     let good_dir = root.join("project-good");
     std::fs::create_dir_all(&bad_dir).unwrap();
     std::fs::create_dir_all(&good_dir).unwrap();
-    let spec = WorkerSpec {
-        project_id: "default".into(),
-        project_dir: bad_dir.to_string_lossy().into_owned(),
-        command: "python3".into(),
-        args: vec!["30".into()],
-        allow_loopback: false,
-        instance_key: "inst-key-0003".into(),
-        adapter_id: "codex".into(),
-    };
-    super::spec::save_instance_spec(&root, &spec).unwrap();
-    seed_instance_identity(&root, "inst-key-0003", "https://link.example.test");
-    atlink_client::InstanceEnablement {
-        instance_key: "inst-key-0003".into(),
-        agent_id: "ag-inst-key-0003".into(),
-        enabled: true,
-        revoked: false,
-    }
-    .save(&root)
-    .unwrap();
-    let store = crate::control::ConfigStore::open(&root).unwrap();
-    let mut cfg = store.load_or_default().unwrap();
-    cfg.instances.push(crate::control::InstanceConfig {
-        instance_key: "inst-key-0003".into(),
-        adapter_id: "codex".into(),
-        enabled: true,
-    });
-    cfg.desired_state = "running".into();
-    store.save_atomic(&cfg).unwrap();
-
+    seed_revival(&root, &bad_dir);
     // 首次用坏目录退出触发失败退避；改回好目录后应立即清空退避并拉起活进程。
     let gate_file = root.join("allow-run");
     let worker = root.join("conditional-worker.sh");
@@ -864,4 +871,159 @@ fn revoked_instances_cannot_return_through_a_shared_worker_spec() {
     }
     drop(host);
     let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn legacy_spec_migrates_to_restricted_single_grant_without_implicit_expansion() {
+    let root = short_root("legacy");
+    let spec = sample_spec(&root);
+    let mut old = json!({"projectId":"default","projectDir":spec.project_dir,"command":"fake"});
+    let parsed: WorkerSpec = serde_json::from_value(old.clone()).unwrap();
+    assert_eq!(parsed.approval_timeout_secs, 180);
+    assert_eq!(parsed.projects.len(), 1);
+    let grant = &parsed.projects[0];
+    assert!(grant.is_default && grant.allow_attachments);
+    assert!(!grant.allow_artifacts && !grant.allow_remote_memory && !grant.allow_remote_skills);
+    assert_eq!(grant.detail_preview, "strict_summary");
+    old["projects"] = json!([]);
+    assert!(serde_json::from_value::<WorkerSpec>(old).is_err());
+    let disk = json!({"projects":parsed.projects,"command":"fake"});
+    assert_eq!(serde_json::from_value::<WorkerSpec>(disk).unwrap(), parsed);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn project_grants_reject_duplicate_alias_paths_and_unsafe_timeout() {
+    let root = short_root("access");
+    let mut spec = sample_spec(&root);
+    let mut grants = spec.grants();
+    let mut item = grants[0].clone();
+    item.host_dir = root.join("第二项目").to_string_lossy().into_owned();
+    std::fs::create_dir_all(&item.host_dir).unwrap();
+    item.is_default = false;
+    grants.push(item);
+    assert!(spec.replace_projects(grants.clone(), 180).is_err());
+    grants[1].project_id = "other".into();
+    for name in [
+        "C:\\private",
+        "/Users/me",
+        "Bearer abc",
+        "sk-private",
+        "a\nB",
+    ] {
+        grants[1].alias = name.into();
+        assert!(spec.replace_projects(grants.clone(), 180).is_err());
+    }
+    grants[1].alias = "报告".into();
+    grants[1].access_mode = "readonly".into();
+    assert!(spec.replace_projects(grants.clone(), 59).is_err());
+    assert!(spec.replace_projects(grants.clone(), 601).is_err());
+    spec.replace_projects(grants.clone(), 600).unwrap();
+    assert_eq!(spec.grants()[1].access_mode, "readonly");
+    let mut unsafe_spec = spec.clone();
+    unsafe_spec.projects[1].allow_artifacts = true;
+    assert!(unsafe_spec.validate().is_err());
+    #[cfg(unix)]
+    {
+        let alias = root.join("alias");
+        std::os::unix::fs::symlink(&grants[0].host_dir, &alias).unwrap();
+        unsafe_spec.projects[1].allow_artifacts = false;
+        unsafe_spec.projects[1].host_dir = alias.to_str().unwrap().to_owned();
+        assert!(unsafe_spec.validate().is_err());
+    }
+    grants[1].host_dir = grants[0].host_dir.clone();
+    assert!(spec.replace_projects(grants, 180).is_err());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn matrix_writes_are_scoped_atomic_and_require_current_revision() {
+    let root = short_root("matrix");
+    seed_two_sleep_instances(&root);
+    let store = crate::control::ConfigStore::open(&root).unwrap();
+    let mut cfg = store.load_or_default().unwrap();
+    cfg.paused = true;
+    store.save_atomic(&cfg).unwrap();
+    let mut options = ServiceOptions::new(root.clone());
+    options.skip_panel = true;
+    let mut host = ServiceHost::start(options).unwrap();
+    let before = super::load_instance_spec(&root, "inst-a").unwrap();
+    let old_b = super::load_instance_spec(&root, "inst-b").unwrap();
+    let mut projects = before.grants();
+    for (id, name) in [("docs", "文档"), ("source", "源码")] {
+        let path = root.join(name);
+        std::fs::create_dir_all(&path).unwrap();
+        let mut g = projects[0].clone();
+        g.is_default = false;
+        g.project_id = id.into();
+        g.alias = name.into();
+        g.host_dir = path.to_string_lossy().into_owned();
+        g.access_mode = "readonly".into();
+        projects.push(g);
+    }
+    let mut req = ControlRequest::new(ControlOp::Configure, ipc_root(&root));
+    req.expected_revision = Some(cfg.revision);
+    req.operation_id = Some("add".into());
+    req.instance_key = Some("inst-a".into());
+    req.payload = json!({"action":"projects","projects":projects,"approvalTimeoutSecs":250});
+    let result = host.handle(req.clone());
+    assert!(result.ok, "{result:?}");
+    assert_eq!(result.revision, cfg.revision + 1);
+    assert_eq!(host.handle(req.clone()), result);
+    req.operation_id = Some("stale".into());
+    req.payload["projects"] = json!(before.grants());
+    assert_eq!(host.handle(req).error.as_deref(), Some("revision_conflict"));
+    assert_eq!(super::load_instance_spec(&root, "inst-b").unwrap(), old_b);
+    let after = super::load_instance_spec(&root, "inst-a").unwrap();
+    assert_eq!(after.grants().len(), 3);
+    assert_eq!(after.approval_timeout_secs, 250);
+    let runner = atlink_client::instance_dir(&root, "inst-a").unwrap();
+    assert_eq!(super::current_spec(&runner).unwrap(), after);
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let reload = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let _rx = super::approvals::watch(runner, before, reload.clone(), stop.clone());
+    let limit = Instant::now() + Duration::from_secs(2);
+    while !reload.load(std::sync::atomic::Ordering::Acquire) && Instant::now() < limit {
+        thread::sleep(Duration::from_millis(10));
+    }
+    stop.store(true, std::sync::atomic::Ordering::Release);
+    assert!(reload.load(std::sync::atomic::Ordering::Acquire));
+    drop(host);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+fn seed_revival(root: &std::path::Path, bad_dir: &std::path::Path) {
+    let spec = WorkerSpec {
+        projects: vec![],
+        approval_timeout_secs: 180,
+        assistant_alias: String::new(),
+        project_id: "default".into(),
+        project_dir: bad_dir.to_string_lossy().into_owned(),
+        command: "python3".into(),
+        args: vec!["30".into()],
+        allow_loopback: false,
+        instance_key: "inst-key-0003".into(),
+        adapter_id: "codex".into(),
+    };
+    super::spec::save_instance_spec(root, &spec).unwrap();
+    seed_instance_identity(root, "inst-key-0003", "https://link.example.test");
+    atlink_client::InstanceEnablement {
+        instance_key: "inst-key-0003".into(),
+        agent_id: "ag-inst-key-0003".into(),
+        enabled: true,
+        revoked: false,
+    }
+    .save(root)
+    .unwrap();
+    let store = crate::control::ConfigStore::open(root).unwrap();
+    let mut cfg = store.load_or_default().unwrap();
+    cfg.instances.push(crate::control::InstanceConfig {
+        instance_key: "inst-key-0003".into(),
+        adapter_id: "codex".into(),
+        enabled: true,
+    });
+    cfg.desired_state = "running".into();
+    store.save_atomic(&cfg).unwrap();
 }

@@ -2,7 +2,7 @@
 #[cfg(test)]
 mod tests;
 
-use crate::acp_simple::{AdapterSpec, SimpleAcpBackend};
+use crate::acp_runtime::{AdapterSpec, SimpleAcpBackend};
 use crate::agent_jobs::{self, JobKind};
 use atlink_client::{
     AgentBackend, CancelHandle, ClientError, PermissionRequester, TurnStreamEvent,
@@ -12,7 +12,7 @@ use atlink_core::SessionMetadata;
 use serde_json::Value;
 use std::{path::Path, sync::Arc};
 
-const SPEC: AdapterSpec = AdapterSpec {
+pub(crate) const SPEC: AdapterSpec = AdapterSpec {
     kind: JobKind::Kimi,
     agent_info_name: "kimi",
     label: "Kimi",
@@ -83,6 +83,25 @@ impl AgentBackend for KimiBackend {
         self.0.list_sessions(cwd)
     }
 
+    fn session_controls(
+        &mut self,
+        project_id: &str,
+        session_id: &str,
+    ) -> Result<Value, ClientError> {
+        self.0.session_controls(project_id, session_id)
+    }
+    fn set_session_control(&mut self, params: Value) -> Result<Value, ClientError> {
+        self.0.set_session_control(params)
+    }
+    fn run_readonly(
+        &mut self,
+        project: &str,
+        session: &str,
+        text: &str,
+        emit: &mut dyn FnMut(TurnStreamEvent),
+    ) -> std::result::Result<String, ClientError> {
+        self.0.run_readonly(project, session, text, emit)
+    }
     fn run_prompt(
         &mut self,
         params: Value,

@@ -171,3 +171,15 @@ print(json.dumps(dict(jsonrpc="2.0",id=rid,result={})),flush=True)
         .is_err()
     );
 }
+
+#[test]
+fn review_stdio_rejects_briefing_even_without_host() {
+    let script = r#"import sys,json
+for line in sys.stdin:
+    print(json.dumps(dict(jsonrpc="2.0",id=json.loads(line)["id"],result={"stopReason":"end_turn"})),flush=True)"#;
+    let mut b = StdioAcpBackend::spawn("python3", &["-uc".into(), script.into()], false).unwrap();
+    let result=b.run_prompt(json!({"sessionId":"briefing-x","_meta":{"cn.at/briefings.followup":{"projectId":"p"}},"prompt":[{"type":"text","text":"hello"}]}),&mut |_|{},&mut |_|unreachable!());
+    assert!(
+        matches!(result,Err(atlink_client::ClientError::Backend(code)) if code=="followup_not_authorized")
+    );
+}

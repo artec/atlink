@@ -132,6 +132,8 @@ impl VirtualPathMapper {
                     basename_of_root(proj.host_os, &proj.canonical_root, &proj.project_id)
                 });
                 crate::wire::VirtualProjectInfo {
+                    access_mode: None,
+                    handoff_key: None,
                     is_default: proj.project_id == "default",
                     project_id: proj.project_id.clone(),
                     name,

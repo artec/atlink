@@ -1,5 +1,7 @@
 # 把 Antigravity 接到我的艾特
 
+> 使用开发版常驻服务时，参阅[多项目授权、审批与升级说明](upgrade-0.4.0.md)。
+
 先在电脑上安装 Antigravity CLI 并完成登录（交互运行 `agy` 或 `agy acp --login`），确认终端能运行 `agy --version`。本版以 Antigravity `1.6.1` 为验证基线。
 
 Antigravity 原生支持 Agent Client Protocol（ACP），ATLink 通过专属 stdio 后端连接 `agy acp`。

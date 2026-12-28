@@ -14,23 +14,13 @@ impl Runner {
         }
     }
     pub(super) fn readonly_args(&self) -> Vec<String> {
-        let mut args = vec![];
-        let mut i = 0;
-        while i < self.args.len() {
-            match self.args[i].as_str() {
-                "--mode" | "--tools" | "--session" | "--session-id" | "--fork" => {
-                    i += 2;
-                }
-                "--no-tools" | "-nt" | "--no-builtin-tools" | "-nbt" | "--continue" | "-c"
-                | "--resume" | "-r" | "--no-session" | "--no-extensions" => {
-                    i += 1;
-                }
-                other => {
-                    args.push(other.into());
-                    i += 1;
-                }
-            }
-        }
+        // 保留解释器的启动脚本，参数由只读入口独立生成。
+        let mut args: Vec<String> = self
+            .args
+            .iter()
+            .take_while(|arg| !arg.starts_with('-'))
+            .cloned()
+            .collect();
         args.extend([
             "--mode".into(),
             "rpc".into(),
@@ -78,6 +68,7 @@ fn readonly(
     let outcome = turn::run(
         &mut rpc,
         params,
+        &crate::acp_runtime::steer::Steering::default(),
         || {
             if last
                 .get()

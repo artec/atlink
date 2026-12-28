@@ -128,7 +128,7 @@ mod tests {
 
         let found = detect_agents(std::slice::from_ref(&dir));
         let labels: Vec<_> = found.iter().map(|item| item.label).collect();
-        assert_eq!(labels, vec!["Codex", "agy"]);
+        assert_eq!(labels, vec!["Codex", "Antigravity"]);
         assert_eq!(found[0].command, "codex-acp");
         fs::write(dir.join("codex"), b"").unwrap();
         let native = detect_agents(std::slice::from_ref(&dir));
@@ -211,7 +211,7 @@ mod tests {
         let labels: Vec<_> = found.iter().map(|item| item.label).collect();
         assert_eq!(
             labels,
-            vec!["Claude Code", "Grok", "OpenCode", "Gemini", "agy"]
+            vec!["Claude Code", "Grok", "OpenCode", "Gemini", "Antigravity"]
         );
         let _ = fs::remove_dir_all(&dir);
     }

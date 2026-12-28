@@ -81,6 +81,7 @@ pub fn media_type_allowed(media_type: &str) -> bool {
         "image/webp",
         "image/gif",
         "text/plain",
+        "text/markdown",
         "application/pdf",
         "application/json",
         "application/zip",

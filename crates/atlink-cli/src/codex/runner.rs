@@ -43,6 +43,7 @@ pub(super) fn readonly(
     turn::run(
         &mut rpc,
         params,
+        &crate::acp_runtime::steer::Steering::default(),
         || {
             if last
                 .get()

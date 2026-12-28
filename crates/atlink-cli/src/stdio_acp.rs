@@ -3,25 +3,35 @@
 //! 使用独立轻量 stdout 读线程 + `recv_timeout(50ms)` 与 `child.try_wait()`，
 //! 确保外部 Agent 长时间思考期间持续刷新 Worker 心跳而不误触 Pong 假活自断。
 
-use atlink_client::{
-    AgentBackend, BackendPermissionRequest, CancelHandle, ClientError, PermissionRequester,
-    TurnStreamEvent,
+use crate::acp_runtime::{
+    controls::{Controls, denied},
+    events::*,
+    files,
+    process::Process,
+    steer::Steering,
 };
-use atlink_core::{JsonRpcFrame, JsonRpcId, PermissionOption, PermissionOptionKind};
+use atlink_client::{
+    AgentBackend, CancelHandle, ClientError, PermissionRequester, TurnStreamEvent,
+};
+use atlink_core::{JsonRpcFrame, JsonRpcId};
 use serde_json::{Value, json};
-use std::io::{BufRead, BufReader, Write};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
-use std::sync::{Arc, Mutex};
-use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::collections::HashMap;
+use std::{
+    io::Write,
+    process::ChildStdin,
+    sync::{Arc, Mutex},
+};
 
 /// 通过共享子进程 stdin 发送 `session/cancel` 的跨线程取消句柄。
 struct StdioCancelHandle {
     stdin: Arc<Mutex<ChildStdin>>,
+    steering: Arc<Steering>,
 }
 
 impl CancelHandle for StdioCancelHandle {
+    fn steer_turn(&self, p: Value) -> Result<Value, ClientError> {
+        self.steering.submit(p)
+    }
     fn cancel_session(&self, session_id: &str) {
         let note = JsonRpcFrame::notification("session/cancel", json!({ "sessionId": session_id }));
         if let Ok(line) = serde_json::to_string(&note)
@@ -35,11 +45,13 @@ impl CancelHandle for StdioCancelHandle {
 
 /// 通用 stdio ACP 桥接后端：直接透传任意标准 ACP 子进程（如 `agy acp`、`codex-acp`、mock ACP）。
 pub struct StdioAcpBackend {
-    child: Child,
-    stdin: Arc<Mutex<ChildStdin>>,
-    stdout_rx: Receiver<Result<String, std::io::Error>>,
-    _reader_thread: JoinHandle<()>,
+    process: Process,
     next_id: i64,
+    controls: Controls,
+    steering: Arc<Steering>,
+    projects: HashMap<String, String>,
+    routes: HashMap<String, String>,
+    native_image: bool,
 }
 
 impl StdioAcpBackend {
@@ -47,42 +59,44 @@ impl StdioAcpBackend {
     pub fn spawn(
         program: &str,
         args: &[String],
-        inherit_stderr: bool,
+        _inherit_stderr: bool,
     ) -> Result<Self, ClientError> {
-        let mut cmd = Command::new(program);
-        cmd.args(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(if inherit_stderr {
-                Stdio::inherit()
-            } else {
-                Stdio::null()
-            });
-
-        let mut child = cmd.spawn().map_err(|e| {
-            ClientError::Backend(format!("启动外部 ACP 进程 `{program}` 失败：{e}"))
-        })?;
-        let stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| ClientError::Backend("无法接管子进程 stdin".into()))?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| ClientError::Backend("无法接管子进程 stdout".into()))?;
-
-        let (tx, stdout_rx) = mpsc::channel();
-        let reader_thread = spawn_stdout_reader(stdout, tx);
-
+        // 不允许把不受控的 stderr 写进服务日志。
         Ok(Self {
-            child,
-            stdin: Arc::new(Mutex::new(stdin)),
-            stdout_rx,
-            _reader_thread: reader_thread,
+            process: Process::spawn(program, args, None)?,
             next_id: 1,
+            controls: Default::default(),
+            steering: Default::default(),
+            projects: Default::default(),
+            routes: Default::default(),
+            native_image: false,
         })
     }
 
+    pub(crate) fn with_projects(mut self, projects: &[(String, String)]) -> Self {
+        self.projects = projects.iter().cloned().collect();
+        self
+    }
+
+    fn session(&mut self, method: &str, params: Value) -> Result<Value, ClientError> {
+        let cwd = params["cwd"].as_str().map(str::to_owned);
+        let mut sid = params["sessionId"].as_str().map(str::to_owned);
+        let result = self.call_simple_rpc(method, params)?;
+        if let Some(id) = result["sessionId"].as_str() {
+            if sid.as_deref().is_some_and(|s| s != id) {
+                return Err(denied());
+            }
+            sid = Some(id.to_owned());
+        }
+        if let (Some(path), Some(id)) = (cwd, sid) {
+            if self.routes.get(&id).is_some_and(|prev| prev != &path) {
+                return Err(denied());
+            }
+            self.controls.update(&id, &result);
+            self.routes.insert(id, path);
+        }
+        Ok(result)
+    }
     fn alloc_id(&mut self) -> JsonRpcId {
         let id = self.next_id;
         self.next_id += 1;
@@ -90,56 +104,33 @@ impl StdioAcpBackend {
     }
 
     fn write_frame(&self, frame: &JsonRpcFrame) -> Result<(), ClientError> {
-        let encoded = serde_json::to_string(frame)?;
-        let mut guard = self
-            .stdin
-            .lock()
-            .map_err(|_| ClientError::Backend("子进程 stdin 锁已中毒".into()))?;
-        writeln!(guard, "{encoded}")?;
-        guard.flush()?;
-        Ok(())
+        self.process.send(serde_json::to_value(frame)?)
     }
-
     fn read_next_jsonrpc(
         &mut self,
-        mut on_wait_tick: Option<&mut dyn FnMut()>,
+        mut tick: Option<&mut dyn FnMut()>,
     ) -> Result<JsonRpcFrame, ClientError> {
         loop {
-            match self.stdout_rx.recv_timeout(Duration::from_millis(50)) {
-                Ok(Ok(line)) => {
-                    let trimmed = line.trim();
-                    if trimmed.is_empty() || !trimmed.starts_with('{') {
-                        continue;
-                    }
-                    if let Ok(frame) = serde_json::from_str::<JsonRpcFrame>(trimmed) {
-                        return Ok(frame);
-                    }
+            if let Some(v) = self.process.next()? {
+                if let Ok(frame) = serde_json::from_value(v) {
+                    return Ok(frame);
                 }
-                Ok(Err(io_err)) => return Err(ClientError::Io(io_err)),
-                Err(RecvTimeoutError::Timeout) => {
-                    if let Some(status) = self.child.try_wait()? {
-                        return Err(ClientError::Backend(format!(
-                            "外部 ACP 子进程已意外退出：{status}"
-                        )));
-                    }
-                    if let Some(cb) = on_wait_tick.as_deref_mut() {
-                        cb();
-                    }
-                }
-                Err(RecvTimeoutError::Disconnected) => {
-                    return Err(ClientError::Backend(
-                        "外部 ACP 子进程 stdout 已意外关闭".into(),
-                    ));
-                }
+            } else if let Some(cb) = tick.as_deref_mut() {
+                cb();
             }
         }
     }
-
     fn call_simple_rpc(&mut self, method: &str, params: Value) -> Result<Value, ClientError> {
         let id = self.alloc_id();
         self.write_frame(&JsonRpcFrame::request(id.clone(), method, params))?;
         loop {
             let frame = self.read_next_jsonrpc(None)?;
+            if frame.method.as_deref() == Some("session/update")
+                && let Some(p) = &frame.params
+                && let Some(id) = p["sessionId"].as_str()
+            {
+                self.controls.update(id, &p["update"]);
+            }
             if frame.method.is_none() && frame.id.as_ref() == Some(&id) {
                 return extract_rpc_result(method, frame);
             }
@@ -156,56 +147,31 @@ impl StdioAcpBackend {
         };
         let params = frame.params.unwrap_or_else(|| json!({}));
         let draft = parse_child_permission_request(&params);
-        let response = match request_permission(draft) {
-            Ok(option_id) => JsonRpcFrame::success(
-                child_req_id,
-                json!({ "outcome": { "outcome": "selected", "optionId": option_id } }),
-            ),
-            Err(_) => JsonRpcFrame::success(
-                child_req_id,
-                json!({ "outcome": { "outcome": "cancelled" } }),
-            ),
-        };
+        let offered: Vec<_> = draft
+            .options
+            .iter()
+            .filter(|o| {
+                matches!(
+                    o.kind,
+                    atlink_core::PermissionOptionKind::AllowOnce
+                        | atlink_core::PermissionOptionKind::RejectOnce
+                )
+            })
+            .map(|o| o.option_id.clone())
+            .collect();
+        let choice = request_permission(draft)
+            .ok()
+            .filter(|id| offered.contains(id));
+        let response = JsonRpcFrame::success(child_req_id, permission_result(choice));
         self.write_frame(&response)
-    }
-}
-
-fn spawn_stdout_reader(
-    stdout: ChildStdout,
-    tx: mpsc::Sender<Result<String, std::io::Error>>,
-) -> JoinHandle<()> {
-    thread::spawn(move || {
-        let mut reader = BufReader::new(stdout);
-        let mut buf = String::new();
-        loop {
-            buf.clear();
-            match reader.read_line(&mut buf) {
-                Ok(0) => break,
-                Ok(_) => {
-                    if tx.send(Ok(buf.clone())).is_err() {
-                        break;
-                    }
-                }
-                Err(err) => {
-                    let _ = tx.send(Err(err));
-                    break;
-                }
-            }
-        }
-    })
-}
-
-impl Drop for StdioAcpBackend {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
     }
 }
 
 impl AgentBackend for StdioAcpBackend {
     fn cancel_handle(&self) -> Arc<dyn CancelHandle> {
         Arc::new(StdioCancelHandle {
-            stdin: Arc::clone(&self.stdin),
+            stdin: Arc::clone(&self.process.stdin),
+            steering: self.steering.clone(),
         })
     }
 
@@ -213,14 +179,49 @@ impl AgentBackend for StdioAcpBackend {
         if let Some(obj) = params.as_object_mut() {
             obj.entry("protocolVersion").or_insert_with(|| json!(1));
         }
-        self.call_simple_rpc("initialize", params)
+        let mut result = self.call_simple_rpc("initialize", params)?;
+        self.native_image = result["agentCapabilities"]["promptCapabilities"]["image"] == true;
+        if let Some(caps) = result["agentCapabilities"].as_object_mut() {
+            let meta = caps.entry("_meta").or_insert_with(|| json!({}));
+            if let Some(m) = meta.as_object_mut() {
+                for key in [
+                    "cn.at/sessions.history",
+                    "cn.at/schedules.draft",
+                    "cn.at/attachments",
+                    "cn.at/activity.publish",
+                    atlink_core::wire::ext::CAP_BRIEFINGS_FOLLOWUP,
+                ] {
+                    m.remove(key);
+                }
+                m.insert(
+                    atlink_core::wire::ext::CAP_SESSION_CONTROLS.into(),
+                    json!(true),
+                );
+            }
+        }
+        Ok(result)
+    }
+
+    fn session_controls(&mut self, project: &str, id: &str) -> Result<Value, ClientError> {
+        let cwd = self.projects.get(project).ok_or_else(denied)?;
+        if self.routes.get(id) != Some(cwd) {
+            return Err(denied());
+        }
+        Ok(self.controls.snapshot(id))
+    }
+    fn set_session_control(&mut self, params: Value) -> Result<Value, ClientError> {
+        let p: atlink_core::wire::ext::SetSessionControl = serde_json::from_value(params)?;
+        self.session_controls(&p.project_id, &p.session_id)?;
+        let (method, request) = self.controls.request(&p)?;
+        let result = self.call_simple_rpc(method, request)?;
+        Ok(self.controls.saved(&p, &result))
     }
 
     fn create_session(&mut self, mut params: Value) -> Result<Value, ClientError> {
         if let Some(obj) = params.as_object_mut() {
             obj.entry("mcpServers").or_insert_with(|| json!([]));
         }
-        self.call_simple_rpc("session/new", params)
+        self.session("session/new", params)
     }
 
     fn load_or_resume_session(
@@ -231,25 +232,55 @@ impl AgentBackend for StdioAcpBackend {
         if let Some(obj) = params.as_object_mut() {
             obj.entry("mcpServers").or_insert_with(|| json!([]));
         }
-        self.call_simple_rpc(method, params)
+        self.session(method, params)
     }
 
     fn run_prompt(
         &mut self,
-        params: Value,
+        mut params: Value,
         emit_event: &mut dyn FnMut(TurnStreamEvent),
         request_permission: PermissionRequester<'_>,
     ) -> Result<String, ClientError> {
+        if params["_meta"]
+            .get(atlink_core::wire::ext::CAP_BRIEFINGS_FOLLOWUP)
+            .is_some()
+        {
+            return Err(ClientError::Backend("followup_not_authorized".into()));
+        }
         let id = self.alloc_id();
         let sid = params["sessionId"]
             .as_str()
             .filter(|s| !s.trim().is_empty())
             .ok_or_else(|| ClientError::Backend("缺少目标会话".into()))?
             .to_owned();
+        let _files = if params.get("prompt").is_some() {
+            params["prompt"] = Value::Array(files::prompt_blocks(&params)?);
+            if !self.native_image {
+                files::fallback_images(&mut params)?
+            } else {
+                vec![]
+            }
+        } else {
+            vec![]
+        };
         self.write_frame(&JsonRpcFrame::request(id.clone(), "session/prompt", params))?;
+        let steering = self.steering.clone();
+        let mut window = steering.open(&sid);
         loop {
-            let mut beat = || emit_event(TurnStreamEvent::Heartbeat);
-            let frame = self.read_next_jsonrpc(Some(&mut beat))?;
+            if let Some(p) = window.take() {
+                self.process.send(json!({"jsonrpc":"2.0","id":window.request_id(),"method":atlink_core::wire::METHOD_STEER,"params":p}))?;
+            }
+            let Some(v) = self.process.next()? else {
+                emit_event(TurnStreamEvent::Heartbeat);
+                continue;
+            };
+            if window.matches(&v) {
+                window.complete(v["result"]["accepted"] == true);
+                continue;
+            }
+            let Ok(frame) = serde_json::from_value::<JsonRpcFrame>(v) else {
+                continue;
+            };
             if frame.method.is_none() && frame.id.as_ref() == Some(&id) {
                 let res = extract_rpc_result("session/prompt", frame)?;
                 let stop_reason = res
@@ -264,6 +295,7 @@ impl AgentBackend for StdioAcpBackend {
             match frame.method.as_deref() {
                 Some("session/update") if matches => {
                     let update_params = frame.params.unwrap_or(Value::Null);
+                    self.controls.update(&sid, &update_params["update"]);
                     emit_acp_update_events(&update_params, emit_event);
                 }
                 Some("session/request_permission") => {
@@ -282,101 +314,11 @@ impl AgentBackend for StdioAcpBackend {
     }
 }
 
-fn extract_rpc_result(method: &str, frame: JsonRpcFrame) -> Result<Value, ClientError> {
+fn extract_rpc_result(_method: &str, frame: JsonRpcFrame) -> Result<Value, ClientError> {
     if let Some(err) = frame.error {
-        return Err(ClientError::Backend(format!(
-            "外部 ACP `{method}` 返回错误 ({}): {}",
-            err.code, err.message
-        )));
+        return Err(ClientError::Backend(
+            atlink_core::wire::diagnostic_code(&err.message).into(),
+        ));
     }
     Ok(frame.result.unwrap_or_else(|| json!({})))
-}
-
-pub(crate) fn emit_acp_update_events(
-    update_params: &Value,
-    emit_event: &mut dyn FnMut(TurnStreamEvent),
-) {
-    let update = update_params.get("update").unwrap_or(update_params);
-    let kind = update
-        .get("sessionUpdate")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-
-    if kind == "agent_message_chunk"
-        && let Some(text) = extract_chunk_text(update)
-    {
-        emit_event(TurnStreamEvent::TextDelta(text.to_string()));
-    } else if matches!(kind, "tool_call" | "tool_call_update") {
-        let title = update
-            .get("title")
-            .and_then(Value::as_str)
-            .unwrap_or("tool_call");
-        emit_event(TurnStreamEvent::ProgressStep(title.to_string()));
-    }
-    emit_event(TurnStreamEvent::SessionUpdate(update_params.clone()));
-}
-
-fn extract_chunk_text(update: &Value) -> Option<&str> {
-    let content = update.get("content")?;
-    if content.get("type").and_then(Value::as_str) == Some("text") {
-        return content.get("text").and_then(Value::as_str);
-    }
-    content.as_str()
-}
-
-pub(crate) fn parse_child_permission_request(params: &Value) -> BackendPermissionRequest {
-    let session_id = params
-        .get("sessionId")
-        .and_then(Value::as_str)
-        .unwrap_or("default")
-        .to_string();
-    let tool_call = params.get("toolCall");
-    let tool_call_id = tool_call
-        .and_then(|t| t.get("toolCallId"))
-        .and_then(Value::as_str)
-        .unwrap_or("tc-unknown")
-        .to_string();
-    let summary_text = tool_call
-        .and_then(|t| t.get("title"))
-        .and_then(Value::as_str)
-        .unwrap_or("Permission required")
-        .to_string();
-
-    let options = params
-        .get("options")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| {
-                    let option_id = v.get("optionId")?.as_str()?.to_string();
-                    let name = v
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .unwrap_or(&option_id)
-                        .to_string();
-                    let kind = match v.get("kind").and_then(Value::as_str).unwrap_or("") {
-                        "allow_once" => PermissionOptionKind::AllowOnce,
-                        "allow_always" => PermissionOptionKind::AllowAlways,
-                        "reject_once" => PermissionOptionKind::RejectOnce,
-                        "reject_always" => PermissionOptionKind::RejectAlways,
-                        _ => PermissionOptionKind::Other,
-                    };
-                    Some(PermissionOption {
-                        option_id,
-                        name,
-                        kind,
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-
-    BackendPermissionRequest {
-        perm_request_id: None,
-        session_id,
-        tool_call_id,
-        summary_text,
-        options,
-        ttl_ms: 60_000,
-    }
 }

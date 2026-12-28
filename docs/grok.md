@@ -1,5 +1,7 @@
 # 把 Grok 接到我的艾特
 
+> 使用开发版常驻服务时，参阅[多项目授权、审批与升级说明](upgrade-0.4.0.md)。
+
 先在电脑上安装 Grok CLI 并完成登录，确认终端能运行 `grok --version`。本版以 Grok 1.0.116 为验证基线。
 
 Grok 原生支持 Agent Client Protocol（ACP），ATLink 通过专属 stdio 后端连接，不需要另装 `grok-acp`。它不使用 Codex 的私有 app-server 或 Unix 控制套接字。

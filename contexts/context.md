@@ -1,6 +1,6 @@
 # ATLink 项目核心上下文
 
-> 更新日期：2026-12-26　|　当前代码基线：**`0.3.3`**（根 Cargo.toml、Cargo.lock 与五个 npm 包版本一致；实际发布状态以 npmjs、CDN 与 GitHub Release 为准）
+> 更新日期：2026-12-28　|　当前代码基线 **`0.3.4`**（根 Cargo.toml、Cargo.lock 与五个 npm 包版本一致；实际发布状态以 npmjs、CDN 与 GitHub Release 为准）
 > 独立前端库：`@artec/atlink-web` `0.1.0`（单独维护版本）
 > 协议权威规范：[spec/atlink-v0.md](../spec/atlink-v0.md)（v0）　|　扩展规范：[spec/activity-v0.md](../spec/activity-v0.md)、[spec/session-history-v0.md](../spec/session-history-v0.md)、[spec/device-registry-v0.md](../spec/device-registry-v0.md)
 > 冻结实测与审计：[spec/p0-freeze-report.md](../spec/p0-freeze-report.md)、[docs/todo/atlink-0.3.0-w22.md](../docs/todo/atlink-0.3.0-w22.md)　|　0.3.0 初始总计划：[docs/todo/atlink-0.3.0.md](../docs/todo/atlink-0.3.0.md)
@@ -26,7 +26,7 @@ ATLink 是艾特（Personal Agent，`my.at.cn`）与艾聊（Social Agent，`ch.
   - Cloudflare R2 CDN（`https://cdn.artec.net/atlink/latest.json`）仅托管几 KB 的 Ed25519 签名清单，二进制 `.tgz` 由客户端直接从 npmjs 下载并按内置生产信任根验签后的 `size` + `sha256` 逐字节校验（忽略同源 `dist.integrity`）；
   - `@artec/atlink-web` 独立发版。
 
-## 3. 当前已落地能力（截至 2026-12-26）
+## 3. 既有版本记录（截至 2026-12-26）
 
 1. **`crates/atlink-core`（协议与扩展）**：
    - 基础协议：`short_sas`（通过 `spec/vectors/short_sas_v0.json`）、Ed25519 双向规范签名/验签、信任等级单方裁定与权限六检、写前落盘投递状态机、租约与回滚检测、出站脱敏与 Windows `\\?\` 路径归一化、URL 围栏与 16 片 / 8 并发槽 / 5s TTL 分片重组、MCP `pending_bind` 注册表与接力硬配额；
@@ -46,9 +46,14 @@ ATLink 是艾特（Personal Agent，`my.at.cn`）与艾聊（Social Agent，`ch.
 5. **审计与验证状态**：
    - W22 独立复审（第十二轮）已完成，双仓 P0/P1/P2 代码缺陷全部清零；`atlink` 工作区测试、`bun run test:release`（22 项）、`launcher.test.mjs`（9 项，含裸启动自动安装常驻与停服/残留套接字恢复全链路回归）及 `clippy` 零告警全通过。
 
-## 4. 下一步方向
+## 4. 0.4.0 集成工作区
 
-- 由负责人核对发布状态并执行 `bun run release 0.3.3`，验证 `0.3.2 → 0.3.3` 真机一键在线升级、CDN 镜像同步与 npmjs 回退；
-- 发布后补齐 Windows x64、Linux x64、macOS Intel 真机安装/常驻/更新/卸载实测；
-- 后续按需补跑外部 Agent 0.3.x 实机长稳演练（T05/T14）及线上升级回退演练；
+见[开发版指南](../docs/upgrade-0.4.0.md)和[会话控制契约](../spec/session-controls-v0.md)。八个原生 ACP 适配器共用 acp_runtime，另外三个专属适配器保留各自协议。后台工作进程通过 host_features 复查项目权限。旧 WorkerSpec 映射为一个默认项目，审批默认不附差异，记忆、技能和产物默认关闭。Hub 迁移 0023–0025 和 my-web 必须与两仓当前源码配套。
+
+当前没有 0.4.0 发布提交。跨仓引用仍是 0f20b3c6 基线。发布前先核查[交接记录](../docs/todo/atlink-0.4.0-w19.md)、独立审计、实际版本和提交引用。
+
+## 5. 后续验收
+
+- 补齐 Windows x64、Linux x64、macOS Intel 真机安装/常驻/更新/卸载实测；
+- 后续按需补跑外部 Agent 0.4.0 实机长稳演练（T05/T14）及线上升级回退演练；
 - 历史继承门禁：微信小程序真机 `wx.connectSocket` 单帧边界探针由小程序工程跟进验证。

@@ -1,0 +1,1 @@
+{"controls":{"models":[{"id":"base","label":"Base","selected":true}],"modes":[],"reasoningEffort":[],"commands":[],"contextUsage":{"used":8,"limit":100}},"_cn.at/session/set_control":{"projectId":"demo","sessionId":"s","key":"model","value":"base"},"_cn.at/steer":{"sessionId":"s","turnToken":"t","text":"暂停修改","clientMsgId":"m"}}

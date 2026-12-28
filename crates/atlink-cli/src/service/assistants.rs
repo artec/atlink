@@ -1,6 +1,6 @@
 //! 在已登记电脑上启用或停用助手。只写实例凭据与启动说明，不改冻结控制契约以外的云端身份。
 
-use super::spec::{WorkerSpec, discover_instance_keys, load_instance_spec, save_instance_spec};
+use super::spec::{WorkerSpec, discover_instance_keys, load_instance_spec, save_launch_spec};
 use crate::control::{ConfigStore, InstanceConfig};
 use crate::registry;
 use atlink_client::{
@@ -32,6 +32,9 @@ pub fn enable_assistant(
     let instance_key = resolve_enable_key(root, adapter_id, allow_loopback, &device)?;
     let (command, args) = launch_command(record.id, record.command)?;
     let spec = WorkerSpec {
+        projects: vec![],
+        approval_timeout_secs: 180,
+        assistant_alias: String::new(),
         project_id: project_id.to_string(),
         project_dir: project_dir.to_string(),
         command,
@@ -40,7 +43,7 @@ pub fn enable_assistant(
         instance_key: instance_key.clone(),
         adapter_id: adapter_id.to_string(),
     };
-    save_instance_spec(root, &spec).map_err(|err| err.to_string())?;
+    save_launch_spec(root, &spec).map_err(|err| err.to_string())?;
     remember_instance_adapter(root, &instance_key, adapter_id)?;
     set_enabled(root, &instance_key, true)?;
     Ok(instance_key)

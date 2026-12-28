@@ -954,6 +954,19 @@
       }
       .toast[hidden] { display: none; }
     }
+    #grant-dialog { width: min(43rem, calc(100% - 2rem)); }
+    #grant-dialog .dialog-body, #reconnect-dialog .dialog-body { max-height: 56vh; overflow-y: auto; }
+    .grant-row { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: .85rem; }
+    .grant-row + .grant-row { margin-top: .75rem; }
+    .grant-row .list-row-path { margin: .5rem 0; }
+    .grant-field { display: inline-flex; align-items: center; gap: .3rem; font-size: 13px; margin-right: .4rem; }
+    .grant-field input { accent-color: var(--accent); }
+    .grant-input { max-width: 100%; border: 1px solid var(--border-strong); background: var(--surface); color: var(--ink); border-radius: 8px; padding: .4rem; font-size: 14px; }
+    #grant-error { color: var(--danger); }
+    #approvals pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+    #approvals:empty { display: none; }
+    #task-list .stack { gap: .35rem; }
+    #approvals .list-row { border-color: var(--accent); background: var(--surface); margin-bottom: .5rem; }
   </style>
 </head>
 <body>
@@ -987,6 +1000,7 @@
 
     <p class="banner" id="demo-banner" hidden>当前为本地预览模式。临时使用请继续走连接页。</p>
     <p class="banner" id="live-banner" hidden></p>
+    <div id="approvals" aria-live="polite"></div>
 
     <div class="metrics" aria-label="运行概览">
       <div class="metric">
@@ -1089,7 +1103,7 @@
         <div class="section-head">
           <div>
             <h2>项目与文件权限</h2>
-            <p class="hint">每个已启用助手只能访问其授权文件夹内的内容，长路径、中文路径和 Windows 路径均完整展示。</p>
+            <p class="hint">按助手管理本机项目库。可以复用已有项目，也可以单独设置只读、附件、产物与审批权限。</p>
           </div>
         </div>
         <div class="list-rows" id="file-grants"></div>
@@ -1104,6 +1118,7 @@
             <div class="section-head">
               <div>
                 <h2>设备与绑定</h2>
+                <button class="btn secondary sm" id="rename-device" type="button" hidden>修改电脑名称</button>
                 <p class="hint" id="account-line">正在读取绑定信息…</p>
               </div>
               <span class="pill" id="account-pill">未绑定</span>
@@ -1208,6 +1223,32 @@
     </section>
   </div>
 
+  <dialog id="grant-dialog" aria-labelledby="grant-title">
+    <div class="dialog-head">
+      <h3 id="grant-title">项目授权</h3>
+      <button type="button" class="btn secondary sm" id="grant-add">添加文件夹</button>
+    </div>
+    <div class="dialog-body">
+      <label>审批等待时间 <input id="grant-ttl" class="grant-input" type="number" min="60" max="600" step="1" required> 秒</label>
+      <div id="grant-rows"></div>
+      <div class="hint" id="grant-error" role="alert"></div>
+    </div>
+    <div class="dialog-foot">
+      <button type="button" class="btn secondary" id="grant-cancel">取消</button>
+      <button type="button" class="btn primary" id="grant-save">保存授权</button>
+    </div>
+  </dialog>
+  <dialog id="reconnect-dialog" aria-labelledby="reconnect-title">
+    <div class="dialog-head"><h3 id="reconnect-title">重新连接助手</h3></div>
+    <div class="dialog-body">
+      <p class="hint">如需保留原会话，请先暂停助手，再替换离线实例。新实例有独立会话，只授权下列默认目录。</p>
+      <div class="list-row-path" id="reconnect-root"></div>
+      <button type="button" class="btn primary" id="replace-instance">替换原离线实例（推荐）</button>
+      <input class="grant-input" id="new-alias" placeholder="新实例别名（新增时必填）" maxlength="64">
+      <button type="button" class="btn secondary" id="add-instance">新增独立实例</button>
+    </div>
+    <div class="dialog-foot"><button type="button" class="btn secondary" id="reconnect-cancel">取消</button></div>
+  </dialog>
   <!-- 文件夹授权弹窗 -->
   <dialog id="picker-dialog" closedby="any" aria-labelledby="picker-title">
     <div class="dialog-head">
@@ -1306,7 +1347,7 @@
       { id: "codex", label: "Codex", mono: "Cx" },
       { id: "claude", label: "Claude Code", mono: "Cl" },
       { id: "grok", label: "Grok", mono: "Gk" },
-      { id: "agy", label: "agy", mono: "Ag" },
+      { id: "agy", label: "Antigravity", mono: "Ag" },
       { id: "gemini", label: "Gemini", mono: "Gm" },
       { id: "opencode", label: "OpenCode", mono: "Oc" },
       { id: "pi", label: "Pi", mono: "Pi" },
@@ -1419,7 +1460,7 @@
     }
 
     function anyDialogOpen() {
-      return [$("picker-dialog"), $("quit-dialog"), $("update-dialog"), $("conflict")].some((d) => d && d.open);
+      return !!document.querySelector("dialog[open]");
     }
 
     function enableBackdropClose(dialog, onCancel) {
@@ -1591,6 +1632,266 @@
       }
     }
 
+    const diagnosis = {
+      auth_required: "尚未登录，请在这台电脑完成登录。",
+      binary_missing: "找不到助手程序，请确认已安装并允许从终端启动。",
+      dir_unauthorized: "项目目录不存在或授权已撤销，请检查文件权限。",
+      process_crashed: "助手已意外退出，请重新启动。",
+      quota_exceeded: "可用额度不足，请检查账号或稍后重试。",
+      turn_timeout: "助手响应超时，请稍后重试。",
+      busy_external: "另一个程序正在使用会话，请稍后重试。"
+    };
+    function element(tag, cls, text) {
+      const node = document.createElement(tag);
+      node.className = cls;
+      if (text != null) node.textContent = text;
+      return node;
+    }
+    function smallButton(label, handler) {
+      const button = element("button", "btn secondary sm", label);
+      button.type = "button";
+      button.onclick = handler;
+      return button;
+    }
+    function diagnosticRow(item) {
+      const box = element("div", "actions");
+      const result = element("span", "hint", diagnosis[item.diagnostic]);
+      const probe = smallButton("健康检查", async () => {
+        probe.disabled = true;
+        result.textContent = "检查中…";
+        try {
+          const response = await fetch("/diagnose?adapterId=" + encodeURIComponent(item.adapterId), {
+            method: "POST", headers: writeHeaders()
+          });
+          const health = await response.json();
+          result.textContent = diagnosis[health.code] || (health.version ? "程序版本 " + health.version + "（未检查登录与额度）" : "暂时无法检查");
+        } catch { result.textContent = "服务暂时不可用"; }
+        finally { probe.disabled = false; }
+      });
+      box.append(result, probe);
+      const login = { claude: "claude auth login", codex: "codex login", gemini: "gemini",
+        agy: "agy", opencode: "opencode auth login", grok: "grok", deepseek: "dsh", qoder: "qodercli",
+        minimax: "mcode", kimi: "kimi login", pi: "pi" }[item.adapterId];
+      if (login && item.diagnostic === "auth_required") {
+        box.append(smallButton("复制登录命令", () => copyText(login, "已复制 " + login)));
+      }
+      return box;
+    }
+
+    const editErrors = {
+      invalid_spec: "检查项目别名、目录是否存在、目录是否重叠以及审批时限。",
+      invalid_name: "请使用不含路径的名称，最多 64 个字。",
+      project_id_reused: "项目编号冲突，请重新选择文件夹。",
+      rename_failed: "未能同步电脑名称，请检查网络与服务版本。",
+      approval_expired: "审批已结束或已在其他设备处理。",
+      jobs_busy: "定时任务忙，请稍后重试。",
+      instance_conflict: "该助手仍在线或名称重复，请检查后重试。"
+    };
+
+    async function applySetting(item, value) {
+      if (!LIVE) return false;
+      const key = item?.instanceKey || "";
+      const url = "/control?op=configure&instanceKey=" + encodeURIComponent(key);
+      try {
+        const res = await fetch(url, { method: "POST", headers: { ...writeHeaders(), "Content-Type": "application/json" },
+          body: JSON.stringify(value) });
+        if (res.status === 409) { askRefresh(); return false; }
+        const data = await res.json();
+        if (!res.ok || data.ok !== true) {
+          const msg = editErrors[data.error] || "没有完成操作，请检查网络和助手状态。";
+          if ($("grant-dialog").open) $("grant-error").textContent = msg;
+          else setBanner(msg, true);
+          return false;
+        }
+        setBanner("");
+        await loadLive(true);
+        return true;
+      } catch { setBanner("本机服务暂时不可用。", true); return false; }
+    }
+
+    let editing = null;
+    let editingRows = [];
+    let addingProject = false;
+    function grantCandidate(source) {
+      const conflict = editingRows.some(g => g.projectId === source.projectId);
+      return { projectId: conflict || !source.projectId ? "proj_" + crypto.randomUUID() : source.projectId,
+        alias: source.alias, hostDir: source.hostDir, accessMode: "readonly", isDefault: false,
+        detailPreview: "strict_summary", allowRemoteMemory: false, allowRemoteSkills: false,
+        allowAttachments: false, allowArtifacts: false, selected: false };
+    }
+    function openGrants(item) {
+      editing = item;
+      editingRows = item.grants.map(g => ({ ...g, selected: true }));
+      for (const agent of state.assistants) {
+        for (const g of agent.grants || []) {
+          if (!editingRows.some(row => row.hostDir === g.hostDir)) editingRows.push(grantCandidate(g));
+        }
+      }
+      $("grant-title").textContent = item.label + " · 项目授权";
+      $("grant-ttl").value = item.approvalTimeoutSecs || 180;
+      $("grant-error").textContent = "";
+      drawGrants();
+      $("grant-dialog").showModal();
+    }
+    function checkField(text, checked, update, radio = false) {
+      const input = document.createElement("input");
+      input.type = radio ? "radio" : "checkbox";
+      if (radio) input.name = "default-project";
+      input.checked = checked;
+      input.onchange = () => update(input.checked);
+      const label = element("label", "grant-field");
+      label.append(input, document.createTextNode(text));
+      return label;
+    }
+    function grantRow(g) {
+      const row = element("div", "grant-row");
+      const name = element("input", "grant-input");
+      name.value = g.alias;
+      name.maxLength = 64;
+      name.setAttribute("aria-label", "项目别名");
+      name.oninput = () => { g.alias = name.value; };
+      row.append(checkField("授权", g.selected, selected => {
+        g.selected = selected;
+        if (!selected) g.isDefault = false;
+        drawGrants();
+      }), name, element("div", "list-row-path", g.hostDir));
+      if (!g.selected) return row;
+      const flags = element("div", "actions");
+      flags.append(checkField("默认项目", g.isDefault, () => {
+        editingRows.forEach(row => { row.isDefault = row === g; });
+        drawGrants();
+      }, true));
+      const mode = element("select", "grant-input");
+      mode.setAttribute("aria-label", "访问权限");
+      mode.append(new Option("只读", "readonly"), new Option("操作需审批", "ask"));
+      mode.value = g.accessMode;
+      mode.onchange = () => { g.accessMode = mode.value; if (g.accessMode === "readonly") g.allowArtifacts = false; drawGrants(); };
+      flags.append(mode);
+      for (const [id, name] of [["allowAttachments", "接收附件"], ["allowArtifacts", "导出产物"],
+          ["allowRemoteMemory", "远程记忆"], ["allowRemoteSkills", "远程技能"]]) {
+        if (id === "allowArtifacts" && g.accessMode === "readonly") continue;
+        flags.append(checkField(name, g[id], on => {
+          g[id] = on;
+          if (id === "allowRemoteSkills") {
+            if (!on) g.allowUserSkills = false;
+            drawGrants();
+          }
+        }));
+      }
+      if (g.allowRemoteSkills) flags.append(checkField("包括用户级技能", !!g.allowUserSkills, on => { g.allowUserSkills = on; }));
+      flags.append(checkField("审批显示差异摘要", g.detailPreview === "safe_summary",
+        on => { g.detailPreview = on ? "safe_summary" : "strict_summary"; }));
+      row.append(flags);
+      return row;
+    }
+    function drawGrants() {
+      $("grant-rows").replaceChildren(...editingRows.map(grantRow));
+    }
+    $("grant-cancel").onclick = () => $("grant-dialog").close();
+    $("grant-add").onclick = () => {
+      addingProject = true;
+      openPicker(editing.instanceKey, false);
+      $("browse-use").textContent = "加入项目库";
+    };
+    $("grant-save").onclick = async () => {
+      const projects = editingRows.filter(g => g.selected).map(({ selected, ...g }) => ({ ...g, alias: g.alias.trim() }));
+      if (!projects.some(g => g.isDefault) || projects.some(g => !g.alias) || !$("grant-ttl").checkValidity()) {
+        $("grant-error").textContent = "请选一个默认项目、填写别名，并设置 60 至 600 秒的审批时限。";
+        return;
+      }
+      $("grant-save").disabled = true;
+      const ok = await applySetting(editing, { action: "projects", projects, approvalTimeoutSecs: Number($("grant-ttl").value) });
+      $("grant-save").disabled = false;
+      if (ok) { $("grant-dialog").close(); showToast("已保存授权，当前对话结束后刷新连接"); }
+    };
+
+    $("rename-device").onclick = async () => {
+      const name = prompt("电脑名称", state.computer);
+      if (name?.trim() && await applySetting(null, { action: "rename", machineLabel: name.trim() })) showToast("已同步电脑名称");
+    };
+    function reconnect(item) {
+      const dlg = $("reconnect-dialog");
+      $("reconnect-title").textContent = "重新连接 " + item.label;
+      $("reconnect-root").textContent = item.folder;
+      $("replace-instance").disabled = !!item.workerPid;
+      $("new-alias").value = "";
+      $("reconnect-cancel").onclick = () => dlg.close();
+      const submit = async choice => {
+        const alias = $("new-alias").value.trim();
+        if (choice === "add" && !alias) { $("new-alias").focus(); return; }
+        dlg.close();
+        if (await applySetting(item, { action: "reconnect", choice, alias })) showToast("已更新助手登记");
+      };
+      $("replace-instance").onclick = () => submit("replace");
+      $("add-instance").onclick = () => submit("add");
+      dlg.showModal();
+    }
+
+    function renderApprovals() {
+      const notices = [];
+      for (const item of state.assistants) {
+        const request = item.pendingApproval;
+        if (!request || request.expiresAtMs <= Date.now()) continue;
+        const row = element("div", "list-row");
+        const main = element("div", "list-row-main");
+        main.append(element("strong", "", item.label + " · 待审批"), element("div", "list-row-path", request.summary));
+        const preview = request.preview;
+        if (preview) {
+          const risk = ({ low: "低风险", medium: "中风险", high: "高风险" })[preview.riskLevel];
+          main.append(element("strong", "pill", risk || "请核对操作"));
+          if (preview.commandPreview !== request.summary) main.append(element("pre", "list-row-path", preview.commandPreview));
+          for (const path of preview.targetPaths) main.append(element("div", "list-row-path", path));
+          if (preview.diffSummary) {
+            const diff = element("details", "hint");
+            diff.append(element("summary", "", "查看差异摘要"), element("pre", "list-row-path", preview.diffSummary));
+            main.append(diff);
+          }
+        }
+        const timer = element("span", "hint");
+        timer.dataset.expires = request.expiresAtMs;
+        main.append(timer);
+        const actions = element("div", "actions");
+        for (const option of request.options) {
+          actions.append(smallButton(option.kind === "allow_once" ? "允许一次" : "拒绝", async () => {
+            actions.querySelectorAll("button").forEach(button => { button.disabled = true; });
+            if (await applySetting(item, { action: "answer", permRequestId: request.permRequestId, optionId: option.optionId })) {
+              row.remove();
+            } else { await loadLive(true); }
+          }));
+        }
+        row.append(main, actions);
+        notices.push(row);
+      }
+      $("approvals").replaceChildren(...notices);
+      tickApprovals();
+    }
+    function tickApprovals() {
+      document.querySelectorAll("[data-expires]").forEach(timer => {
+        const left = Math.ceil((Number(timer.dataset.expires) - Date.now()) / 1000);
+        if (left <= 0) timer.closest(".list-row").remove();
+        else timer.textContent = "剩余 " + left + " 秒";
+      });
+    }
+
+    function scheduleText(time) {
+      if (time.kind === "once_at") return new Date(time.atMs).toLocaleString();
+      if (time.kind === "fixed_interval") return "每 " + time.everyMs / 60000 + " 分钟";
+      const prefix = time.kind === "daily" ? "每天" : "每周" + "一二三四五六日"[time.weekday - 1];
+      return prefix + " " + String(time.hour).padStart(2, "0") + ":" + String(time.minute).padStart(2, "0") + " " + time.timezone;
+    }
+    function taskHistory(task) {
+      const detail = element("div", "stack");
+      detail.append(element("div", "hint", "只读 · " + task.alias + " · " + scheduleText(task.time) + " · 余 " + task.remaining + " 次"));
+      detail.append(element("div", "list-row-path", task.instruction));
+      if (task.nextAtMs) detail.append(element("span", "hint", "下次执行 " + new Date(task.nextAtMs).toLocaleString()));
+      if (task.run === "review") detail.append(element("span", "failure-box", "上次执行中断，请核查结果。"));
+      for (const log of task.logs || []) {
+        const line = new Date(log.time).toLocaleString() + " · " + log.summary;
+        detail.append(element("span", log.kind === "failed" ? "failure-box" : "hint", line));
+      }
+      return detail;
+    }
+
     function renderAssistants() {
       $("agents-empty").hidden = state.assistants.length > 0;
       $("assistants").replaceChildren(...state.assistants.map((item) => {
@@ -1643,6 +1944,7 @@
         folder.append(folderSvg(), document.createTextNode(item.folder || "尚未授权工作文件夹"));
 
         card.append(head, folder);
+        if (LIVE) card.append(diagnosticRow(item));
 
         if (item.lastFailure) {
           const fail = document.createElement("div");
@@ -1651,6 +1953,12 @@
           card.append(fail);
         }
 
+        card.append(assistantFooter(item));
+        return card;
+      }));
+    }
+
+    function assistantFooter(item) {
         const foot = document.createElement("div");
         foot.className = "assistant-foot";
 
@@ -1673,8 +1981,9 @@
         pick.type = "button";
         pick.className = "btn outline sm";
         pick.disabled = state.disconnected;
-        pick.textContent = item.folder ? "更改文件夹" : "选择文件夹";
-        pick.onclick = () => openPicker(item.instanceKey || item.adapterId, true);
+        pick.textContent = item.grants ? "项目授权" : item.folder ? "更改文件夹" : "选择文件夹";
+        if (item.grants) pick.onclick = () => openGrants(item);
+        else pick.onclick = () => openPicker(item.instanceKey || item.adapterId, true);
         actions.append(pick);
 
         if (LIVE && item.instanceKey) {
@@ -1688,9 +1997,7 @@
         }
 
         foot.append(caps, actions);
-        card.append(foot);
-        return card;
-      }));
+        return foot;
     }
 
     function renderFiles() {
@@ -1706,7 +2013,8 @@
         title.textContent = item.label;
         const path = document.createElement("div");
         path.className = "list-row-path";
-        path.textContent = item.folder || "尚未授权文件夹";
+        path.textContent = item.grants?.map(g => g.alias + (g.isDefault ? "（默认）" : "") + " · " + (g.accessMode === "readonly" ? "只读" : "需审批") + " · " + g.hostDir).join("\n") || item.folder || "尚未授权文件夹";
+        path.style.whiteSpace = "pre-wrap";
         main.append(title, path);
 
         const actions = document.createElement("div");
@@ -1722,8 +2030,9 @@
         const changeBtn = document.createElement("button");
         changeBtn.type = "button";
         changeBtn.className = "btn outline sm";
-        changeBtn.textContent = "更改文件夹";
-        changeBtn.onclick = () => openPicker(item.instanceKey || item.adapterId, false);
+        changeBtn.textContent = item.grants ? "管理项目" : "更改文件夹";
+        changeBtn.onclick = () => item.grants ? openGrants(item) : openPicker(item.instanceKey || item.adapterId, false);
+        if (item.grants && item.instanceKey) actions.append(smallButton("重新连接", () => reconnect(item)));
         actions.append(changeBtn);
 
         row.append(main, actions);
@@ -1799,6 +2108,8 @@
         ? "后台持续运行会在你确认后生效。开放范围只包括你开启的助手和各自授权的文件夹。退出请用顶部按钮或菜单栏里的退出。"
         : "仅本次运行不会安装后台服务。关掉窗口后手机将无法继续使用这台电脑上的助手。";
       renderHeaderAndMetrics();
+      renderApprovals();
+      $("rename-device").hidden = !LIVE || !state.bound;
       renderAssistants();
       renderFiles();
       renderStatus();
@@ -1868,6 +2179,7 @@
     }
 
     function openPicker(adapterId, enableAfter) {
+      $("browse-use").textContent = "授权这个文件夹";
       enableAfterPick = !!enableAfter;
       pickingFor = adapterId;
       const target = assistantById(adapterId);
@@ -1878,6 +2190,7 @@
     }
 
     function cancelPicker() {
+      addingProject = false;
       if (enableAfterPick) {
         const item = assistantById(pickingFor);
         if (item) item.enabled = false;
@@ -1981,6 +2294,11 @@
       if (LIVE && enabled && !state.bound) {
         if (!item.folder) { openPicker(item.adapterId, true); return; }
         await startBindAndEnable(item);
+        return;
+      }
+      if (LIVE && item.instanceKey && item.grants) {
+        const ok = await applySetting(item, { action: "toggle", adapterId: item.adapterId, enabled });
+        if (!ok) await loadLive(true);
         return;
       }
       item.enabled = enabled;
@@ -2182,6 +2500,21 @@
       state.actualState = snap.actualState;
       state.generation = snap.generation;
 
+      fillAssistantRows(snap);
+      render();
+      if (!initialViewLoaded) {
+        initialViewLoaded = true;
+        const pending = Object.keys(snap.pendingDrafts || {});
+        if (pending.length && !state.assistants.some(a => a.pendingApproval)) {
+          selectedJobKey = pending[0];
+          showView("tasks");
+          void loadJobs();
+        }
+      } else if ($("view-tasks").classList.contains("on")) void loadJobs();
+    }
+
+    let initialViewLoaded = false;
+    function fillAssistantRows(snap) {
       const projects = snap.projects || {};
       const instances = Array.isArray(snap.instances) ? snap.instances : [];
       state.instances = instances;
@@ -2192,7 +2525,9 @@
         rows.push({
           adapterId,
           instanceKey: item.instanceKey || "",
-          label: labelFor(adapterId) + (item.instanceKey ? " · " + item.instanceKey : ""),
+          label: item.assistantAlias || labelFor(adapterId),
+          grants: item.grants, approvalTimeoutSecs: item.approvalTimeoutSecs, diagnostic: item.diagnostic,
+          pendingApproval: item.pendingApproval, workerPid: item.workerPid,
           enabled: item.enabled !== false,
           folder: projects[item.instanceKey] || projects[""] || "",
           history: false, files: true, tasks: true,
@@ -2200,7 +2535,7 @@
           actualState: item.actualState,
           generation: item.generation,
           paused: !!item.paused,
-          lastFailure: item.lastFailure || item.blocked || ""
+          lastFailure: item.lastFailure ? (diagnosis[item.lastFailure] || "启动失败，请运行健康检查。") : ""
         });
       }
       for (const agent of discovered) {
@@ -2220,7 +2555,6 @@
       }
       state.assistants = rows;
       state.firstRun = instances.length === 0 && !snap.bound && sessionStorage.getItem("atlink-mode") == null;
-      render();
     }
 
     async function loadJobs() {
@@ -2254,32 +2588,35 @@
       title.textContent = task.title || task.id;
       const phase = document.createElement("div");
       phase.className = "hint";
-      phase.textContent = task.phase || "等待调度";
-      main.append(title, phase);
+      phase.textContent = ({ draft: "待审批", enabled: "运行中", paused: "已暂停", review: "待核查", exhausted: "已结束" })[task.phase] || "等待调度";
+      main.append(title, phase, taskHistory(task));
 
       const actions = document.createElement("div");
       actions.className = "actions";
       const enable = document.createElement("button");
       enable.type = "button";
       enable.className = "btn secondary sm";
-      enable.textContent = "启用";
+      enable.textContent = task.phase === "draft" ? "批准启用" : "启用";
       enable.onclick = () => jobWrite("enable", task, target);
       const pause = document.createElement("button");
       pause.type = "button";
       pause.className = "btn outline sm";
       pause.textContent = "暂停";
       pause.onclick = () => jobWrite("pause", task, target);
-      actions.append(enable, pause);
+      if (["draft", "paused"].includes(task.phase)) actions.append(enable);
+      if (task.phase === "enabled") actions.append(pause);
+      if (task.phase === "draft") actions.append(smallButton("驳回", () => jobWrite("reject", task, target)));
       li.append(main, actions);
       return li;
     }
 
     async function jobWrite(action, task, target) {
       const url = "/jobs/" + action + "/" + encodeURIComponent(task.id) + "/" + encodeURIComponent(task.revision)
-        + "?instanceKey=" + encodeURIComponent(target.instanceKey);
+        + "?instanceKey=" + encodeURIComponent(target.instanceKey) + "&projectId=" + encodeURIComponent(task.projectId);
       const res = await fetch(url, { method: "POST", headers: writeHeaders() });
       if (res.status === 409) { askRefresh(); return; }
-      showToast(action === "enable" ? "已启用定时任务" : "已暂停定时任务");
+      if (!res.ok) { showToast("状态已变化，请重新检查任务与项目权限。"); await loadJobs(); return; }
+      showToast(action === "enable" ? "已启用定时任务" : action === "reject" ? "已驳回草稿" : "已暂停定时任务");
       await loadJobs();
     }
 
@@ -2351,6 +2688,19 @@
     $("picker-dialog").addEventListener("cancel", () => cancelPicker());
     $("browse-use").onclick = () => {
       const item = assistantById(pickingFor);
+      if (addingProject) {
+        addingProject = false;
+        $("picker-dialog").close();
+        let g = editingRows.find(g => g.hostDir === browsePath);
+        if (!g) {
+          const alias = browsePath.split(/[\\/]/).filter(Boolean).pop() || "新项目";
+          g = grantCandidate({ alias, hostDir: browsePath });
+          editingRows.push(g);
+        }
+        g.selected = true;
+        drawGrants();
+        return;
+      }
       if (item) item.folder = browsePath;
       $("picker-dialog").close("confirm");
       enableAfterPick = false;
@@ -2406,6 +2756,7 @@
     };
 
     if (LIVE) {
+      setInterval(tickApprovals, 1000);
       void loadLive(true);
       void refreshBindStatus();
       setInterval(() => {

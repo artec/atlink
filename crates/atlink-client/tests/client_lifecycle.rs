@@ -75,6 +75,7 @@ impl AgentBackend for EchoBackend {
         if params["foreign"] == true {
             emit_event(TurnStreamEvent::SessionUpdate(json!({"sessionId":"other"})));
             let _ = _request_permission(atlink_client::BackendPermissionRequest {
+                raw_input: None,
                 perm_request_id: None,
                 session_id: "other".into(),
                 tool_call_id: "tc".into(),

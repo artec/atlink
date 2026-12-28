@@ -8,3 +8,4 @@ spec/vectors/*.json text eol=lf
 *.toml text eol=lf
 *.sh text eol=lf
 *.ps1 text eol=lf
+docs/todo/w00-contracts/*.json text eol=lf

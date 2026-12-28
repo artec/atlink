@@ -21,6 +21,8 @@ pub enum TurnStreamEvent {
 /// 后端发出的权限审批请求草稿（由 `atlink-client` 剥离 `allow_always` 并签 `hostSigBase64`）。
 #[derive(Debug, Clone)]
 pub struct BackendPermissionRequest {
+    /// 仅供本机提取白名单字段，不直接序列化。
+    pub raw_input: Option<Value>,
     /// 可选的调用方指定审批 ID（缺省 `None` 时由 `atlink-client` 自动生成；
     /// 供 `CLAT` 等宿主机与本地审批表共用同一 ID 实现双面首答即赢单飞仲裁）。
     pub perm_request_id: Option<String>,
@@ -37,6 +39,9 @@ pub type PermissionRequester<'a> =
 
 /// 跨线程取消句柄，供 WS 读线程在 Worker 执行 `run_prompt` 期间立即下发 `session/cancel`。
 pub trait CancelHandle: Send + Sync {
+    fn steer_turn(&self, _params: Value) -> Result<Value, ClientError> {
+        unsupported()
+    }
     /// 取消指定会话当前活跃回合。
     fn cancel_session(&self, session_id: &str);
 }
@@ -50,6 +55,31 @@ impl CancelHandle for NoopCancelHandle {
 
 /// 通用 Agent 后端 trait（严禁按 Agent 名称做协议分支，全部能力通过 `initialize` 协商）。
 pub trait AgentBackend: Send {
+    /// 受限回合只能进入独立只读执行器，未提供实现时禁止回退至普通会话。
+    fn run_readonly(
+        &mut self,
+        _project: &str,
+        _session: &str,
+        _text: &str,
+        _emit: &mut dyn FnMut(TurnStreamEvent),
+    ) -> Result<String, ClientError> {
+        Err(ClientError::Backend("readonly_unavailable".into()))
+    }
+
+    fn session_controls(
+        &mut self,
+        _project_id: &str,
+        _session_id: &str,
+    ) -> Result<Value, ClientError> {
+        unsupported()
+    }
+    fn set_session_control(&mut self, _params: Value) -> Result<Value, ClientError> {
+        unsupported()
+    }
+    fn steer_turn(&self, params: Value) -> Result<Value, ClientError> {
+        self.cancel_handle().steer_turn(params)
+    }
+
     fn control_handle(&self) -> Option<Arc<dyn ControlHandle>> {
         None
     }
@@ -90,6 +120,17 @@ pub trait AgentBackend: Send {
 
 /// 非推理控制入口，部署者仅在具备对应权威状态时实现。
 pub trait ControlHandle: Send + Sync {
+    /// 仅本机配置可以放行，忽略子进程或远端提交的同名字段。
+    fn allow_detail_preview(&self, _perm: &str) -> bool {
+        false
+    }
+    /// 文件回传须独立协商附件能力，不能从定时任务能力推断。
+    fn attachments_connected(
+        &self,
+        _connection: atlink_core::wire::ext::ScheduleConnection,
+        _guard: ConnectionGuard,
+    ) {
+    }
     /// 只在任务与动态发布均协商成功后通知调度宿主。连接失效后不得再启动工作。
     fn schedule_connected(
         &self,
@@ -178,4 +219,16 @@ impl ScheduleAuthority {
         !self.closed.load(std::sync::atomic::Ordering::Acquire)
             && crate::transport::worker::now_epoch_ms() < self.expires_at_ms
     }
+}
+
+fn unsupported() -> Result<Value, ClientError> {
+    Err(ClientError::Backend("unsupported_capability".into()))
+}
+
+thread_local! {
+    pub(crate) static REASON: std::cell::RefCell<Option<String>>=const{std::cell::RefCell::new(None)};
+}
+/// 拒绝说明只在正在等待的后端线程消费一次，绝不作为授权依据。
+pub fn take_rejection_reason() -> Option<String> {
+    REASON.take()
 }

@@ -483,3 +483,28 @@ function ensureNonNegInt(name: string, value: number): void {
     throw new Error(`签名字段 ${name} 必须为非负安全整数`);
   }
 }
+
+export type PermissionPreview = {
+  actionKind: string;
+  riskLevel: string;
+  commandPreview: string;
+  targetPaths: string[];
+  diffSummary?: string;
+};
+
+/** 旧卡片沿用原摘要。新卡片按固定次序签入全部展示字段，避免对象键顺序差异。 */
+export function permissionSummaryBytes(summaryText: string, preview?: PermissionPreview): Uint8Array {
+  const text = preview === undefined ? summaryText : JSON.stringify([
+    summaryText, preview.actionKind, preview.riskLevel,
+    preview.commandPreview, preview.targetPaths, preview.diffSummary ?? null,
+  ]);
+  return new TextEncoder().encode(text);
+}
+
+/** 只对拒绝选项附言签名，保持旧审批原文兼容。 */
+export async function signRejectionReason(privateKey: CryptoKey, approval: string, reason: string) {
+  if (!reason || [...reason].length > 200 || /[\x00-\x1f\x7f-\x9f]/u.test(reason))
+    throw new Error("invalid_rejection_reason");
+  const payload = new TextEncoder().encode(`ATLINK-REJECT-REASON-V0\n${approval}\n${reason}`);
+  return encodeBase64(await signEd25519(privateKey,payload));
+}

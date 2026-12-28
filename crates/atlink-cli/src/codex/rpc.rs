@@ -1,13 +1,10 @@
 use super::*;
-use std::{
-    io::{BufRead, BufReader, Read, Write},
-    process::{Child, Command, Stdio},
-    sync::mpsc::{self, Receiver, RecvTimeoutError},
-    time::{Duration, Instant},
-};
+use crate::acp_runtime::process::{Process, message_error};
+use std::time::{Duration, Instant};
 
 pub(super) struct Rpc {
     transport: Transport,
+    pub usage: HashMap<String, Value>,
     id: u64,
     pub subscribed: std::collections::HashSet<String>,
 }
@@ -15,49 +12,6 @@ enum Transport {
     #[cfg(unix)]
     Shared(Box<tungstenite::WebSocket<std::os::unix::net::UnixStream>>),
     Private(Process),
-}
-struct Process {
-    child: Child,
-    inbox: Receiver<Value>,
-}
-impl Drop for Process {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-impl Process {
-    fn start(program: &str, args: &[String]) -> Result<Self> {
-        let mut child = Command::new(program)
-            .args(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()?;
-        let mut stdout = BufReader::new(child.stdout.take().ok_or_else(error)?);
-        let (tx, inbox) = mpsc::sync_channel(32);
-        std::thread::spawn(move || {
-            loop {
-                let mut line = Vec::new();
-                if stdout
-                    .by_ref()
-                    .take(32 * 1024 * 1024)
-                    .read_until(b'\n', &mut line)
-                    .is_err()
-                    || line.last() != Some(&b'\n')
-                {
-                    break;
-                }
-                let Ok(v) = serde_json::from_slice(&line) else {
-                    break;
-                };
-                if tx.send(v).is_err() {
-                    break;
-                }
-            }
-        });
-        Ok(Self { child, inbox })
-    }
 }
 #[cfg(unix)]
 pub(super) fn socket_path() -> Result<std::path::PathBuf> {
@@ -93,10 +47,11 @@ impl Rpc {
                 return Err(error());
             }
         } else {
-            Transport::Private(Process::start(program, args)?)
+            Transport::Private(Process::spawn(program, args, None)?)
         };
         let mut rpc = Self {
             transport,
+            usage: HashMap::new(),
             id: 0,
             subscribed: Default::default(),
         };
@@ -106,51 +61,39 @@ impl Rpc {
     }
     pub fn exited(&mut self) -> bool {
         match &mut self.transport {
-            Transport::Private(p) => !matches!(p.child.try_wait(), Ok(None)),
+            Transport::Private(p) => p.exited(),
             #[cfg(unix)]
             Transport::Shared(ws) => !ws.can_read() || !ws.can_write(),
         }
     }
     pub fn send(&mut self, v: Value) -> Result<()> {
-        let input = match &mut self.transport {
+        match &mut self.transport {
             #[cfg(unix)]
-            Transport::Shared(ws) => {
-                return ws
-                    .send(tungstenite::Message::text(v.to_string()))
-                    .map_err(|_| error());
-            }
-            Transport::Private(p) => p.child.stdin.as_mut().ok_or_else(error)?,
-        };
-        writeln!(input, "{v}")
-            .and_then(|_| input.flush())
-            .map_err(|_| error())
+            Transport::Shared(ws) => ws
+                .send(tungstenite::Message::text(v.to_string()))
+                .map_err(|_| error()),
+            Transport::Private(p) => p.send(v),
+        }
     }
     pub fn next(&mut self) -> Result<Option<Value>> {
-        let inbox = match &mut self.transport {
+        match &mut self.transport {
             #[cfg(unix)]
-            Transport::Shared(ws) => {
-                return match ws.read() {
-                    Ok(tungstenite::Message::Text(text)) => {
-                        serde_json::from_str(&text).map(Some).map_err(|_| error())
-                    }
-                    Ok(tungstenite::Message::Ping(_) | tungstenite::Message::Pong(_)) => Ok(None),
-                    Err(tungstenite::Error::Io(e))
-                        if matches!(
-                            e.kind(),
-                            std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
-                        ) =>
-                    {
-                        Ok(None)
-                    }
-                    _ => Err(error()),
-                };
-            }
-            Transport::Private(p) => &p.inbox,
-        };
-        match inbox.recv_timeout(Duration::from_millis(200)) {
-            Ok(v) => Ok(Some(v)),
-            Err(RecvTimeoutError::Timeout) => Ok(None),
-            Err(_) => Err(error()),
+            Transport::Shared(ws) => match ws.read() {
+                Ok(tungstenite::Message::Text(text)) => {
+                    serde_json::from_str(&text).map(Some).map_err(|_| error())
+                }
+                Ok(tungstenite::Message::Ping(_) | tungstenite::Message::Pong(_)) => Ok(None),
+                Err(tungstenite::Error::Io(e))
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                    ) =>
+                {
+                    Ok(None)
+                }
+                _ => Err(error()),
+            },
+            Transport::Private(p) => p.next(),
         }
     }
     pub fn reject(&mut self, v: &Value) -> Result<()> {
@@ -166,7 +109,10 @@ impl Rpc {
         while start.elapsed() < Duration::from_secs(10) {
             let Some(v) = self.next()? else { continue };
             if v.get("method").is_none() && v["id"] == self.id {
-                return v.get("result").cloned().ok_or_else(error);
+                return v
+                    .get("result")
+                    .cloned()
+                    .ok_or_else(|| message_error(&v["error"]));
             }
             self.reject(&v)?;
         }

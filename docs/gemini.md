@@ -1,5 +1,7 @@
 # 把 Gemini CLI 接到我的艾特
 
+> 使用开发版常驻服务时，参阅[多项目授权、审批与升级说明](upgrade-0.4.0.md)。
+
 先在电脑上安装 Gemini CLI 并完成登录，确认终端能运行 `gemini --version`。本版以 Gemini CLI `0.74.1` 为验证基线。
 
 Gemini CLI 原生支持 Agent Client Protocol（ACP），ATLink 通过专属 stdio 后端连接 `gemini --acp`。

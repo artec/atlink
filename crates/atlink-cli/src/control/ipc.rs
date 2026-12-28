@@ -140,7 +140,7 @@ mod unix {
             let path = ipc_socket_path(config_root)?;
             let mut stream = UnixStream::connect(&path)
                 .map_err(|e| ControlError::new("ipc_connect", e.to_string()))?;
-            let read_timeout = if req.op == ControlOp::Update {
+            let read_timeout = if matches!(req.op, ControlOp::Update | ControlOp::Configure) {
                 super::IPC_UPDATE_READ_TIMEOUT
             } else {
                 super::IPC_READ_TIMEOUT

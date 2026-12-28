@@ -4,7 +4,9 @@ use crate::agent_jobs::{self, FollowupCancel, JobKind};
 use atlink_core::wire::ext::{
     CAP_ACTIVITY_PUBLISH, CAP_ATTACHMENTS, CAP_BRIEFINGS_FOLLOWUP, CAP_SCHEDULES_DRAFT,
 };
+mod controls;
 mod history;
+use crate::acp_runtime::native::Selection;
 mod rpc;
 mod runner;
 mod turn;
@@ -97,7 +99,10 @@ impl Config {
     }
 }
 #[derive(Default)]
-struct Cancel(Mutex<Option<(String, bool)>>);
+struct Cancel(
+    Mutex<Option<(String, bool)>>,
+    crate::acp_runtime::steer::Steering,
+);
 impl Cancel {
     fn stopped(&self) -> bool {
         self.0
@@ -108,6 +113,13 @@ impl Cancel {
     }
 }
 impl CancelHandle for Cancel {
+    fn steer_turn(&self, params: Value) -> Result<Value> {
+        if self.stopped() {
+            return Err(ClientError::Backend("cancelled".into()));
+        }
+        self.1.submit(params)
+    }
+
     fn cancel_session(&self, id: &str) {
         if let Some((sid, flag)) = &mut *self.0.lock().unwrap()
             && sid == id
@@ -132,6 +144,8 @@ pub struct CodexBackend {
     rpc: Option<Rpc>,
     routes: HashMap<String, String>,
     selected: HashMap<String, String>,
+    settings: HashMap<String, Selection>,
+    catalog: Option<crate::acp_runtime::native::Catalog>,
     cancel: Arc<Cancel>,
 }
 impl CodexBackend {
@@ -164,6 +178,8 @@ impl CodexBackend {
             rpc: None,
             routes: HashMap::new(),
             selected: HashMap::new(),
+            settings: HashMap::new(),
+            catalog: Default::default(),
             cancel: Arc::default(),
         })
     }
@@ -251,10 +267,22 @@ impl AgentBackend for CodexBackend {
         self.rpc()?;
         Ok(
             json!({"protocolVersion":1,"agentInfo":crate::registry::DedicatedId::Codex.agent_info(),
- "agentCapabilities":{"loadSession":true,"_meta":{CAP_DELIVERY_FINALIZED:true,CAP_FRAME_CHUNK:true,CAP_SESSION_RESUME:true,CAP_PROJECTS_LIST:true,CAP_SESSIONS_LIST:true,CAP_SESSION_HISTORY:self.cfg.history,
+ "agentCapabilities":{"loadSession":true,"_meta":{(atlink_core::wire::ext::CAP_TURN_STEER):true,(atlink_core::wire::ext::CAP_SESSION_CONTROLS):true,CAP_DELIVERY_FINALIZED:true,CAP_FRAME_CHUNK:true,CAP_SESSION_RESUME:true,CAP_PROJECTS_LIST:true,CAP_SESSIONS_LIST:true,CAP_SESSION_HISTORY:self.cfg.history,
  CAP_ATTACHMENTS:self.cfg.jobs.is_some(),CAP_ACTIVITY_PUBLISH:self.cfg.jobs.is_some(),
  CAP_SCHEDULES_DRAFT:self.cfg.jobs.is_some(),CAP_BRIEFINGS_FOLLOWUP:self.cfg.jobs.is_some()}}}),
         )
+    }
+    fn session_controls(&mut self, project_id: &str, session_id: &str) -> Result<Value> {
+        self.controls(project_id, session_id)
+    }
+    fn set_session_control(&mut self, params: Value) -> Result<Value> {
+        let p: atlink_core::wire::ext::SetSessionControl = serde_json::from_value(params)?;
+        let snapshot = self.controls(&p.project_id, &p.session_id)?;
+        self.settings
+            .get_mut(&p.session_id)
+            .ok_or_else(error)?
+            .set(&p, &snapshot)?;
+        self.controls(&p.project_id, &p.session_id)
     }
     fn control_handle(&self) -> Option<Arc<dyn ControlHandle>> {
         self.cfg
@@ -325,6 +353,20 @@ impl AgentBackend for CodexBackend {
         }
         Ok(Some(sessions))
     }
+    fn run_readonly(
+        &mut self,
+        project: &str,
+        session: &str,
+        text: &str,
+        emit: &mut dyn FnMut(TurnStreamEvent),
+    ) -> std::result::Result<String, ClientError> {
+        let jobs = self
+            .cfg
+            .jobs
+            .as_ref()
+            .ok_or_else(|| ClientError::Backend("readonly_unavailable".into()))?;
+        jobs.run_readonly(project, session, text, self.cancel.as_ref(), emit)
+    }
     fn run_prompt(
         &mut self,
         p: Value,
@@ -341,8 +383,10 @@ impl AgentBackend for CodexBackend {
         *cancel.0.lock().unwrap() = Some((id.into(), false));
         let jobs = self.cfg.jobs.clone();
         let allow_loopback = self.cfg.allow_loopback;
+        let settings = self.settings.get(id).cloned().unwrap_or_default();
         let result = self.rpc().and_then(|rpc| {
             let mut params = turn::input(&p)?;
+            settings.codex(&mut params);
             resume(rpc, id, &cwd)?;
             let _file = if let Some(offer) = p["_meta"].get(CAP_ATTACHMENTS) {
                 Some(files::receive(
@@ -356,7 +400,14 @@ impl AgentBackend for CodexBackend {
             } else {
                 None
             };
-            turn::run(rpc, params, || cancel.stopped(), emit, permission)
+            turn::run(
+                rpc,
+                params,
+                &cancel.1,
+                || cancel.stopped(),
+                emit,
+                permission,
+            )
         });
         *cancel.0.lock().unwrap() = None;
         // 首轮即使被中断，也可能已经落盘，后续历史应由 app-server 判断。

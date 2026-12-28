@@ -202,7 +202,7 @@ const ADAPTERS: &[AdapterDef] = &[
     },
     AdapterDef {
         id: "agy",
-        label: "agy",
+        label: "Antigravity",
         command: "agy",
         detect_args: &["acp"],
         hidden_when_present: None,
@@ -533,6 +533,11 @@ pub struct ConstructRequest<'a> {
     pub allow_loopback: bool,
 }
 
+/// 仅由持有实例账本排他锁的工作进程在启动时调用。
+pub fn cleanup_attachment_cache(dir: &std::path::Path) {
+    crate::acp_runtime::files::cleanup(dir);
+}
+
 pub fn construct_backend(request: ConstructRequest<'_>) -> Result<Box<dyn AgentBackend>, String> {
     match resolve_run(request.command, request.args) {
         RunBackend::Dedicated(id) => construct_dedicated(id, request),
@@ -542,7 +547,7 @@ pub fn construct_backend(request: ConstructRequest<'_>) -> Result<Box<dyn AgentB
 
 fn construct_generic(request: ConstructRequest<'_>) -> Result<Box<dyn AgentBackend>, String> {
     crate::stdio_acp::StdioAcpBackend::spawn(request.command, request.args, true)
-        .map(|backend| Box::new(backend) as Box<dyn AgentBackend>)
+        .map(|backend| Box::new(backend.with_projects(request.projects)) as Box<dyn AgentBackend>)
         .map_err(|e| e.to_string())
 }
 
@@ -800,7 +805,7 @@ mod tests {
         },
         DetectCase {
             id: "agy",
-            label: "agy",
+            label: "Antigravity",
             command: "agy",
             args: &["acp"],
             dedicated: true,

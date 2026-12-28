@@ -1,10 +1,12 @@
 //! Claude Code 原生 CLI。每次调用显式指定项目与 UUID，禁止隐式续接最近一次会话。
+mod controls;
 mod history;
+use crate::acp_runtime::native::Selection;
 #[cfg(test)]
 mod tests;
 mod turn;
+use crate::acp_runtime::files;
 use crate::agent_jobs::{self, FollowupCancel, JobKind};
-use crate::grok::files;
 use atlink_client::{
     AgentBackend, CancelHandle, ClientError, PermissionRequester, TurnStreamEvent,
     backend::{ControlHandle, ScheduleAuthority},
@@ -134,6 +136,8 @@ pub struct ClaudeBackend {
     cfg: Arc<Config>,
     routes: HashMap<String, String>,
     selected: HashMap<String, String>,
+    settings: HashMap<String, Selection>,
+    catalog: HashMap<String, crate::acp_runtime::native::Catalog>,
 
     cancel: Arc<Cancel>,
 }
@@ -175,6 +179,8 @@ impl ClaudeBackend {
             }),
             routes: HashMap::new(),
             selected: HashMap::new(),
+            settings: HashMap::new(),
+            catalog: Default::default(),
             cancel: Arc::default(),
         })
     }
@@ -225,10 +231,22 @@ impl AgentBackend for ClaudeBackend {
         }
         Ok(
             json!({"protocolVersion":1,"agentInfo":crate::registry::DedicatedId::Claude.agent_info(),
- "agentCapabilities":{"loadSession":true,"_meta":{CAP_DELIVERY_FINALIZED:true,CAP_FRAME_CHUNK:true,CAP_SESSION_RESUME:true,CAP_PROJECTS_LIST:true,CAP_SESSIONS_LIST:true,CAP_SESSION_HISTORY:self.cfg.history,
+ "agentCapabilities":{"loadSession":true,"_meta":{(atlink_core::wire::ext::CAP_SESSION_CONTROLS):true,CAP_DELIVERY_FINALIZED:true,CAP_FRAME_CHUNK:true,CAP_SESSION_RESUME:true,CAP_PROJECTS_LIST:true,CAP_SESSIONS_LIST:true,CAP_SESSION_HISTORY:self.cfg.history,
  CAP_ATTACHMENTS:self.cfg.jobs.is_some(),CAP_ACTIVITY_PUBLISH:self.cfg.jobs.is_some(),
  CAP_SCHEDULES_DRAFT:self.cfg.jobs.is_some(),CAP_BRIEFINGS_FOLLOWUP:self.cfg.jobs.is_some()}}}),
         )
+    }
+    fn session_controls(&mut self, project_id: &str, session_id: &str) -> Result<Value> {
+        self.controls(project_id, session_id)
+    }
+    fn set_session_control(&mut self, params: Value) -> Result<Value> {
+        let p: atlink_core::wire::ext::SetSessionControl = serde_json::from_value(params)?;
+        let snapshot = self.controls(&p.project_id, &p.session_id)?;
+        self.settings
+            .get_mut(&p.session_id)
+            .ok_or_else(error)?
+            .set(&p, &snapshot)?;
+        self.controls(&p.project_id, &p.session_id)
     }
     fn control_handle(&self) -> Option<Arc<dyn ControlHandle>> {
         self.cfg
@@ -288,6 +306,20 @@ impl AgentBackend for ClaudeBackend {
         }
         Ok(Some(sessions))
     }
+    fn run_readonly(
+        &mut self,
+        project: &str,
+        session: &str,
+        text: &str,
+        emit: &mut dyn FnMut(TurnStreamEvent),
+    ) -> std::result::Result<String, ClientError> {
+        let jobs = self
+            .cfg
+            .jobs
+            .as_ref()
+            .ok_or_else(|| ClientError::Backend("readonly_unavailable".into()))?;
+        jobs.run_readonly(project, session, text, self.cancel.as_ref(), emit)
+    }
     fn run_prompt(
         &mut self,
         mut p: Value,
@@ -305,9 +337,10 @@ impl AgentBackend for ClaudeBackend {
         }
         let cwd = self.routes.get(&id).ok_or_else(error)?;
         self.cancel.begin(&id);
+        let options = self.settings.get(&id).cloned().unwrap_or_default();
         let result = self
             .cfg
-            .prompt(&id, cwd, &mut p, &self.cancel, emit, permission);
+            .prompt((&id, cwd), &mut p, &self.cancel, options, emit, permission);
         self.cancel.end();
         result
     }
@@ -343,25 +376,19 @@ impl Config {
     }
     fn prompt(
         &self,
-        id: &str,
-        cwd: &str,
+        target: (&str, &str),
         p: &mut Value,
         cancel: &Cancel,
+        options: Selection,
         emit: &mut dyn FnMut(TurnStreamEvent),
         permission: PermissionRequester<'_>,
     ) -> Result<String> {
+        let (id, cwd) = target;
         let first = self.fresh(id, cwd);
         if cancel.stopped() || self.allowed(cwd)? != cwd {
             return Err(error());
         }
-        let blocks = p["prompt"].as_array().ok_or_else(error)?;
-        if blocks.is_empty()
-            || blocks
-                .iter()
-                .any(|b| b["type"] != "text" || field(b, "text").is_err())
-        {
-            return Err(error());
-        }
+        p["prompt"] = Value::Array(files::prompt_blocks(p)?);
         let delivery = field(&p["_meta"], "cn.at/deliveryId")
             .or_else(|_| field(p, "deliveryId"))
             .ok()
@@ -393,6 +420,7 @@ impl Config {
             id,
             first,
             readonly: false,
+            options,
             uid,
             content: turn::input(p)?,
         };

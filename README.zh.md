@@ -4,7 +4,7 @@
 
 面向本机 AI Agent 的开放反向拨号 ACP 协议、Sans-I/O Rust 协议核心、阻塞本机客户端与通用桥接 CLI。
 
-## ATLink 0.3.3
+## ATLink 0.3.4
 
 0.3.x 新增单用户多助手常驻服务（独立子进程隔离与设备登记）、全新深浅色本机管理界面（`127.0.0.1:9527`，导航栏滚动贴顶）、macOS 与 Windows 原生系统托盘与「登录时启动」真实开关、旧版 `0.2.x` 状态目录迁移，以及基于内置 Ed25519 生产信任根的一键在线更新（签名清单 `latest.json` 与四平台二进制包托管于 CDN，并自动回退 npmjs，所有下载字节严格按签名清单 SHA-256 校验）。
 
@@ -12,7 +12,7 @@ ATLink 0.3.3 新增 macOS/Linux 与 Windows 一键安装脚本、稳定 `ATLink.
 
 Codex、Claude Code、Grok、Antigravity（`agy`）、Gemini CLI、OpenCode、Pi、DeepSeek、Qoder、MiniMax 和 Kimi 的专属适配器支持选择项目与会话、按需读取历史问答、传送附件、运行定时任务和生成简报。客户端加强了会话与轮次校验，自动撤销过期审批，并在重连补交回复时核对回执。
 
-> 当前版本：**0.3.3**（根 Cargo.toml、Cargo.lock 与五个 npm 包版本一致）。平台说明：macOS Apple Silicon 已完成全链路实测；Windows x64、Linux x64、macOS Intel 真机常驻验收与扩展外部 Agent 长稳演练仍待补测。
+> 当前源码版本 **0.3.4**。[0.4.0 开发版指南](docs/upgrade-0.4.0.md)介绍多项目授权、助手能力、富审批和自托管升级。尚未发布，实机与发布验收待完成。
 
 - **协议**仍为 ATLink v0。通用 ACP 桥接器要求会话更新携带正确的 `sessionId`，提问结束时须返回非空的 `stopReason`。
 - **Rust 接入**直接构造 `WorkerOutbound::PermissionRequest` 时，须传入 `expires_at_ms`，即审批截止时刻的 Unix 毫秒时间戳。解构时可读取该字段或用 `..` 忽略。

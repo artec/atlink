@@ -3,11 +3,19 @@
 //! 在线只来自该实例工作进程写出的 lifecycle/ready 事件，不把“已启动”当成在线。
 //! 无设备登记时保持 W04 单助手路径。本模块不安装真实 LaunchAgent。
 
+mod approvals;
 mod assistants;
 mod cli;
+mod health;
 mod host;
 mod ledger;
 mod pause;
+mod projects;
+pub use health::{diagnose, last_diagnostic};
+pub use spec::{load_instance_spec, load_worker_spec};
+pub fn pending_approval(dir: &std::path::Path) -> serde_json::Value {
+    approvals::snapshot(dir)
+}
 mod spec;
 mod status;
 mod supervise;
@@ -25,6 +33,7 @@ pub use cli::{
 };
 pub use host::{ServiceHost, ServiceOptions};
 pub use ledger::LedgerLock;
+pub use projects::{ProjectGrant, current_spec};
 pub use spec::WorkerSpec;
 pub use status::{WorkerStatus, read_worker_status};
 
