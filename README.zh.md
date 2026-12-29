@@ -4,15 +4,15 @@
 
 面向本机 AI Agent 的开放反向拨号 ACP 协议、Sans-I/O Rust 协议核心、阻塞本机客户端与通用桥接 CLI。
 
-## ATLink 0.3.4
+## ATLink 0.4.0
 
-0.3.x 新增单用户多助手常驻服务（独立子进程隔离与设备登记）、全新深浅色本机管理界面（`127.0.0.1:9527`，导航栏滚动贴顶）、macOS 与 Windows 原生系统托盘与「登录时启动」真实开关、旧版 `0.2.x` 状态目录迁移，以及基于内置 Ed25519 生产信任根的一键在线更新（签名清单 `latest.json` 与四平台二进制包托管于 CDN，并自动回退 npmjs，所有下载字节严格按签名清单 SHA-256 校验）。
+ATLink 0.4.0 在 0.3.x 常驻服务基础上新增单助手多项目工作空间授权与细粒度权限矩阵、8 个原生 ACP 适配器共享 `acp_runtime` 内核、结构化执行时间线、富审批卡片（脱敏预览与签名拒绝理由）、Git 变更摘要与 `atlink-exports/` 双向产物导出、会话控制与运行中流式纠偏（`_cn.at/steer`），以及统一宿主离开模式/项目记忆/技能库/只读连接器。
 
-ATLink 0.3.3 新增 macOS/Linux 与 Windows 一键安装脚本、稳定 `ATLink.app` / `ATLink.exe` 启动器布局、Windows Authenticode 代码签名与校验管线，以及后台定时更新检查（自动安装仍默认关闭）。
+0.3.x 引入了单用户多助手常驻服务（独立子进程隔离与设备登记）、全新深浅色本机管理界面（`127.0.0.1:9527`，导航栏滚动贴顶）、macOS 与 Windows 原生系统托盘与「登录时启动」真实开关、macOS/Linux 与 Windows 一键安装脚本与稳定 `ATLink.app` / `ATLink.exe` 启动器布局、Windows Authenticode 代码签名与校验管线、旧版 `0.2.x` 状态目录迁移，以及基于内置 Ed25519 生产信任根的一键在线更新（签名清单 `latest.json` 与四平台二进制包托管于 CDN 并自动回退 npmjs，所有下载字节严格按签名清单 SHA-256 校验，后台定时检查默认不自动安装）。
 
 Codex、Claude Code、Grok、Antigravity（`agy`）、Gemini CLI、OpenCode、Pi、DeepSeek、Qoder、MiniMax 和 Kimi 的专属适配器支持选择项目与会话、按需读取历史问答、传送附件、运行定时任务和生成简报。客户端加强了会话与轮次校验，自动撤销过期审批，并在重连补交回复时核对回执。
 
-> 当前源码版本 **0.3.4**。[0.4.0 开发版指南](docs/upgrade-0.4.0.md)介绍多项目授权、助手能力、富审批和自托管升级。尚未发布，实机与发布验收待完成。
+> 当前发布版本：**0.4.0**（已发布至 npmjs、GitHub Releases 与 CDN `latest.json`）。[0.4.0 接入与自托管指南](docs/upgrade-0.4.0.md)介绍多项目授权、助手能力、富审批和自托管部署。
 
 - **协议**仍为 ATLink v0。通用 ACP 桥接器要求会话更新携带正确的 `sessionId`，提问结束时须返回非空的 `stopReason`。
 - **Rust 接入**直接构造 `WorkerOutbound::PermissionRequest` 时，须传入 `expires_at_ms`，即审批截止时刻的 Unix 毫秒时间戳。解构时可读取该字段或用 `..` 忽略。
@@ -128,12 +128,17 @@ ATLink 是一个 MIT 许可的协议与工具链，用于在不开放入站端�
 ## 文档
 
 - [把电脑上的助手接到 my.at.cn](#把电脑上的助手接到-myatcn)
+- [ATLink 0.4.0 接入与自托管指南](docs/upgrade-0.4.0.md)
 - [ATLink v0 协议规范](spec/atlink-v0.md)
 - [可选动态与控制扩展](spec/activity-v0.md)
 - [Agent 接入指南 · 按需读取历史问答](spec/session-history-v0.md)
+- [可选设备登记扩展](spec/device-registry-v0.md)
+- [可选会话控制与纠偏扩展](spec/session-controls-v0.md)
 - [`short_sas` 跨语言测试向量](spec/vectors/short_sas_v0.json)
 - [Activity 扩展黄金向量](spec/vectors/activity_v0.json)
 - [Session History 扩展黄金向量](spec/vectors/session_history_v0.json)
+- [Device Registry 扩展黄金向量](spec/vectors/device_registry_v0.json)
+- [Session Controls 扩展黄金向量](spec/vectors/session_controls_v0.json)
 - [P0 冻结实测报告](spec/p0-freeze-report.md)
 - [Web 工具包 README](packages/atlink-web/README.md)
 
@@ -180,7 +185,7 @@ atlink run --state-dir ~/.atlink --project demo=/path/to/project -- <agent-cmd> 
 
 在 macOS 仓库根目录运行。需要 Bun、Node.js、npm、Rust、Xcode 命令行工具、Docker Desktop、cargo-xwin、LLVM 和 LLD。Apple Silicon 机器还需执行一次 `rustup target add x86_64-apple-darwin x86_64-pc-windows-msvc`。Intel Mac 将前一个目标换为 `aarch64-apple-darwin`。发布前用有 @artec 发布权限的账号登录 npmjs，按 npm 提示完成双重验证。
 
-- `bun run release patch`（或 `bun run release 0.3.3`）将同步版本、构建并公开发布五个 npm 包；五包核验通过后，若本机存在 `~/.atlink-release/atlink-update-signing-key.json`，还会自动从线上 `https://cdn.artec.net/atlink/latest.json` 计算下一个递增 `sequence`、签发 `latest.json` 并创建/更新 GitHub Release，触发 `.github/workflows/mirror-r2.yml` 验签核对 npmjs 五包字节后自动上传清单到 Cloudflare R2 CDN。可选 `--notes "更新说明"` 与 `--no-cdn`。
+- `bun run release patch`（或 `bun run release 0.4.0`）将同步版本、构建并公开发布五个 npm 包；五包核验通过后，若本机存在 `~/.atlink-release/atlink-update-signing-key.json`，还会自动从线上 `https://cdn.artec.net/atlink/latest.json` 计算下一个递增 `sequence`、签发 `latest.json` 并创建/更新 GitHub Release，触发 `.github/workflows/mirror-r2.yml` 验签核对 npmjs 五包字节后自动上传清单到 Cloudflare R2 CDN。可选 `--notes "更新说明"` 与 `--no-cdn`。
 - `bun run update:keygen` 仅在首次需要生成 ATLink 专属离线生产 Ed25519 密钥对时运行（拒绝写入仓库内，私钥保存在仓库外 `0600` 文件）。
 - `bun run bump patch` 只改版本，同步根 Cargo.toml、Cargo.lock、五个 package.json 和主包四项可选依赖。随后用 `bun run release` 发布当前版本，避免再次升版。
 - `bun run pack:npm` 只构建并校验当前版本，产物在 `dist/npm/<版本>/`。Linux 默认使用 Docker 的 amd64 Rust 镜像，可用 `ATLINK_LINUX_IMAGE` 指定相同工具链的本地 amd64 镜像。

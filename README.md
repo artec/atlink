@@ -4,15 +4,15 @@ English | [中文](README.zh.md)
 
 Open reverse-dial ACP protocol, Sans-I/O Rust protocol core, blocking native client, and generic bridge CLI for connecting local AI agents.
 
-## ATLink 0.3.4
+## ATLink 0.4.0
 
-The 0.3.x line introduces a single-user resident service with multi-assistant process isolation, device registry support (`deviceId` + independent per-assistant `agentId`), a redesigned local management UI on `127.0.0.1:9527`, native macOS & Windows system trays with real login-start toggles, legacy `0.2.x` migration, and Ed25519-signed online auto-updates (signed `latest.json` and platform tarballs served from CDN with automatic npmjs fallback, verified against the embedded production trust root).
+ATLink 0.4.0 builds on the 0.3.x resident service with multi-project workspace authorization and fine-grained per-project permissions, a shared `acp_runtime` core across 8 native ACP adapters, structured execution timelines, rich approval cards with redacted previews and signed rejection reasons, Git change summaries with `atlink-exports/` artifact delivery, session controls and in-turn steering (`_cn.at/steer`), and unified host away/memory/skills/connectors features.
 
-ATLink 0.3.3 adds signed one-line installers for macOS/Linux and Windows, the stable `ATLink.app` / `ATLink.exe` launcher layout, Windows Authenticode signing and verification, and scheduled background update checks (automatic installation remains off by default).
+The 0.3.x line introduced the single-user resident service with multi-assistant process isolation, device registry support (`deviceId` + independent per-assistant `agentId`), the local management UI on `127.0.0.1:9527`, native macOS & Windows system trays with real login-start toggles, one-line installers with the stable `ATLink.app` / `ATLink.exe` launcher layout, Windows Authenticode signing and verification, legacy `0.2.x` migration, and Ed25519-signed online auto-updates (signed `latest.json` and platform tarballs served from CDN with automatic npmjs fallback, verified against the embedded production trust root).
 
 Dedicated adapters for [Codex](docs/codex.md), [Claude Code](docs/claude.md), [Grok](docs/grok.md), [Antigravity (`agy`)](docs/antigravity.md), [Gemini CLI](docs/gemini.md), [OpenCode](docs/opencode.md), [Pi](docs/pi.md), [DeepSeek](docs/deepseek.md), [Qoder](docs/qoder.md), [MiniMax](docs/minimax.md) and [Kimi](docs/kimi.md) support project and session selection, on-demand Q&A history, attachments, scheduled tasks and briefings. The client checks session and turn identities, expires pending approvals and validates final receipts on reconnect.
 
-> Workspace version **0.3.4**. The unpublished [0.4.0 development guide](docs/upgrade-0.4.0.md) covers project permissions, assistant capabilities, approvals and self-hosting. Device and release checks are pending.
+> Current release: **0.4.0** (published on npmjs, GitHub Releases, and CDN `latest.json`). See the [0.4.0 upgrade and self-hosting guide](docs/upgrade-0.4.0.md) for multi-project permissions, assistant capabilities, rich approvals, and self-hosting.
 
 The wire protocol stays at **ATLink v0**. Rust integrations constructing `WorkerOutbound::PermissionRequest` must supply `expires_at_ms` (absolute Unix time in milliseconds). When matching this variant, bind the field or use `..`. The CLI and its four platform packages share the same exact version. The web SDK is versioned separately.
 
@@ -108,12 +108,17 @@ Core boundaries:
 ## Documentation
 
 - [Connect a local agent to my.at.cn](#connect-a-local-agent-to-myatcn)
+- [ATLink 0.4.0 upgrade and self-hosting guide](docs/upgrade-0.4.0.md)
 - [ATLink v0 protocol specification](spec/atlink-v0.md)
 - [Optional activity and control extensions](spec/activity-v0.md)
 - [On-demand conversation history for Agents](spec/session-history-v0.md)
+- [Optional device registry extension](spec/device-registry-v0.md)
+- [Optional session controls and turn steering extension](spec/session-controls-v0.md)
 - [short_sas cross-language vectors](spec/vectors/short_sas_v0.json)
 - [Activity extension golden vectors](spec/vectors/activity_v0.json)
 - [Session history golden vectors](spec/vectors/session_history_v0.json)
+- [Device registry golden vectors](spec/vectors/device_registry_v0.json)
+- [Session controls golden vectors](spec/vectors/session_controls_v0.json)
 - [P0 freeze test report](spec/p0-freeze-report.md)
 - [Web toolkit README](packages/atlink-web/README.md)
 

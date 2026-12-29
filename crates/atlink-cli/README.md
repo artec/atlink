@@ -6,9 +6,9 @@ Generic stdio ACP bridge CLI and dedicated local agent adapters for ATLink v0 (b
 
 ## Overview
 
-This workspace tracks ATLink **0.3.3**; the CLI and its four platform binary packages share the same exact version.
+This workspace tracks ATLink **0.4.0**; the CLI and its four platform binary packages share the same exact version.
 
-`atlink-cli` connects local AI agents to an ATLink Hub through `atlink-client`. The generic bridge contains no agent-name special cases: any stdio ACP command can be passed after `--`. In addition, the crate ships dedicated adapters (sharing `agent_jobs` scheduling, on-demand Q&A history, attachments, and briefings) for [Codex](../../docs/codex.md), [Claude Code](../../docs/claude.md), [Grok](../../docs/grok.md), [Antigravity (`agy`)](../../docs/antigravity.md), [Gemini CLI](../../docs/gemini.md), [OpenCode](../../docs/opencode.md), [Pi](../../docs/pi.md), [DeepSeek](../../docs/deepseek.md), [Qoder](../../docs/qoder.md), [MiniMax](../../docs/minimax.md), and [Kimi](../../docs/kimi.md). It also provides `StdioAcpBackend` as a library type for tests and embedded hosts.
+`atlink-cli` connects local AI agents to an ATLink Hub through `atlink-client`. The generic bridge contains no agent-name special cases: any stdio ACP command can be passed after `--`. In addition, the crate ships dedicated adapters (8 native ACP adapters sharing `acp_runtime`, plus Codex `app-server`, Claude Code `stream-json`, and Pi RPC—all sharing `agent_jobs` scheduling, on-demand Q&A history, attachments, briefings, multi-project workspace permissions, session controls, and `atlink-exports/` artifacts) for [Codex](../../docs/codex.md), [Claude Code](../../docs/claude.md), [Grok](../../docs/grok.md), [Antigravity (`agy`)](../../docs/antigravity.md), [Gemini CLI](../../docs/gemini.md), [OpenCode](../../docs/opencode.md), [Pi](../../docs/pi.md), [DeepSeek](../../docs/deepseek.md), [Qoder](../../docs/qoder.md), [MiniMax](../../docs/minimax.md), and [Kimi](../../docs/kimi.md). It also provides `StdioAcpBackend` as a library type for tests and embedded hosts.
 
 Build:
 

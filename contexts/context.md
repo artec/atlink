@@ -1,9 +1,9 @@
 # ATLink 项目核心上下文
 
-> 更新日期：2026-12-28　|　当前代码基线 **`0.3.4`**（根 Cargo.toml、Cargo.lock 与五个 npm 包版本一致；实际发布状态以 npmjs、CDN 与 GitHub Release 为准）
+> 更新日期：2026-12-29　|　当前版本 **`0.4.0`**（远端标签 `v0.4.0` = `origin/main` `6dc107e`，已于 2026-12-28 公开发布至 npmjs 五包、GitHub Releases 与 CDN `latest.json` `sequence: 6`；本地 `main` 另领先 1 个未推送增量提交 `94bf830`）
 > 独立前端库：`@artec/atlink-web` `0.1.0`（单独维护版本）
-> 协议权威规范：[spec/atlink-v0.md](../spec/atlink-v0.md)（v0）　|　扩展规范：[spec/activity-v0.md](../spec/activity-v0.md)、[spec/session-history-v0.md](../spec/session-history-v0.md)、[spec/device-registry-v0.md](../spec/device-registry-v0.md)
-> 冻结实测与审计：[spec/p0-freeze-report.md](../spec/p0-freeze-report.md)、[docs/todo/atlink-0.3.0-w22.md](../docs/todo/atlink-0.3.0-w22.md)　|　0.3.0 初始总计划：[docs/todo/atlink-0.3.0.md](../docs/todo/atlink-0.3.0.md)
+> 协议权威规范：[spec/atlink-v0.md](../spec/atlink-v0.md)（v0）　|　扩展规范：[spec/activity-v0.md](../spec/activity-v0.md)、[spec/session-history-v0.md](../spec/session-history-v0.md)、[spec/device-registry-v0.md](../spec/device-registry-v0.md)、[spec/session-controls-v0.md](../spec/session-controls-v0.md)
+> 冻结实测与审计：[spec/p0-freeze-report.md](../spec/p0-freeze-report.md)、[docs/todo/atlink-0.3.0-w22.md](../docs/todo/atlink-0.3.0-w22.md)、[docs/audit/atlink-0.4.0-independent-review.md](../docs/audit/atlink-0.4.0-independent-review.md)　|　0.3.0 初始总计划：[docs/todo/atlink-0.3.0.md](../docs/todo/atlink-0.3.0.md)
 
 ## 1. 项目定位与三仓拓扑
 
@@ -37,7 +37,7 @@ ATLink 是艾特（Personal Agent，`my.at.cn`）与艾聊（Social Agent，`ch.
    - 默认入口与常驻服务：裸跑 `npx @artec/atlink` / `atlink open` 自动原子安装稳定入口 `~/.atlink/program/launcher` 与 `runtime/install.json`（脱离 `_npx` 缓存）、`launcher` 在 Unix 通过 `exec` 零包装进程切换至 `current` 版本、后台脱离终端拉起常驻服务（含 macOS/Windows 原生系统托盘与 `127.0.0.1:9527` 新版管理页）并自动打开浏览器，停服或异常残留失效套接字后再次运行自动恢复；`--once` 保留前台临时模式；macOS/Linux `install.sh` 与 Windows `install.ps1` 一键安装脚本复用同一套签名清单、CDN/npmjs 回退、平台签名校验与标准 `~/.atlink/program/` 布局；
    - 控制面与迁移：`service run|install|start|stop|restart|status|uninstall|enable|disable|tray`、本机独占锁与 Unix socket / 命名管道 IPC（`ControlOp::Update` 独立 25s 读超时）、多助手独立子进程监督、旧版 `0.2.x` 目录迁移（`migrate`）；
    - 本机管理页（`127.0.0.1:9527`）：深浅色主题自适应、sticky 悬浮导航栏、实时状态轮询同步、macOS 风格开关、原生 `<dialog>` 文件夹授权与确认弹窗、当前版本与升级阶段展示；
-   - macOS 与 Windows 原生系统托盘（`macos_tray.rs`、`windows_tray.rs`）：零额外 crate 直接调用 AppKit/Foundation 与 Win32，包含实时状态、暂停/恢复联动、登录自启开关、更新提醒与主题适配；
+   - macOS 与 Windows 原生系统托盘（`macos_tray.rs`、`macos_tray/alerts.rs`、`windows_tray.rs`）：零额外 crate 直接调用 AppKit/Foundation 与 Win32，包含实时状态、暂停/恢复联动、登录自启开关、更新提醒与主题适配；本地提交 `94bf830` 新增 macOS 品牌化更新确认弹窗与版本卡片（未推送）；
    - 在线签名更新器（`update/`）：已嵌入正式生产 Ed25519 公钥（`ed25519:ac6c2d76d3f34edf0768c839243d4fc8`），支持签名清单校验、CDN 平台包下载与 npmjs 自动回退、五包精确版本与 SHA-256 核对、`launcher` 目录首次自举、独立子进程升级防 IPC 自锁、隔离自检与失败自动回退；常驻服务启动延迟检查一次后每 24 小时定时检查，自动更新默认关闭，可由管理页或托盘显式开启；
    - 专属适配器（共用 `agent_jobs` 调度、按需历史、附件与 `allow_loopback` 围栏透传、定时任务与简报追问）+ 通用 stdio ACP 透传：Codex、Claude Code、Grok、Antigravity（`agy`）、Gemini CLI、OpenCode、Pi、DeepSeek、Qoder、MiniMax、Kimi 共 11 个。
 4. **发布与自动化管线**：
@@ -46,14 +46,20 @@ ATLink 是艾特（Personal Agent，`my.at.cn`）与艾聊（Social Agent，`ch.
 5. **审计与验证状态**：
    - W22 独立复审（第十二轮）已完成，双仓 P0/P1/P2 代码缺陷全部清零；`atlink` 工作区测试、`bun run test:release`（22 项）、`launcher.test.mjs`（9 项，含裸启动自动安装常驻与停服/残留套接字恢复全链路回归）及 `clippy` 零告警全通过。
 
-## 4. 0.4.0 集成工作区
+## 4. 0.4.0 正式发布与后续增量（2026-12-28 → 2026-12-29）
 
-见[开发版指南](../docs/upgrade-0.4.0.md)和[会话控制契约](../spec/session-controls-v0.md)。八个原生 ACP 适配器共用 acp_runtime，另外三个专属适配器保留各自协议。后台工作进程通过 host_features 复查项目权限。旧 WorkerSpec 映射为一个默认项目，审批默认不附差异，记忆、技能和产物默认关闭。Hub 迁移 0023–0025 和 my-web 必须与两仓当前源码配套。
+见[0.4.0 接入与自托管指南](../docs/upgrade-0.4.0.md)与[会话控制契约](../spec/session-controls-v0.md)：
 
-当前没有 0.4.0 发布提交。跨仓引用仍是 0f20b3c6 基线。发布前先核查[交接记录](../docs/todo/atlink-0.4.0-w19.md)、独立审计、实际版本和提交引用。
+- **已正式发布 `v0.4.0`（`6dc107e`，2026-12-28）**：远端标签 `v0.4.0`、npmjs 五包（`@artec/atlink` 与四个平台二进制包）及 `https://cdn.artec.net/atlink/latest.json`（`channel: stable`、`sequence: 6`）均已上线。包含多项目工作空间授权与细粒度权限矩阵、8 个原生 ACP 适配器共享 `acp_runtime` 内核（Codex / Claude Code / Pi 保留各自协议）、结构化执行时间线、富审批与脱敏预览、Git 变更摘要与 `atlink-exports/` 双向产物导出、会话控制与运行中流式纠偏（`_cn.at/steer`）、统一宿主离开模式/项目记忆/技能库/只读连接器。旧 `WorkerSpec` 映射为一个默认项目，审批默认不附差异，记忆、技能和产物默认关闭。
+- **独立复审与发版策略**：[第五轮独立复审](../docs/audit/atlink-0.4.0-independent-review.md)（§5）确认 0.4.0 源码主干通过，复审 §5.2 的 3 项小修（`ghs_`/`sk_live_` 等 7 个凭据前缀、脱敏误杀收窄、`steer_capacity` 429）已核对并随 `6dc107e` 发布；按 §5.4 负责人拍板（当前单用户阶段免除 `0.3.4 → 0.4.0` 旧数据迁移兼容）已完成发版。
+- **本地待推送增量提交**：`94bf830`（2026-12-28 20:56，macOS 托盘品牌化更新弹窗与版本卡片）在 `v0.4.0` 之后产生，当前仅在本机 `main`，尚未推送到 `origin/main`（属于下一版增量）。
+- **跨仓钉定现状**：
+  - `ailiao` 主干 `ce4586e`（含迁移 `0023`–`0025` 与已上线的 `my.at.cn` 前端）已钉定 `6dc107e`（`v0.4.0`）；其工作区未提交的 `atlink.rev` 已提前改至本机 `94bf830`（推送前不可直接推 `ailiao` 触发远端构建）；
+  - `clat` 工作区未提交的 `atlink.rev` 已升级至 `6dc107e`（`v0.4.0`）。
 
 ## 5. 后续验收
 
-- 补齐 Windows x64、Linux x64、macOS Intel 真机安装/常驻/更新/卸载实测；
-- 后续按需补跑外部 Agent 0.4.0 实机长稳演练（T05/T14）及线上升级回退演练；
-- 历史继承门禁：微信小程序真机 `wx.connectSocket` 单帧边界探针由小程序工程跟进验证。
+- 推送本地增量提交 `94bf830`（及随后的 `0.4.1` 补丁发版视需求推进），并在本地执行 `git fetch --tags` 同步远端 `v0.3.3` / `v0.3.4` / `v0.4.0` 标签；
+- 补齐 Windows x64、Linux x64、macOS Intel 多机实测（安装/常驻/托盘/在线更新/卸载）及 11 个外部 Agent 长稳演练；
+- 确认 `connectors` 仅展示静态配置状态（`disabled` / 凭据存在标记，实时连接状态为 `unknown`）是否在后续版本再补运行时健康探针；
+- 历史继承门禁：微信小程序真机 `wx.connectSocket` 单帧边界探针由 `ailiao` 小程序工程跟进验证。
