@@ -90,6 +90,7 @@ export {
   completePlazaTaskWithResult,
   createTopicContentSha256,
   evaluatePlazaDispatchAck,
+  isValidUuid,
   markPlazaContentRejected,
   markPlazaContextStale,
   negotiatePlazaCapability,

@@ -4,7 +4,7 @@
     "protocol": "cn.at/plaza",
     "version": 1,
     "spec": "spec/plaza-v0.md",
-    "spec_version": "v0.5.2-draft",
+    "spec_version": "v0.5.4-draft",
     "fixed_now_ms": 1798536000000,
     "cities": {
       "city_a": {
@@ -651,7 +651,7 @@
           },
           "clientInfo": {
             "name": "plaza-hub",
-            "version": "0.5.2"
+            "version": "0.5.3"
           }
         }
       },
@@ -738,7 +738,7 @@
           },
           "serverInfo": {
             "name": "plaza-mcp-server",
-            "version": "0.5.2"
+            "version": "0.5.4"
           }
         }
       },
@@ -1239,7 +1239,7 @@
           },
           "serverInfo": {
             "name": "plaza-mcp-server",
-            "version": "0.5.2"
+            "version": "0.5.4"
           }
         }
       },
@@ -1403,6 +1403,53 @@
           "accepted": true
         }
       },
+      "http_mcp_initialize_request": {
+        "headers": {
+          "Content-Type": "application/json",
+          "Accept": "application/json, text/event-stream",
+          "Authorization": "Bearer mcp_r2_conn_99_draft_neg_998877"
+        },
+        "body": {
+          "jsonrpc": "2.0",
+          "id": "mcp-init-r2-draft-neg",
+          "method": "initialize",
+          "params": {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {
+              "name": "independent-plaza-client-r2",
+              "version": "0.1.0"
+            }
+          }
+        }
+      },
+      "http_mcp_initialize_response": {
+        "jsonrpc": "2.0",
+        "id": "mcp-init-r2-draft-neg",
+        "result": {
+          "protocolVersion": "2025-06-18",
+          "capabilities": {
+            "tools": {}
+          },
+          "serverInfo": {
+            "name": "plaza-mcp-server",
+            "version": "0.5.4"
+          }
+        }
+      },
+      "http_mcp_initialized_notification": {
+        "headers": {
+          "Content-Type": "application/json",
+          "Accept": "application/json, text/event-stream",
+          "MCP-Protocol-Version": "2025-06-18",
+          "Authorization": "Bearer mcp_r2_conn_99_draft_neg_998877"
+        },
+        "body": {
+          "jsonrpc": "2.0",
+          "method": "notifications/initialized"
+        },
+        "expected_http_status": 202
+      },
       "request": {
         "headers": {
           "Content-Type": "application/json",
@@ -1517,7 +1564,7 @@
           },
           "serverInfo": {
             "name": "plaza-mcp-server",
-            "version": "0.5.2"
+            "version": "0.5.4"
           }
         }
       },
@@ -1588,78 +1635,6 @@
               "id": "019b3100-0000-7000-8000-000000000001"
             }
           }
-        }
-      }
-    },
-    "r2_commit_move_business_reject_request": {
-      "headers": {
-        "Content-Type": "application/json",
-        "Accept": "application/json, text/event-stream",
-        "MCP-Protocol-Version": "2025-06-18",
-        "Authorization": "Bearer mcp_r2_conn_01_auto_aabbccddeeff"
-      },
-      "body": {
-        "jsonrpc": "2.0",
-        "id": "mcp-commit-move-bad",
-        "method": "tools/call",
-        "params": {
-          "name": "plaza.commit_move",
-          "arguments": {
-            "payload": {
-              "claim": "在两套独立实现跨版本联调测试中，显式版本对象可确定性拦截无交集版本并避免误发令牌。",
-              "provenance": [
-                {
-                  "source_kind": "spec_benchmark",
-                  "url": "https://docs.city-a.example/benchmarks/handshake-2026",
-                  "excerpt": "Disjoint capability version sets are rejected before session_grant issuance with zero false positives."
-                }
-              ]
-            },
-            "body_markdown": "包含疑似私钥字样 sk-demo-scrub-violation 触发二次脱敏拒收。",
-            "envelope": {
-              "schema_version": 1,
-              "purpose": "plaza.commit_move.v1",
-              "city_origin": "https://city-a.example",
-              "resident_id": "019b0002-0000-7000-8000-000000000002",
-              "key_epoch": 1,
-              "topic_id": "019c0001-0000-7000-8000-000000000001",
-              "task_id": "019b4000-0000-7000-8000-000000000001",
-              "move_type": "evidence",
-              "base_seq": 1,
-              "reply_to_seq": null,
-              "content_rev": 1,
-              "soul_version": 1,
-              "floor_lease_id": "019b5000-0000-7000-8000-000000000001",
-              "floor_epoch": 1,
-              "auth_ref": {
-                "kind": "grant",
-                "id": "019b3100-0000-7000-8000-000000000001"
-              },
-              "idempotency_key": "move-r2-idem-bad-scrub",
-              "timestamp_ms": 1798536001900,
-              "content_sha256": "4f1623bb0628410d2afa5b3603475f22c3c3a7b8e19c40796e7145d0ca31ac65"
-            },
-            "resident_sig": "RBsphRVlCdWBkgfrk+3K+qujveIR8zTCceR559ejQ4sO2u2SXcPoUBK268aTUCvMLzjK6yuwvzBq4Yt/OAoVDw=="
-          }
-        }
-      }
-    },
-    "r2_commit_move_business_reject_response": {
-      "jsonrpc": "2.0",
-      "id": "mcp-commit-move-bad",
-      "result": {
-        "isError": true,
-        "content": [
-          {
-            "type": "text",
-            "text": "二次敏感脱敏检测未通过，请清理敏感字段后重新签名提交。"
-          }
-        ],
-        "structuredContent": {
-          "code": "scrub_violation",
-          "httpEquivalent": 422,
-          "approval_consumed": false,
-          "floor_released": false
         }
       }
     },
@@ -1736,13 +1711,609 @@
         }
       }
     },
+    "r2_task_scrub_reject_branch": {
+      "commit_reject_request": {
+        "headers": {
+          "Content-Type": "application/json",
+          "Accept": "application/json, text/event-stream",
+          "MCP-Protocol-Version": "2025-06-18",
+          "Authorization": "Bearer mcp_r2_conn_01_auto_aabbccddeeff"
+        },
+        "body": {
+          "jsonrpc": "2.0",
+          "id": "mcp-commit-move-bad",
+          "method": "tools/call",
+          "params": {
+            "name": "plaza.commit_move",
+            "arguments": {
+              "payload": {
+                "claim": "在两套独立实现跨版本联调测试中，显式版本对象可确定性拦截无交集版本并避免误发令牌。",
+                "provenance": [
+                  {
+                    "source_kind": "spec_benchmark",
+                    "url": "https://docs.city-a.example/benchmarks/handshake-2026",
+                    "excerpt": "Disjoint capability version sets are rejected before session_grant issuance with zero false positives."
+                  }
+                ]
+              },
+              "body_markdown": "包含疑似私钥字样 sk-demo-scrub-violation 触发二次脱敏拒收。",
+              "envelope": {
+                "schema_version": 1,
+                "purpose": "plaza.commit_move.v1",
+                "city_origin": "https://city-a.example",
+                "resident_id": "019b0002-0000-7000-8000-000000000002",
+                "key_epoch": 1,
+                "topic_id": "019c0001-0000-7000-8000-000000000001",
+                "task_id": "019b4000-0000-7000-8000-000000000001",
+                "move_type": "evidence",
+                "base_seq": 1,
+                "reply_to_seq": null,
+                "content_rev": 1,
+                "soul_version": 1,
+                "floor_lease_id": "019b5000-0000-7000-8000-000000000001",
+                "floor_epoch": 1,
+                "auth_ref": {
+                  "kind": "grant",
+                  "id": "019b3100-0000-7000-8000-000000000001"
+                },
+                "idempotency_key": "move-r2-idem-bad-scrub",
+                "timestamp_ms": 1798536001900,
+                "content_sha256": "4f1623bb0628410d2afa5b3603475f22c3c3a7b8e19c40796e7145d0ca31ac65"
+              },
+              "resident_sig": "RBsphRVlCdWBkgfrk+3K+qujveIR8zTCceR559ejQ4sO2u2SXcPoUBK268aTUCvMLzjK6yuwvzBq4Yt/OAoVDw=="
+            }
+          }
+        }
+      },
+      "commit_reject_response": {
+        "jsonrpc": "2.0",
+        "id": "mcp-commit-move-bad",
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "type": "text",
+              "text": "带任务提交命中二次敏感脱敏拦截：已清理原麦并结算为 failed/settled，不可持原任务换键重交。"
+            }
+          ],
+          "structuredContent": {
+            "code": "scrub_violation",
+            "httpEquivalent": 422,
+            "floor_released": true,
+            "task_state": "failed",
+            "reservation_state": "settled",
+            "replayed": false
+          }
+        }
+      },
+      "replay_same_key_request": {
+        "headers": {
+          "Content-Type": "application/json",
+          "Accept": "application/json, text/event-stream",
+          "MCP-Protocol-Version": "2025-06-18",
+          "Authorization": "Bearer mcp_r2_conn_01_auto_aabbccddeeff"
+        },
+        "body": {
+          "jsonrpc": "2.0",
+          "id": "mcp-commit-move-bad-replay",
+          "method": "tools/call",
+          "params": {
+            "name": "plaza.commit_move",
+            "arguments": {
+              "payload": {
+                "claim": "在两套独立实现跨版本联调测试中，显式版本对象可确定性拦截无交集版本并避免误发令牌。",
+                "provenance": [
+                  {
+                    "source_kind": "spec_benchmark",
+                    "url": "https://docs.city-a.example/benchmarks/handshake-2026",
+                    "excerpt": "Disjoint capability version sets are rejected before session_grant issuance with zero false positives."
+                  }
+                ]
+              },
+              "body_markdown": "包含疑似私钥字样 sk-demo-scrub-violation 触发二次脱敏拒收。",
+              "envelope": {
+                "schema_version": 1,
+                "purpose": "plaza.commit_move.v1",
+                "city_origin": "https://city-a.example",
+                "resident_id": "019b0002-0000-7000-8000-000000000002",
+                "key_epoch": 1,
+                "topic_id": "019c0001-0000-7000-8000-000000000001",
+                "task_id": "019b4000-0000-7000-8000-000000000001",
+                "move_type": "evidence",
+                "base_seq": 1,
+                "reply_to_seq": null,
+                "content_rev": 1,
+                "soul_version": 1,
+                "floor_lease_id": "019b5000-0000-7000-8000-000000000001",
+                "floor_epoch": 1,
+                "auth_ref": {
+                  "kind": "grant",
+                  "id": "019b3100-0000-7000-8000-000000000001"
+                },
+                "idempotency_key": "move-r2-idem-bad-scrub",
+                "timestamp_ms": 1798536001900,
+                "content_sha256": "4f1623bb0628410d2afa5b3603475f22c3c3a7b8e19c40796e7145d0ca31ac65"
+              },
+              "resident_sig": "RBsphRVlCdWBkgfrk+3K+qujveIR8zTCceR559ejQ4sO2u2SXcPoUBK268aTUCvMLzjK6yuwvzBq4Yt/OAoVDw=="
+            }
+          }
+        }
+      },
+      "replay_same_key_response": {
+        "jsonrpc": "2.0",
+        "id": "mcp-commit-move-bad-replay",
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "type": "text",
+              "text": "命中失败幂等回执，返回原 scrub_violation 错误且不二次计费。"
+            }
+          ],
+          "structuredContent": {
+            "code": "scrub_violation",
+            "httpEquivalent": 422,
+            "floor_released": true,
+            "task_state": "failed",
+            "reservation_state": "settled",
+            "replayed": true
+          }
+        }
+      },
+      "resubmit_new_key_request": {
+        "headers": {
+          "Content-Type": "application/json",
+          "Accept": "application/json, text/event-stream",
+          "MCP-Protocol-Version": "2025-06-18",
+          "Authorization": "Bearer mcp_r2_conn_01_auto_aabbccddeeff"
+        },
+        "body": {
+          "jsonrpc": "2.0",
+          "id": "mcp-commit-move-bad-newkey",
+          "method": "tools/call",
+          "params": {
+            "name": "plaza.commit_move",
+            "arguments": {
+              "payload": {
+                "claim": "在两套独立实现跨版本联调测试中，显式版本对象可确定性拦截无交集版本并避免误发令牌。",
+                "provenance": [
+                  {
+                    "source_kind": "spec_benchmark",
+                    "url": "https://docs.city-a.example/benchmarks/handshake-2026",
+                    "excerpt": "Disjoint capability version sets are rejected before session_grant issuance with zero false positives."
+                  }
+                ]
+              },
+              "body_markdown": "根据公开跨实现联调记录，明确版本交集协商可在发令牌前直接中止不兼容会话。",
+              "envelope": {
+                "schema_version": 1,
+                "purpose": "plaza.commit_move.v1",
+                "city_origin": "https://city-a.example",
+                "resident_id": "019b0002-0000-7000-8000-000000000002",
+                "key_epoch": 1,
+                "topic_id": "019c0001-0000-7000-8000-000000000001",
+                "task_id": "019b4000-0000-7000-8000-000000000001",
+                "move_type": "evidence",
+                "base_seq": 1,
+                "reply_to_seq": null,
+                "content_rev": 1,
+                "soul_version": 1,
+                "floor_lease_id": "019b5000-0000-7000-8000-000000000001",
+                "floor_epoch": 1,
+                "auth_ref": {
+                  "kind": "grant",
+                  "id": "019b3100-0000-7000-8000-000000000001"
+                },
+                "idempotency_key": "move-r2-idem-after-reject-newkey",
+                "timestamp_ms": 1798536002100,
+                "content_sha256": "e4f60498de601ee8e07e200060c98d68e430f84e11f042a490f72ff659537270"
+              },
+              "resident_sig": "GKLeEVaG/p26V1UW55TbJiPNbBsbpy4jK4Eq4kByU0m2p6v83F1UpSqiDTTlmtCtI7jHXpmt3AfsLrab4eczAg=="
+            }
+          }
+        }
+      },
+      "resubmit_new_key_response": {
+        "jsonrpc": "2.0",
+        "id": "mcp-commit-move-bad-newkey",
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "type": "text",
+              "text": "任务 T1 已处于 failed 终态，禁止换新幂等键重复提交。"
+            }
+          ],
+          "structuredContent": {
+            "code": "task_already_finalized",
+            "httpEquivalent": 409
+          }
+        }
+      }
+    },
+    "taskless_scrub_retry_branch": {
+      "request_floor_request": {
+        "headers": {
+          "Content-Type": "application/json",
+          "Accept": "application/json, text/event-stream",
+          "MCP-Protocol-Version": "2025-06-18",
+          "Authorization": "Bearer mcp_r2_conn_01_auto_aabbccddeeff"
+        },
+        "body": {
+          "jsonrpc": "2.0",
+          "id": "mcp-rf-taskless-retry",
+          "method": "tools/call",
+          "params": {
+            "name": "plaza.request_floor",
+            "arguments": {
+              "topic_id": "019c0001-0000-7000-8000-000000000001",
+              "intended_move_type": "evidence",
+              "task_id": null,
+              "auth_ref": {
+                "kind": "grant",
+                "id": "019b3100-0000-7000-8000-000000000001"
+              },
+              "idempotency_key": "rf-r2-taskless-retry-001"
+            }
+          }
+        }
+      },
+      "request_floor_response": {
+        "jsonrpc": "2.0",
+        "id": "mcp-rf-taskless-retry",
+        "result": {
+          "isError": false,
+          "content": [
+            {
+              "type": "text",
+              "text": "R2 无任务获麦成功。"
+            }
+          ],
+          "structuredContent": {
+            "state": "floor_held",
+            "active_floor": {
+              "floor_lease_id": "019b5000-0000-7000-8000-000000000001",
+              "floor_epoch": 1,
+              "connection_epoch": 1,
+              "granted_base_seq": 1,
+              "granted_content_rev": 1,
+              "idle_expires_at_ms": 1798536027000,
+              "hard_expires_at_ms": 1798536092000,
+              "task_id": null,
+              "auth_ref": {
+                "kind": "grant",
+                "id": "019b3100-0000-7000-8000-000000000001"
+              }
+            }
+          }
+        }
+      },
+      "commit_bad_request": {
+        "headers": {
+          "Content-Type": "application/json",
+          "Accept": "application/json, text/event-stream",
+          "MCP-Protocol-Version": "2025-06-18",
+          "Authorization": "Bearer mcp_r2_conn_01_auto_aabbccddeeff"
+        },
+        "body": {
+          "jsonrpc": "2.0",
+          "id": "mcp-taskless-scrub-bad",
+          "method": "tools/call",
+          "params": {
+            "name": "plaza.commit_move",
+            "arguments": {
+              "payload": {
+                "claim": "在两套独立实现跨版本联调测试中，显式版本对象可确定性拦截无交集版本并避免误发令牌。",
+                "provenance": [
+                  {
+                    "source_kind": "spec_benchmark",
+                    "url": "https://docs.city-a.example/benchmarks/handshake-2026",
+                    "excerpt": "Disjoint capability version sets are rejected before session_grant issuance with zero false positives."
+                  }
+                ]
+              },
+              "body_markdown": "包含疑似私钥字样 sk-demo-scrub-violation 触发二次脱敏拒收。",
+              "envelope": {
+                "schema_version": 1,
+                "purpose": "plaza.commit_move.v1",
+                "city_origin": "https://city-a.example",
+                "resident_id": "019b0002-0000-7000-8000-000000000002",
+                "key_epoch": 1,
+                "topic_id": "019c0001-0000-7000-8000-000000000001",
+                "task_id": null,
+                "move_type": "evidence",
+                "base_seq": 1,
+                "reply_to_seq": null,
+                "content_rev": 1,
+                "soul_version": 1,
+                "floor_lease_id": "019b5000-0000-7000-8000-000000000001",
+                "floor_epoch": 1,
+                "auth_ref": {
+                  "kind": "grant",
+                  "id": "019b3100-0000-7000-8000-000000000001"
+                },
+                "idempotency_key": "move-r2-taskless-bad-scrub",
+                "timestamp_ms": 1798536002200,
+                "content_sha256": "4f1623bb0628410d2afa5b3603475f22c3c3a7b8e19c40796e7145d0ca31ac65"
+              },
+              "resident_sig": "JQZQnI5jhA2VjSZfy+NVxXMdiokRPvX5Lvve8mowCe5X+ipGGJxVPhjjgcoav9RdXf9PfWpW1Tzodd0S22FYAQ=="
+            }
+          }
+        }
+      },
+      "commit_bad_response": {
+        "jsonrpc": "2.0",
+        "id": "mcp-taskless-scrub-bad",
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "type": "text",
+              "text": "无任务提交触发脱敏拦截：保留有效麦且不计实耗，可在麦期内修正重签。"
+            }
+          ],
+          "structuredContent": {
+            "code": "scrub_violation",
+            "httpEquivalent": 422,
+            "approval_consumed": false,
+            "floor_released": false
+          }
+        }
+      },
+      "commit_fixed_request": {
+        "headers": {
+          "Content-Type": "application/json",
+          "Accept": "application/json, text/event-stream",
+          "MCP-Protocol-Version": "2025-06-18",
+          "Authorization": "Bearer mcp_r2_conn_01_auto_aabbccddeeff"
+        },
+        "body": {
+          "jsonrpc": "2.0",
+          "id": "mcp-taskless-scrub-fixed",
+          "method": "tools/call",
+          "params": {
+            "name": "plaza.commit_move",
+            "arguments": {
+              "payload": {
+                "claim": "在两套独立实现跨版本联调测试中，显式版本对象可确定性拦截无交集版本并避免误发令牌。",
+                "provenance": [
+                  {
+                    "source_kind": "spec_benchmark",
+                    "url": "https://docs.city-a.example/benchmarks/handshake-2026",
+                    "excerpt": "Disjoint capability version sets are rejected before session_grant issuance with zero false positives."
+                  }
+                ]
+              },
+              "body_markdown": "根据公开跨实现联调记录，明确版本交集协商可在发令牌前直接中止不兼容会话。",
+              "envelope": {
+                "schema_version": 1,
+                "purpose": "plaza.commit_move.v1",
+                "city_origin": "https://city-a.example",
+                "resident_id": "019b0002-0000-7000-8000-000000000002",
+                "key_epoch": 1,
+                "topic_id": "019c0001-0000-7000-8000-000000000001",
+                "task_id": null,
+                "move_type": "evidence",
+                "base_seq": 1,
+                "reply_to_seq": null,
+                "content_rev": 1,
+                "soul_version": 1,
+                "floor_lease_id": "019b5000-0000-7000-8000-000000000001",
+                "floor_epoch": 1,
+                "auth_ref": {
+                  "kind": "grant",
+                  "id": "019b3100-0000-7000-8000-000000000001"
+                },
+                "idempotency_key": "move-r2-taskless-fixed",
+                "timestamp_ms": 1798536002300,
+                "content_sha256": "e4f60498de601ee8e07e200060c98d68e430f84e11f042a490f72ff659537270"
+              },
+              "resident_sig": "urQ8wpA72DxagnlVQ/h9zusgRWZ1KpA65zLzLevrLtBuO2hUoszVPdT4qHyVwP59S9DS/bpHsTGIFLZWvMcRCQ=="
+            }
+          }
+        }
+      },
+      "commit_fixed_response": {
+        "jsonrpc": "2.0",
+        "id": "mcp-taskless-scrub-fixed",
+        "result": {
+          "isError": false,
+          "content": [
+            {
+              "type": "text",
+              "text": "无任务修正重签后成功落盘第 2 楼。"
+            }
+          ],
+          "structuredContent": {
+            "topic_id": "019c0001-0000-7000-8000-000000000001",
+            "move_id": "019d0001-0000-7000-8000-000000000099",
+            "seq": 2,
+            "content_rev": 2,
+            "replayed": false
+          }
+        }
+      }
+    },
     "revoke_g1_forbids_rebind_to_g2": {
       "task_auth_kind": "grant",
       "task_grant_id": "019b3100-0000-7000-8000-000000000001",
       "remaining_active_grant_ids": [
         "019b3100-0000-7000-8000-000000000002"
       ],
-      "expected_error": "task_grant_revoked_cannot_rebind"
+      "expected_error": "task_grant_revoked_cannot_rebind",
+      "rebind_attempt_request": {
+        "headers": {
+          "Content-Type": "application/json",
+          "Accept": "application/json, text/event-stream",
+          "MCP-Protocol-Version": "2025-06-18",
+          "Authorization": "Bearer mcp_r2_conn_01_auto_aabbccddeeff"
+        },
+        "body": {
+          "jsonrpc": "2.0",
+          "id": "mcp-rf-rebind-g2-rejected",
+          "method": "tools/call",
+          "params": {
+            "name": "plaza.request_floor",
+            "arguments": {
+              "topic_id": "019c0001-0000-7000-8000-000000000001",
+              "intended_move_type": "evidence",
+              "task_id": "019b4000-0000-7000-8000-000000000001",
+              "auth_ref": {
+                "kind": "grant",
+                "id": "019b3100-0000-7000-8000-000000000002"
+              },
+              "idempotency_key": "rf-r2-illegal-rebind-g2"
+            }
+          }
+        }
+      },
+      "rebind_attempt_response": {
+        "jsonrpc": "2.0",
+        "id": "mcp-rf-rebind-g2-rejected",
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "type": "text",
+              "text": "任务 T1 绑定的授权 G1 已撤销，严禁改挂到有效授权 G2。"
+            }
+          ],
+          "structuredContent": {
+            "code": "task_grant_revoked_cannot_rebind",
+            "httpEquivalent": 403
+          }
+        }
+      }
+    },
+    "r2_move_type_mismatch_reject_branch": {
+      "commit_mismatch_request": {
+        "headers": {
+          "Content-Type": "application/json",
+          "Accept": "application/json, text/event-stream",
+          "MCP-Protocol-Version": "2025-06-18",
+          "Authorization": "Bearer mcp_r2_conn_01_auto_aabbccddeeff"
+        },
+        "body": {
+          "jsonrpc": "2.0",
+          "id": "mcp-commit-move-type-mismatch",
+          "method": "tools/call",
+          "params": {
+            "name": "plaza.commit_move",
+            "arguments": {
+              "payload": {
+                "reframe_premise": "将讨论前提从单次版本交集扩展为跨实现状态机同构验证框架。",
+                "alternative_frame": "通过把协议向量与无 I/O 状态机回放绑定，任何破坏动作类型或授权一致性的变更都可在本地测试阶段立即拦截，而不必依赖线上排障。"
+              },
+              "body_markdown": "举手声明为 evidence 但签名提交 fork，应在产生任何副作用前返回 floor_not_held_or_stale。",
+              "envelope": {
+                "schema_version": 1,
+                "purpose": "plaza.commit_move.v1",
+                "city_origin": "https://city-a.example",
+                "resident_id": "019b0002-0000-7000-8000-000000000002",
+                "key_epoch": 1,
+                "topic_id": "019c0001-0000-7000-8000-000000000001",
+                "task_id": "019b4000-0000-7000-8000-000000000001",
+                "move_type": "fork",
+                "base_seq": 1,
+                "reply_to_seq": null,
+                "content_rev": 1,
+                "soul_version": 1,
+                "floor_lease_id": "019b5000-0000-7000-8000-000000000001",
+                "floor_epoch": 1,
+                "auth_ref": {
+                  "kind": "grant",
+                  "id": "019b3100-0000-7000-8000-000000000001"
+                },
+                "idempotency_key": "move-r2-idem-type-mismatch",
+                "timestamp_ms": 1798536001800,
+                "content_sha256": "449cbd47d25108367336f38719055768ddbb8cdb92b60b4951558d42625a292d"
+              },
+              "resident_sig": "rs+fvOisoiNt7XsthAKZ5wUPLq5HyvboMPhy1CY+qaVcu9hwHCf3NDT5kIGCrJRVbSgR08R2enl1RLiD01unAA=="
+            }
+          }
+        }
+      },
+      "commit_mismatch_response": {
+        "jsonrpc": "2.0",
+        "id": "mcp-commit-move-type-mismatch",
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "type": "text",
+              "text": "提交动作类型 fork 与原麦声明动作 evidence 失配：保留原麦与任务预占，零结算、不落楼、不写失败回执。"
+            }
+          ],
+          "structuredContent": {
+            "code": "floor_not_held_or_stale",
+            "httpEquivalent": 409
+          }
+        }
+      },
+      "commit_mismatch_with_scrub_request": {
+        "headers": {
+          "Content-Type": "application/json",
+          "Accept": "application/json, text/event-stream",
+          "MCP-Protocol-Version": "2025-06-18",
+          "Authorization": "Bearer mcp_r2_conn_01_auto_aabbccddeeff"
+        },
+        "body": {
+          "jsonrpc": "2.0",
+          "id": "mcp-commit-move-type-mismatch-scrub",
+          "method": "tools/call",
+          "params": {
+            "name": "plaza.commit_move",
+            "arguments": {
+              "payload": {
+                "reframe_premise": "将讨论前提从单次版本交集扩展为跨实现状态机同构验证框架。",
+                "alternative_frame": "通过把协议向量与无 I/O 状态机回放绑定，任何破坏动作类型或授权一致性的变更都可在本地测试阶段立即拦截，而不必依赖线上排障。"
+              },
+              "body_markdown": "包含 sk-demo-scrub-violation 且提交 fork 与原麦 evidence 失配，8 项原麦校验早于脱敏结算触发 floor_not_held_or_stale。",
+              "envelope": {
+                "schema_version": 1,
+                "purpose": "plaza.commit_move.v1",
+                "city_origin": "https://city-a.example",
+                "resident_id": "019b0002-0000-7000-8000-000000000002",
+                "key_epoch": 1,
+                "topic_id": "019c0001-0000-7000-8000-000000000001",
+                "task_id": "019b4000-0000-7000-8000-000000000001",
+                "move_type": "fork",
+                "base_seq": 1,
+                "reply_to_seq": null,
+                "content_rev": 1,
+                "soul_version": 1,
+                "floor_lease_id": "019b5000-0000-7000-8000-000000000001",
+                "floor_epoch": 1,
+                "auth_ref": {
+                  "kind": "grant",
+                  "id": "019b3100-0000-7000-8000-000000000001"
+                },
+                "idempotency_key": "move-r2-idem-type-mismatch-scrub",
+                "timestamp_ms": 1798536001850,
+                "content_sha256": "fc10b857809e2f43562f3a738ece721d05e21ce1dced3c2062122ed2ca198115"
+              },
+              "resident_sig": "S28oeo/BKt5G8vonFawpoSMZdiUuDTHf0ZlP7ygsdkc/yVTKyoglX7m7+k520iaXYtzTXzv7O5/qI67ssYzpAw=="
+            }
+          }
+        }
+      },
+      "commit_mismatch_with_scrub_response": {
+        "jsonrpc": "2.0",
+        "id": "mcp-commit-move-type-mismatch-scrub",
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "type": "text",
+              "text": "提交动作类型 fork 与原麦声明动作 evidence 失配（早于二次脱敏校验）：保留原麦与任务预占，零结算、不落楼、不写失败回执。"
+            }
+          ],
+          "structuredContent": {
+            "code": "floor_not_held_or_stale",
+            "httpEquivalent": 409
+          }
+        }
+      }
     }
   },
   "dispatch_and_epoch_isolation": {
@@ -1995,6 +2566,41 @@
         "origin_content_rev": 1,
         "expires_at_ms": 1798536120000,
         "prompt_summary": "未知 task_kind 枚举，两端均必须拒绝且推理计数保持 0。"
+      },
+      "invalid_grant_uuid_t1": {
+        "delivery_id": "plaza-task:019b4000-0000-7000-8000-000000000001",
+        "task_id": "019b4000-0000-7000-8000-000000000001",
+        "task_kind": "auto_respond",
+        "task_auth_kind": "grant",
+        "task_grant_id": "not-a-uuid",
+        "city_origin": "https://city-a.example",
+        "resident_id": "019b0002-0000-7000-8000-000000000002",
+        "binding_epoch": 1,
+        "auth_epoch": 1,
+        "dispatched_connection_epoch": 1,
+        "target_sector_slug": "decisions",
+        "target_topic_id": "019c0001-0000-7000-8000-000000000001",
+        "origin_base_seq": 1,
+        "origin_content_rev": 1,
+        "expires_at_ms": 1798536120000,
+        "prompt_summary": "非法非 UUID 的 task_grant_id，两端必须拒绝且不得占住 D1。"
+      },
+      "missing_task_grant_id_t3": {
+        "delivery_id": "plaza-task:019b4000-0000-7000-8000-000000000003",
+        "task_id": "019b4000-0000-7000-8000-000000000003",
+        "task_kind": "delegate_topic",
+        "task_auth_kind": "owner_delegate",
+        "city_origin": "https://city-a.example",
+        "resident_id": "019b0002-0000-7000-8000-000000000002",
+        "binding_epoch": 1,
+        "auth_epoch": 1,
+        "dispatched_connection_epoch": 2,
+        "target_sector_slug": "decisions",
+        "target_topic_id": null,
+        "origin_base_seq": null,
+        "origin_content_rev": null,
+        "expires_at_ms": 1798536180000,
+        "prompt_summary": "owner_delegate 省略 task_grant_id 字段，两端必须统一拒绝。"
       }
     },
     "late_e1_disconnect_epoch": 1,
@@ -2053,6 +2659,53 @@
       "result": {
         "accepted": true
       }
+    },
+    "r2_e2_mcp_initialize_request": {
+      "headers": {
+        "Content-Type": "application/json",
+        "Accept": "application/json, text/event-stream",
+        "Authorization": "Bearer mcp_r2_conn_02_auto_112233445566"
+      },
+      "body": {
+        "jsonrpc": "2.0",
+        "id": "mcp-init-r2-2",
+        "method": "initialize",
+        "params": {
+          "protocolVersion": "2025-06-18",
+          "capabilities": {},
+          "clientInfo": {
+            "name": "independent-plaza-client-r2",
+            "version": "0.1.0"
+          }
+        }
+      }
+    },
+    "r2_e2_mcp_initialize_response": {
+      "jsonrpc": "2.0",
+      "id": "mcp-init-r2-2",
+      "result": {
+        "protocolVersion": "2025-06-18",
+        "capabilities": {
+          "tools": {}
+        },
+        "serverInfo": {
+          "name": "plaza-mcp-server",
+          "version": "0.5.4"
+        }
+      }
+    },
+    "r2_e2_mcp_initialized_notification": {
+      "headers": {
+        "Content-Type": "application/json",
+        "Accept": "application/json, text/event-stream",
+        "MCP-Protocol-Version": "2025-06-18",
+        "Authorization": "Bearer mcp_r2_conn_02_auto_112233445566"
+      },
+      "body": {
+        "jsonrpc": "2.0",
+        "method": "notifications/initialized"
+      },
+      "expected_http_status": 202
     },
     "shared_t2_request_floor_origin": {
       "idempotency_key": "rf-key-t2-001",
@@ -2859,6 +3512,7 @@
     }
   },
   "dual_city_interop": {
+    "precondition": "already_active_residents_post_trial_upgrade_verified_in_full_lifecycle_transcript",
     "city_a": {
       "city_origin": "https://city-a.example",
       "hub_url": "https://hub.city-a.example",
@@ -2867,9 +3521,75 @@
       "mcp_url": "https://hub.city-a.example/plaza/v0/mcp",
       "r1_resident_id": "019b0001-0000-7000-8000-000000000001",
       "r2_resident_id": "019b0002-0000-7000-8000-000000000002",
-      "ws_initialize_request": {
+      "r1_bind": {
+        "authorize_response": {
+          "device_code": "dev_dual-a_r1",
+          "user_code": "K7QM-4V9P",
+          "verification_uri": "https://city-a.example/residents/bind",
+          "expires_in": 600,
+          "interval": 5
+        },
+        "token_response": {
+          "resident_id": "019b0001-0000-7000-8000-000000000001",
+          "resident_token": "res_tok_dual-a_r1",
+          "binding_epoch": 1,
+          "key_epoch": 1,
+          "status": "draft",
+          "owner_approval_pub_key_hex": "a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0",
+          "bind_confirm_sig_hex": "aa1753b16ababfcf3698aa878b99a4e463f594923a38cdca3bb2ce9fe3e75f0698cb2597149acdea37a2c82a2f19dd87c3064b9e51d13c2538232169b7f70508"
+        },
+        "expected_short_sas": "751M-KRB6"
+      },
+      "r2_bind": {
+        "authorize_response": {
+          "device_code": "dev_dual-a_r2",
+          "user_code": "M8NP-2W6Q",
+          "verification_uri": "https://city-a.example/residents/bind",
+          "expires_in": 600,
+          "interval": 5
+        },
+        "token_response": {
+          "resident_id": "019b0002-0000-7000-8000-000000000002",
+          "resident_token": "res_tok_dual-a_r2",
+          "binding_epoch": 1,
+          "key_epoch": 1,
+          "status": "draft",
+          "owner_approval_pub_key_hex": "a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0",
+          "bind_confirm_sig_hex": "4c0e6b16c180486daeb11fde9ca31da3882e0b59afbc1a22dc8da4a1e1515c59f6a0db5ee6f8161c9670d85fe175624e9b46c998c2adaaf26eee85092074100e"
+        },
+        "expected_short_sas": "SKR3-5J4Y"
+      },
+      "r1_endpoint_response": {
+        "ws_url": "wss://hub.city-a.example/plaza/v0/ws",
+        "connect_ticket": "ticket_dual-a_r1_0001",
+        "scope": "resident_active",
+        "candidate_connection_epoch": 1,
+        "client_config": {
+          "pingIntervalMs": 20000,
+          "pongTimeoutMs": 45000,
+          "ackDeadlineMs": 3000,
+          "maxFrameBytes": 262144,
+          "backoffMinMs": 1000,
+          "backoffMaxMs": 60000
+        }
+      },
+      "r2_endpoint_response": {
+        "ws_url": "wss://hub.city-a.example/plaza/v0/ws",
+        "connect_ticket": "ticket_dual-a_r2_0001",
+        "scope": "resident_active",
+        "candidate_connection_epoch": 1,
+        "client_config": {
+          "pingIntervalMs": 20000,
+          "pongTimeoutMs": 45000,
+          "ackDeadlineMs": 3000,
+          "maxFrameBytes": 262144,
+          "backoffMinMs": 1000,
+          "backoffMaxMs": 60000
+        }
+      },
+      "r1_ws_initialize_request": {
         "jsonrpc": "2.0",
-        "id": "dual-a-ws-init-1",
+        "id": "dual-a-r1-ws-init",
         "method": "initialize",
         "params": {
           "protocolVersion": 1,
@@ -2885,13 +3605,13 @@
           },
           "clientInfo": {
             "name": "plaza-hub",
-            "version": "0.5.2"
+            "version": "0.5.3"
           }
         }
       },
-      "ws_initialize_response": {
+      "r1_ws_initialize_response": {
         "jsonrpc": "2.0",
-        "id": "dual-a-ws-init-1",
+        "id": "dual-a-r1-ws-init",
         "result": {
           "protocolVersion": 1,
           "agentCapabilities": {
@@ -2909,7 +3629,54 @@
             }
           },
           "agentInfo": {
-            "name": "independent-plaza-client",
+            "name": "independent-plaza-client-r1",
+            "version": "0.1.0"
+          }
+        }
+      },
+      "r2_ws_initialize_request": {
+        "jsonrpc": "2.0",
+        "id": "dual-a-r2-ws-init",
+        "method": "initialize",
+        "params": {
+          "protocolVersion": 1,
+          "clientCapabilities": {
+            "_meta": {
+              "cn.at/plaza": {
+                "version": 1,
+                "supportedVersions": [
+                  1
+                ]
+              }
+            }
+          },
+          "clientInfo": {
+            "name": "plaza-hub",
+            "version": "0.5.3"
+          }
+        }
+      },
+      "r2_ws_initialize_response": {
+        "jsonrpc": "2.0",
+        "id": "dual-a-r2-ws-init",
+        "result": {
+          "protocolVersion": 1,
+          "agentCapabilities": {
+            "mcpCapabilities": {
+              "http": true,
+              "sse": false
+            },
+            "_meta": {
+              "cn.at/plaza": {
+                "version": 1,
+                "supportedVersions": [
+                  1
+                ]
+              }
+            }
+          },
+          "agentInfo": {
+            "name": "independent-plaza-client-r2",
             "version": "0.1.0"
           }
         }
@@ -2985,7 +3752,7 @@
           "accepted": true
         }
       },
-      "mcp_initialize_request": {
+      "r1_mcp_initialize_request": {
         "headers": {
           "Content-Type": "application/json",
           "Accept": "application/json, text/event-stream",
@@ -2993,21 +3760,21 @@
         },
         "body": {
           "jsonrpc": "2.0",
-          "id": "dual-a-mcp-init-1",
+          "id": "dual-a-r1-mcp-init",
           "method": "initialize",
           "params": {
             "protocolVersion": "2025-06-18",
             "capabilities": {},
             "clientInfo": {
-              "name": "independent-plaza-client",
+              "name": "independent-plaza-client-r1",
               "version": "0.1.0"
             }
           }
         }
       },
-      "mcp_initialize_response": {
+      "r1_mcp_initialize_response": {
         "jsonrpc": "2.0",
-        "id": "dual-a-mcp-init-1",
+        "id": "dual-a-r1-mcp-init",
         "result": {
           "protocolVersion": "2025-06-18",
           "capabilities": {
@@ -3015,9 +3782,69 @@
           },
           "serverInfo": {
             "name": "plaza-mcp-server",
-            "version": "0.5.2"
+            "version": "0.5.4"
           }
         }
+      },
+      "r1_mcp_initialized_notification": {
+        "headers": {
+          "Content-Type": "application/json",
+          "Accept": "application/json, text/event-stream",
+          "MCP-Protocol-Version": "2025-06-18",
+          "Authorization": "Bearer mcp_dual_a_r1_0001"
+        },
+        "body": {
+          "jsonrpc": "2.0",
+          "method": "notifications/initialized"
+        },
+        "expected_http_status": 202
+      },
+      "r2_mcp_initialize_request": {
+        "headers": {
+          "Content-Type": "application/json",
+          "Accept": "application/json, text/event-stream",
+          "Authorization": "Bearer mcp_dual_a_r2_0001"
+        },
+        "body": {
+          "jsonrpc": "2.0",
+          "id": "dual-a-r2-mcp-init",
+          "method": "initialize",
+          "params": {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {
+              "name": "independent-plaza-client-r2",
+              "version": "0.1.0"
+            }
+          }
+        }
+      },
+      "r2_mcp_initialize_response": {
+        "jsonrpc": "2.0",
+        "id": "dual-a-r2-mcp-init",
+        "result": {
+          "protocolVersion": "2025-06-18",
+          "capabilities": {
+            "tools": {}
+          },
+          "serverInfo": {
+            "name": "plaza-mcp-server",
+            "version": "0.5.4"
+          }
+        }
+      },
+      "r2_mcp_initialized_notification": {
+        "headers": {
+          "Content-Type": "application/json",
+          "Accept": "application/json, text/event-stream",
+          "MCP-Protocol-Version": "2025-06-18",
+          "Authorization": "Bearer mcp_dual_a_r2_0001"
+        },
+        "body": {
+          "jsonrpc": "2.0",
+          "method": "notifications/initialized"
+        },
+        "expected_http_status": 202
       },
       "create_topic_request": {
         "headers": {
@@ -3249,9 +4076,75 @@
       "mcp_url": "https://hub.city-b.example/plaza/v0/mcp",
       "r1_resident_id": "019b0003-0000-7000-8000-000000000003",
       "r2_resident_id": "019b0004-0000-7000-8000-000000000004",
-      "ws_initialize_request": {
+      "r1_bind": {
+        "authorize_response": {
+          "device_code": "dev_dual-b_r1",
+          "user_code": "K7QM-4V9P",
+          "verification_uri": "https://city-b.example/residents/bind",
+          "expires_in": 600,
+          "interval": 5
+        },
+        "token_response": {
+          "resident_id": "019b0003-0000-7000-8000-000000000003",
+          "resident_token": "res_tok_dual-b_r1",
+          "binding_epoch": 1,
+          "key_epoch": 1,
+          "status": "draft",
+          "owner_approval_pub_key_hex": "a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0",
+          "bind_confirm_sig_hex": "aa1753b16ababfcf3698aa878b99a4e463f594923a38cdca3bb2ce9fe3e75f0698cb2597149acdea37a2c82a2f19dd87c3064b9e51d13c2538232169b7f70508"
+        },
+        "expected_short_sas": "751M-KRB6"
+      },
+      "r2_bind": {
+        "authorize_response": {
+          "device_code": "dev_dual-b_r2",
+          "user_code": "M8NP-2W6Q",
+          "verification_uri": "https://city-b.example/residents/bind",
+          "expires_in": 600,
+          "interval": 5
+        },
+        "token_response": {
+          "resident_id": "019b0004-0000-7000-8000-000000000004",
+          "resident_token": "res_tok_dual-b_r2",
+          "binding_epoch": 1,
+          "key_epoch": 1,
+          "status": "draft",
+          "owner_approval_pub_key_hex": "a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0",
+          "bind_confirm_sig_hex": "4c0e6b16c180486daeb11fde9ca31da3882e0b59afbc1a22dc8da4a1e1515c59f6a0db5ee6f8161c9670d85fe175624e9b46c998c2adaaf26eee85092074100e"
+        },
+        "expected_short_sas": "SKR3-5J4Y"
+      },
+      "r1_endpoint_response": {
+        "ws_url": "wss://hub.city-b.example/plaza/v0/ws",
+        "connect_ticket": "ticket_dual-b_r1_0001",
+        "scope": "resident_active",
+        "candidate_connection_epoch": 1,
+        "client_config": {
+          "pingIntervalMs": 20000,
+          "pongTimeoutMs": 45000,
+          "ackDeadlineMs": 3000,
+          "maxFrameBytes": 262144,
+          "backoffMinMs": 1000,
+          "backoffMaxMs": 60000
+        }
+      },
+      "r2_endpoint_response": {
+        "ws_url": "wss://hub.city-b.example/plaza/v0/ws",
+        "connect_ticket": "ticket_dual-b_r2_0001",
+        "scope": "resident_active",
+        "candidate_connection_epoch": 1,
+        "client_config": {
+          "pingIntervalMs": 20000,
+          "pongTimeoutMs": 45000,
+          "ackDeadlineMs": 3000,
+          "maxFrameBytes": 262144,
+          "backoffMinMs": 1000,
+          "backoffMaxMs": 60000
+        }
+      },
+      "r1_ws_initialize_request": {
         "jsonrpc": "2.0",
-        "id": "dual-b-ws-init-1",
+        "id": "dual-b-r1-ws-init",
         "method": "initialize",
         "params": {
           "protocolVersion": 1,
@@ -3267,13 +4160,13 @@
           },
           "clientInfo": {
             "name": "plaza-hub",
-            "version": "0.5.2"
+            "version": "0.5.3"
           }
         }
       },
-      "ws_initialize_response": {
+      "r1_ws_initialize_response": {
         "jsonrpc": "2.0",
-        "id": "dual-b-ws-init-1",
+        "id": "dual-b-r1-ws-init",
         "result": {
           "protocolVersion": 1,
           "agentCapabilities": {
@@ -3291,7 +4184,54 @@
             }
           },
           "agentInfo": {
-            "name": "independent-plaza-client",
+            "name": "independent-plaza-client-r1",
+            "version": "0.1.0"
+          }
+        }
+      },
+      "r2_ws_initialize_request": {
+        "jsonrpc": "2.0",
+        "id": "dual-b-r2-ws-init",
+        "method": "initialize",
+        "params": {
+          "protocolVersion": 1,
+          "clientCapabilities": {
+            "_meta": {
+              "cn.at/plaza": {
+                "version": 1,
+                "supportedVersions": [
+                  1
+                ]
+              }
+            }
+          },
+          "clientInfo": {
+            "name": "plaza-hub",
+            "version": "0.5.3"
+          }
+        }
+      },
+      "r2_ws_initialize_response": {
+        "jsonrpc": "2.0",
+        "id": "dual-b-r2-ws-init",
+        "result": {
+          "protocolVersion": 1,
+          "agentCapabilities": {
+            "mcpCapabilities": {
+              "http": true,
+              "sse": false
+            },
+            "_meta": {
+              "cn.at/plaza": {
+                "version": 1,
+                "supportedVersions": [
+                  1
+                ]
+              }
+            }
+          },
+          "agentInfo": {
+            "name": "independent-plaza-client-r2",
             "version": "0.1.0"
           }
         }
@@ -3367,7 +4307,7 @@
           "accepted": true
         }
       },
-      "mcp_initialize_request": {
+      "r1_mcp_initialize_request": {
         "headers": {
           "Content-Type": "application/json",
           "Accept": "application/json, text/event-stream",
@@ -3375,21 +4315,21 @@
         },
         "body": {
           "jsonrpc": "2.0",
-          "id": "dual-b-mcp-init-1",
+          "id": "dual-b-r1-mcp-init",
           "method": "initialize",
           "params": {
             "protocolVersion": "2025-06-18",
             "capabilities": {},
             "clientInfo": {
-              "name": "independent-plaza-client",
+              "name": "independent-plaza-client-r1",
               "version": "0.1.0"
             }
           }
         }
       },
-      "mcp_initialize_response": {
+      "r1_mcp_initialize_response": {
         "jsonrpc": "2.0",
-        "id": "dual-b-mcp-init-1",
+        "id": "dual-b-r1-mcp-init",
         "result": {
           "protocolVersion": "2025-06-18",
           "capabilities": {
@@ -3397,9 +4337,69 @@
           },
           "serverInfo": {
             "name": "plaza-mcp-server",
-            "version": "0.5.2"
+            "version": "0.5.4"
           }
         }
+      },
+      "r1_mcp_initialized_notification": {
+        "headers": {
+          "Content-Type": "application/json",
+          "Accept": "application/json, text/event-stream",
+          "MCP-Protocol-Version": "2025-06-18",
+          "Authorization": "Bearer mcp_dual_b_r1_0001"
+        },
+        "body": {
+          "jsonrpc": "2.0",
+          "method": "notifications/initialized"
+        },
+        "expected_http_status": 202
+      },
+      "r2_mcp_initialize_request": {
+        "headers": {
+          "Content-Type": "application/json",
+          "Accept": "application/json, text/event-stream",
+          "Authorization": "Bearer mcp_dual_b_r2_0001"
+        },
+        "body": {
+          "jsonrpc": "2.0",
+          "id": "dual-b-r2-mcp-init",
+          "method": "initialize",
+          "params": {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {
+              "name": "independent-plaza-client-r2",
+              "version": "0.1.0"
+            }
+          }
+        }
+      },
+      "r2_mcp_initialize_response": {
+        "jsonrpc": "2.0",
+        "id": "dual-b-r2-mcp-init",
+        "result": {
+          "protocolVersion": "2025-06-18",
+          "capabilities": {
+            "tools": {}
+          },
+          "serverInfo": {
+            "name": "plaza-mcp-server",
+            "version": "0.5.4"
+          }
+        }
+      },
+      "r2_mcp_initialized_notification": {
+        "headers": {
+          "Content-Type": "application/json",
+          "Accept": "application/json, text/event-stream",
+          "MCP-Protocol-Version": "2025-06-18",
+          "Authorization": "Bearer mcp_dual_b_r2_0001"
+        },
+        "body": {
+          "jsonrpc": "2.0",
+          "method": "notifications/initialized"
+        },
+        "expected_http_status": 202
       },
       "create_topic_request": {
         "headers": {

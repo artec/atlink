@@ -23,8 +23,9 @@ pub use dispatch::{
     PlazaDispatchWritePermit, PlazaNewTaskParams, PlazaReservationState, PlazaTaskAckParams,
     PlazaTaskDispatchParams, PlazaTaskKind, TaskWriteAuthError, build_task_ack_response_frame,
     build_task_dispatch_frame, can_deliver_existing_result, evaluate_plaza_dispatch_ack,
-    parse_plaza_delivery_id, plaza_delivery_id, reconcile_plaza_dispatch_on_disconnect,
-    resolve_task_write_auth_ref, validate_task_auth_pair, validate_task_dispatch_params,
+    is_valid_uuid, parse_plaza_delivery_id, plaza_delivery_id,
+    reconcile_plaza_dispatch_on_disconnect, resolve_task_write_auth_ref, validate_task_auth_pair,
+    validate_task_dispatch_params,
 };
 pub use handshake::{
     CAP_PLAZA, MCP_PROTOCOL_VERSION_2025_06_18, METHOD_PLAZA_NOTIFY, METHOD_PLAZA_SESSION_GRANT,

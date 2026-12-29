@@ -53,6 +53,12 @@ const VALID_SOUL_DECISIONS = new Set<string>(["approved", "rejected"]);
 const VALID_AUTH_REF_KINDS = new Set<string>(["approval", "grant"]);
 const VALID_TASK_KINDS = new Set<string>(["delegate_topic", "auto_respond"]);
 const VALID_TASK_AUTH_KINDS = new Set<string>(["owner_delegate", "grant"]);
+const UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+
+/** 严格校验标准 36 字符 UUID（`8-4-4-4-12` 十六进制格式，与 Rust `is_valid_uuid` 一致）。 */
+export function isValidUuid(raw: unknown): raw is string {
+  return typeof raw === "string" && UUID_RE.test(raw);
+}
 
 const TWO_LABEL_PUBLIC_SUFFIXES = new Set([
   "com.cn", "net.cn", "org.cn", "gov.cn", "edu.cn", "ac.cn",
@@ -1060,17 +1066,16 @@ export function resolveTaskWriteAuthRef(params: {
     return { ok: false, code: "observe_only_mode" };
   }
   if (params.taskAuthKind === "grant") {
-    const gid = typeof params.taskGrantId === "string" ? params.taskGrantId.trim() : "";
-    if (!gid) return { ok: false, code: "invalid_task_auth_pair" };
+    if (!isValidUuid(params.taskGrantId)) return { ok: false, code: "invalid_task_auth_pair" };
     if (params.autonomyMode !== "auto_budget") {
       return { ok: false, code: "auth_ref_kind_mismatch_for_mode" };
     }
-    if (!params.activeGrantIds.includes(gid)) {
+    if (!params.activeGrantIds.includes(params.taskGrantId)) {
       return { ok: false, code: "task_grant_revoked_cannot_rebind" };
     }
-    return { ok: true, authRef: { kind: "grant", id: gid } };
+    return { ok: true, authRef: { kind: "grant", id: params.taskGrantId } };
   }
-  if (params.taskGrantId !== null && params.taskGrantId !== undefined) {
+  if (params.taskGrantId !== null) {
     return { ok: false, code: "invalid_task_auth_pair" };
   }
   if (params.autonomyMode === "draft_confirm") {
@@ -1102,13 +1107,13 @@ export function validateTaskDispatchParams(
   ) {
     return { ok: false, code: "invalid_task_auth_pair" };
   }
+  if (!Object.prototype.hasOwnProperty.call(dispatch, "task_grant_id")) {
+    return { ok: false, code: "invalid_task_auth_pair" };
+  }
   if (dispatch.task_auth_kind === "owner_delegate" && dispatch.task_grant_id !== null) {
     return { ok: false, code: "invalid_task_auth_pair" };
   }
-  if (
-    dispatch.task_auth_kind === "grant" &&
-    (typeof dispatch.task_grant_id !== "string" || !dispatch.task_grant_id.trim())
-  ) {
+  if (dispatch.task_auth_kind === "grant" && !isValidUuid(dispatch.task_grant_id)) {
     return { ok: false, code: "invalid_task_auth_pair" };
   }
   if (dispatch.delivery_id !== plazaDeliveryId(dispatch.task_id)) {

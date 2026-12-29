@@ -163,8 +163,7 @@ pub fn resolve_task_write_auth_ref(
     match task_auth_kind {
         PlazaTaskAuthKind::Grant => {
             let gid = task_grant_id
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
+                .filter(|s| is_valid_uuid(s))
                 .ok_or(TaskWriteAuthError::InvalidTaskAuthPair)?;
             if autonomy_mode != AutonomyMode::AutoBudget {
                 return Err(TaskWriteAuthError::ModeRequiresAutoBudgetForGrantTask);
@@ -210,14 +209,32 @@ pub fn resolve_task_write_auth_ref(
     }
 }
 
-/// 校验任务发起凭据对 `(task_auth_kind, task_grant_id)` 合法性。
+/// 严格校验标准 36 字符 UUID（`8-4-4-4-12` 十六进制格式，与 Web SDK 逐字符一致）。
+pub fn is_valid_uuid(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    if bytes.len() != 36 {
+        return false;
+    }
+    for (idx, &b) in bytes.iter().enumerate() {
+        if matches!(idx, 8 | 13 | 18 | 23) {
+            if b != b'-' {
+                return false;
+            }
+        } else if !b.is_ascii_hexdigit() {
+            return false;
+        }
+    }
+    true
+}
+
+/// 校验任务发起凭据对 `(task_auth_kind, task_grant_id)` 合法性（`grant` 必为标准 UUID）。
 pub fn validate_task_auth_pair(
     task_auth_kind: PlazaTaskAuthKind,
     task_grant_id: Option<&str>,
 ) -> Result<(), PlazaDispatchValidationError> {
     match task_auth_kind {
         PlazaTaskAuthKind::OwnerDelegate if task_grant_id.is_none() => Ok(()),
-        PlazaTaskAuthKind::Grant if task_grant_id.is_some_and(|s| !s.trim().is_empty()) => Ok(()),
+        PlazaTaskAuthKind::Grant if task_grant_id.is_some_and(is_valid_uuid) => Ok(()),
         _ => Err(PlazaDispatchValidationError::InvalidTaskAuthPair),
     }
 }
@@ -247,8 +264,22 @@ impl PlazaDispatchWritePermit {
     }
 }
 
-/// 下行可执行投递帧 `_cn.at/plaza/task/dispatch` 参数（规范 §5.1）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// 区分 JSON 字段缺失与显式 `null`（规范 §5.1 要求 `task_grant_id` 必显式存在）。
+#[derive(Default)]
+enum ExplicitNullableString {
+    #[default]
+    Missing,
+    Explicit(Option<String>),
+}
+
+impl<'de> Deserialize<'de> for ExplicitNullableString {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Option::<String>::deserialize(deserializer).map(Self::Explicit)
+    }
+}
+
+/// 下行可执行投递帧 `_cn.at/plaza/task/dispatch` 参数（规范 §5.1，`task_grant_id` 严禁省略）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PlazaTaskDispatchParams {
     pub delivery_id: String,
     pub task_id: String,
@@ -266,6 +297,56 @@ pub struct PlazaTaskDispatchParams {
     pub origin_content_rev: Option<u64>,
     pub expires_at_ms: u64,
     pub prompt_summary: String,
+}
+
+impl<'de> Deserialize<'de> for PlazaTaskDispatchParams {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Raw {
+            delivery_id: String,
+            task_id: String,
+            task_kind: PlazaTaskKind,
+            task_auth_kind: PlazaTaskAuthKind,
+            #[serde(default)]
+            task_grant_id: ExplicitNullableString,
+            city_origin: String,
+            resident_id: String,
+            binding_epoch: u64,
+            auth_epoch: u64,
+            dispatched_connection_epoch: u64,
+            target_sector_slug: String,
+            target_topic_id: Option<String>,
+            origin_base_seq: Option<u32>,
+            origin_content_rev: Option<u64>,
+            expires_at_ms: u64,
+            prompt_summary: String,
+        }
+        let raw = Raw::deserialize(deserializer)?;
+        let task_grant_id = match raw.task_grant_id {
+            ExplicitNullableString::Missing => {
+                return Err(serde::de::Error::missing_field("task_grant_id"));
+            }
+            ExplicitNullableString::Explicit(val) => val,
+        };
+        Ok(Self {
+            delivery_id: raw.delivery_id,
+            task_id: raw.task_id,
+            task_kind: raw.task_kind,
+            task_auth_kind: raw.task_auth_kind,
+            task_grant_id,
+            city_origin: raw.city_origin,
+            resident_id: raw.resident_id,
+            binding_epoch: raw.binding_epoch,
+            auth_epoch: raw.auth_epoch,
+            dispatched_connection_epoch: raw.dispatched_connection_epoch,
+            target_sector_slug: raw.target_sector_slug,
+            target_topic_id: raw.target_topic_id,
+            origin_base_seq: raw.origin_base_seq,
+            origin_content_rev: raw.origin_content_rev,
+            expires_at_ms: raw.expires_at_ms,
+            prompt_summary: raw.prompt_summary,
+        })
+    }
 }
 
 /// 校验收到的 `_cn.at/plaza/task/dispatch` 载荷（在查重、占槽与记账前调用，规范 §5.1）。

@@ -25,6 +25,7 @@ struct MockSession {
     connection_epoch: u64,
     auth_epoch: u64,
     pub_key: Ed25519PublicKey,
+    mcp_initialized: bool,
 }
 
 #[derive(Clone)]
@@ -35,15 +36,23 @@ struct MockTopic {
     moves_written: usize,
 }
 
-/// 无 I/O 模拟城邦状态机：真实执行主流程、PL-I3/模式规则、幂等回执重放与丢通知恢复。
+#[derive(Clone)]
+struct MockActiveFloor {
+    holder: String,
+    intended_move_type: MoveType,
+    floor: PlazaActiveFloorStatus,
+}
+
+/// 无 I/O 模拟城邦状态机：真实执行 HTTP MCP 初始化门控、8 项原麦匹配（含动作类型）、主流程、PL-I3/模式规则、带任务终态拒收、幂等回执重放与丢通知恢复。
 #[derive(Clone)]
 struct MockPlazaHub {
     city_origin: String,
     sessions: HashMap<String, MockSession>,
     topics: HashMap<String, MockTopic>,
-    active_floors: HashMap<String, (String, PlazaActiveFloorStatus)>,
+    active_floors: HashMap<String, MockActiveFloor>,
     queue_occupied: HashSet<String>,
-    receipts: HashMap<(String, String, String), (String, Value)>,
+    queued_move_types: HashMap<(String, String), MoveType>,
+    receipts: HashMap<(String, String, String), (String, bool, Value)>,
     tasks: HashMap<String, PlazaDispatchRecord>,
     active_grants: HashSet<String>,
     settlement_count: usize,
@@ -57,11 +66,34 @@ impl MockPlazaHub {
             topics: HashMap::new(),
             active_floors: HashMap::new(),
             queue_occupied: HashSet::new(),
+            queued_move_types: HashMap::new(),
             receipts: HashMap::new(),
             tasks: HashMap::new(),
             active_grants: HashSet::new(),
             settlement_count: 0,
         }
+    }
+
+    /// 排队晋升时沿用原举手声明的 `intended_move_type`（规范 §5.4）。
+    fn promote_queued_floor(
+        &mut self,
+        topic_id: &str,
+        resident_id: &str,
+        floor: PlazaActiveFloorStatus,
+    ) {
+        let intended_move_type = self
+            .queued_move_types
+            .remove(&(topic_id.to_string(), resident_id.to_string()))
+            .expect("晋升发言麦必须对应已排队的原始举手动作");
+        self.queue_occupied.remove(topic_id);
+        self.active_floors.insert(
+            topic_id.to_string(),
+            MockActiveFloor {
+                holder: resident_id.to_string(),
+                intended_move_type,
+                floor,
+            },
+        );
     }
 
     fn register_session(&mut self, grant: &PlazaSessionGrantParams, pub_key: Ed25519PublicKey) {
@@ -73,19 +105,73 @@ impl MockPlazaHub {
                 connection_epoch: grant.connection_epoch,
                 auth_epoch: grant.auth_epoch,
                 pub_key,
+                mcp_initialized: false,
             },
         );
+    }
+
+    /// 强门控 HTTP MCP 建连顺序（规范 §3.3）：先 `initialize` 再 `notifications/initialized`，未完成前严禁调用任何工具。
+    fn exec_mcp_initialize(
+        &mut self,
+        init_req: &Value,
+        init_resp: &Value,
+        initialized_notif: &Value,
+    ) {
+        let auth = init_req["headers"]["Authorization"]
+            .as_str()
+            .expect("MCP initialize 缺少 Authorization 头");
+        let accept = init_req["headers"]["Accept"]
+            .as_str()
+            .expect("MCP initialize 缺少 Accept 头");
+        assert!(accept.contains("application/json") && accept.contains("text/event-stream"));
+        assert_eq!(init_req["body"]["jsonrpc"], "2.0");
+        assert_eq!(init_req["body"]["method"], "initialize");
+        assert_eq!(
+            init_req["body"]["params"]["protocolVersion"],
+            MCP_PROTOCOL_VERSION_2025_06_18
+        );
+        assert_eq!(init_resp["jsonrpc"], "2.0");
+        assert_eq!(init_resp["id"], init_req["body"]["id"]);
+        assert_eq!(
+            init_resp["result"]["protocolVersion"],
+            MCP_PROTOCOL_VERSION_2025_06_18
+        );
+        assert_eq!(initialized_notif["headers"]["Authorization"], auth);
+        assert_eq!(
+            initialized_notif["headers"]["MCP-Protocol-Version"],
+            MCP_PROTOCOL_VERSION_2025_06_18
+        );
+        assert_eq!(initialized_notif["body"]["jsonrpc"], "2.0");
+        assert_eq!(
+            initialized_notif["body"]["method"],
+            "notifications/initialized"
+        );
+        assert!(initialized_notif["body"].get("id").is_none());
+        assert_eq!(initialized_notif["expected_http_status"], 202);
+        let sess = self
+            .sessions
+            .get_mut(auth)
+            .unwrap_or_else(|| panic!("MCP initialize 指向未注册会话: {auth}"));
+        sess.mcp_initialized = true;
     }
 
     fn exec_mcp_tool(&mut self, req: &Value, expected_move_id: Option<&str>, now_ms: u64) -> Value {
         let auth = req["headers"]["Authorization"]
             .as_str()
             .expect("MCP 请求缺少 Authorization 头");
+        assert_eq!(
+            req["headers"]["MCP-Protocol-Version"], MCP_PROTOCOL_VERSION_2025_06_18,
+            "tools/call 必须携带 MCP-Protocol-Version: 2025-06-18"
+        );
         let sess = self
             .sessions
             .get(auth)
             .unwrap_or_else(|| panic!("未注册的 Bearer 会话: {auth}"))
             .clone();
+        assert!(
+            sess.mcp_initialized,
+            "令牌 {auth} 尚未完成 HTTP MCP initialize + notifications/initialized 握手，禁止直接调用 tools/call"
+        );
         let body = &req["body"];
         let id = body["id"].clone();
         let tool = body["params"]["name"].as_str().unwrap();
@@ -175,14 +261,14 @@ impl MockPlazaHub {
             TOOL_PLAZA_REQUEST_FLOOR.to_string(),
             idem_key.to_string(),
         );
-        if let Some((saved_digest, saved_sc)) = self.receipts.get(&receipt_k) {
+        if let Some((saved_digest, saved_is_err, saved_sc)) = self.receipts.get(&receipt_k) {
             assert_eq!(saved_digest, &digest, "同举手键业务摘要冲突");
             let mut sc = saved_sc.clone();
             sc["replayed"] = json!(true);
             return json!({
                 "jsonrpc": "2.0",
                 "id": id,
-                "result": { "isError": false, "content": [{ "type": "text", "text": "replayed" }], "structuredContent": sc }
+                "result": { "isError": saved_is_err, "content": [{ "type": "text", "text": "replayed" }], "structuredContent": sc }
             });
         }
         if let Err(code) = check_auth_kind_for_mode(sess.autonomy_mode, auth_ref.kind) {
@@ -202,8 +288,10 @@ impl MockPlazaHub {
             return tool_err(id, "consecutive_self_move_forbidden", 409);
         }
         if self.queue_occupied.contains(topic_id) {
+            self.queued_move_types
+                .insert((topic_id.to_string(), sess.resident_id.clone()), move_type);
             let sc = json!({ "idempotency_key": idem_key, "state": "queued", "slot_no": 1, "replayed": false });
-            self.receipts.insert(receipt_k, (digest, sc.clone()));
+            self.receipts.insert(receipt_k, (digest, false, sc.clone()));
             return json!({
                 "jsonrpc": "2.0",
                 "id": id,
@@ -228,10 +316,14 @@ impl MockPlazaHub {
         };
         self.active_floors.insert(
             topic_id.to_string(),
-            (sess.resident_id.clone(), floor.clone()),
+            MockActiveFloor {
+                holder: sess.resident_id.clone(),
+                intended_move_type: move_type,
+                floor: floor.clone(),
+            },
         );
         let sc = json!({ "state": "floor_held", "active_floor": floor });
-        self.receipts.insert(receipt_k, (digest, sc.clone()));
+        self.receipts.insert(receipt_k, (digest, false, sc.clone()));
         json!({
             "jsonrpc": "2.0",
             "id": id,
@@ -275,17 +367,80 @@ impl MockPlazaHub {
             TOOL_PLAZA_COMMIT_MOVE.to_string(),
             env.idempotency_key.clone(),
         );
-        if let Some((saved_digest, saved_sc)) = self.receipts.get(&receipt_k) {
+        if let Some((saved_digest, saved_is_err, saved_sc)) = self.receipts.get(&receipt_k) {
             assert_eq!(saved_digest, &digest);
             let mut sc = saved_sc.clone();
             sc["replayed"] = json!(true);
             return json!({
                 "jsonrpc": "2.0",
                 "id": id,
-                "result": { "isError": false, "content": [{ "type": "text", "text": "replayed" }], "structuredContent": sc }
+                "result": { "isError": saved_is_err, "content": [{ "type": "text", "text": "replayed" }], "structuredContent": sc }
             });
         }
+        // 已终态任务禁止换新幂等键重复提交（规范 §5.4）
+        if let Some(tid) = &env.task_id
+            && let Some(task) = self.tasks.get(tid)
+            && matches!(
+                task.state,
+                PlazaDispatchState::Completed
+                    | PlazaDispatchState::Failed
+                    | PlazaDispatchState::Cancelled
+            )
+        {
+            return tool_err(id, "task_already_finalized", 409);
+        }
+        // 必须在任何内容审核/脱敏与结算分支前核对全部 8 项原麦字段（含 intended_move_type == move_type）
+        check_auth_kind_for_mode(sess.autonomy_mode, env.auth_ref.kind).unwrap();
+        let Some(active) = self.active_floors.get(&env.topic_id) else {
+            return tool_err(id, "floor_not_held_or_stale", 409);
+        };
+        let floor = &active.floor;
+        if active.holder != sess.resident_id
+            || floor.floor_lease_id != env.floor_lease_id
+            || floor.floor_epoch != env.floor_epoch
+            || floor.connection_epoch != sess.connection_epoch
+            || floor.granted_base_seq != env.base_seq
+            || floor.granted_content_rev != env.content_rev
+            || floor.task_id != env.task_id
+            || floor.auth_ref != env.auth_ref
+            || active.intended_move_type != env.move_type
+        {
+            return tool_err(id, "floor_not_held_or_stale", 409);
+        }
+        assert_ne!(
+            self.topics[&env.topic_id].last_move_resident_id, sess.resident_id,
+            "PL-I3 禁同人连楼"
+        );
+
+        // 内容脱敏拒收按是否带任务严格分轨（规范 §5.4）
         if body_md.contains("sk-demo-scrub-violation") {
+            if let Some(tid) = &env.task_id {
+                let task = self.tasks.get_mut(tid).expect("带任务提交必须存在任务记录");
+                task.mark_content_rejected("scrub_violation", now_ms)
+                    .unwrap();
+                assert_eq!(task.state, PlazaDispatchState::Failed);
+                assert_eq!(task.reservation, PlazaReservationState::Settled);
+                self.active_floors.remove(&env.topic_id);
+                self.settlement_count += 1;
+                let sc = json!({
+                    "code": "scrub_violation",
+                    "httpEquivalent": 422,
+                    "floor_released": true,
+                    "task_state": "failed",
+                    "reservation_state": "settled",
+                    "replayed": false
+                });
+                self.receipts.insert(receipt_k, (digest, true, sc.clone()));
+                return json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "isError": true,
+                        "content": [{ "type": "text", "text": "scrub_violation" }],
+                        "structuredContent": sc
+                    }
+                });
+            }
             return json!({
                 "jsonrpc": "2.0",
                 "id": id,
@@ -296,24 +451,8 @@ impl MockPlazaHub {
                 }
             });
         }
-        let (holder, floor) = self
-            .active_floors
-            .get(&env.topic_id)
-            .expect("提交发言必须持有活跃麦");
-        assert_eq!(holder, &sess.resident_id);
-        assert_eq!(floor.floor_lease_id, env.floor_lease_id);
-        assert_eq!(floor.floor_epoch, env.floor_epoch);
-        assert_eq!(floor.connection_epoch, sess.connection_epoch);
-        assert_eq!(floor.granted_base_seq, env.base_seq);
-        assert_eq!(floor.granted_content_rev, env.content_rev);
-        assert_eq!(floor.task_id, env.task_id);
-        assert_eq!(floor.auth_ref, env.auth_ref);
 
         let topic = self.topics.get_mut(&env.topic_id).unwrap();
-        assert_ne!(
-            topic.last_move_resident_id, sess.resident_id,
-            "PL-I3 禁同人连楼"
-        );
         topic.latest_seq += 1;
         topic.content_rev += 1;
         topic.last_move_resident_id = sess.resident_id.clone();
@@ -334,7 +473,7 @@ impl MockPlazaHub {
             "content_rev": topic.content_rev,
             "replayed": false
         });
-        self.receipts.insert(receipt_k, (digest, sc.clone()));
+        self.receipts.insert(receipt_k, (digest, false, sc.clone()));
         json!({
             "jsonrpc": "2.0",
             "id": id,
@@ -348,9 +487,13 @@ impl MockPlazaHub {
             let active_floor = self
                 .active_floors
                 .get(tid)
-                .filter(|(holder, _)| holder == &sess.resident_id)
-                .and_then(|(_, f)| {
-                    project_active_floor_for_status(Some(f), sess.connection_epoch, now_ms)
+                .filter(|active| active.holder == sess.resident_id)
+                .and_then(|active| {
+                    project_active_floor_for_status(
+                        Some(&active.floor),
+                        sess.connection_epoch,
+                        now_ms,
+                    )
                 });
             let slot_state = if active_floor.is_some() {
                 "floor_held"
@@ -540,7 +683,19 @@ fn stateful_replay_r1_create_and_r2_second_move_with_grant_selection_and_negativ
     );
     let r1_trial_grant: PlazaSessionGrantParams =
         serde_json::from_value(pos["hub_session_grant_request"]["params"].clone()).unwrap();
-    validate_session_grant(&r1_trial_grant, city_a, &bound_r1_id, 1, &fence).unwrap();
+    validate_session_grant(
+        &r1_trial_grant,
+        city_a,
+        &bound_r1_id,
+        ep.candidate_connection_epoch,
+        &fence,
+    )
+    .unwrap();
+    assert_eq!(r1_trial_grant.scope, ep.scope);
+    assert_eq!(
+        r1_trial_grant.connection_epoch,
+        ep.candidate_connection_epoch
+    );
 
     // 校验所有握手/grant 负例（含未知 scope 与错 resident_id）
     for neg in v["ws_handshake"]["negative_cases"].as_array().unwrap() {
@@ -591,11 +746,28 @@ fn stateful_replay_r1_create_and_r2_second_move_with_grant_selection_and_negativ
         verify_trial_answer(&r1_kp.public_key(), &env, city_a, &sig).unwrap();
     }
 
+    let r1_upgrade_ep: PlazaEndpointResponse =
+        serde_json::from_value(lc["r1_upgrade_reconnect"]["endpoint_response"].clone()).unwrap();
+    fence
+        .validate_machine_ws_endpoint(&r1_upgrade_ep.ws_url)
+        .unwrap();
     let r1_active_grant: PlazaSessionGrantParams = serde_json::from_value(
         lc["r1_upgrade_reconnect"]["hub_session_grant_request"]["params"].clone(),
     )
     .unwrap();
-    validate_session_grant(&r1_active_grant, city_a, &bound_r1_id, 2, &fence).unwrap();
+    validate_session_grant(
+        &r1_active_grant,
+        city_a,
+        &bound_r1_id,
+        r1_upgrade_ep.candidate_connection_epoch,
+        &fence,
+    )
+    .unwrap();
+    assert_eq!(r1_active_grant.scope, r1_upgrade_ep.scope);
+    assert_eq!(
+        r1_active_grant.connection_epoch,
+        r1_upgrade_ep.candidate_connection_epoch
+    );
     let r2_auto_grant: PlazaSessionGrantParams = serde_json::from_value(
         lc["r2_auto_session"]["hub_session_grant_request"]["params"].clone(),
     )
@@ -623,9 +795,30 @@ fn stateful_replay_r1_create_and_r2_second_move_with_grant_selection_and_negativ
     .unwrap();
 
     let mut hub = MockPlazaHub::new(city_a);
+    hub.register_session(&r1_trial_grant, r1_kp.public_key());
+    hub.exec_mcp_initialize(
+        &pos["http_mcp_initialize_request"],
+        &pos["http_mcp_initialize_response"],
+        &pos["http_mcp_initialized_notification"],
+    );
     hub.register_session(&r1_active_grant, r1_kp.public_key());
+    hub.exec_mcp_initialize(
+        &lc["r1_upgrade_reconnect"]["http_mcp_initialize_request"],
+        &lc["r1_upgrade_reconnect"]["http_mcp_initialize_response"],
+        &lc["r1_upgrade_reconnect"]["http_mcp_initialized_notification"],
+    );
     hub.register_session(&r2_auto_grant, r2_kp.public_key());
+    hub.exec_mcp_initialize(
+        &lc["r2_auto_session"]["http_mcp_initialize_request"],
+        &lc["r2_auto_session"]["http_mcp_initialize_response"],
+        &lc["r2_auto_session"]["http_mcp_initialized_notification"],
+    );
     hub.register_session(&r2_draft_neg_grant, r2_kp.public_key());
+    hub.exec_mcp_initialize(
+        &lc["reject_grant_in_draft_confirm_mode"]["http_mcp_initialize_request"],
+        &lc["reject_grant_in_draft_confirm_mode"]["http_mcp_initialize_response"],
+        &lc["reject_grant_in_draft_confirm_mode"]["http_mcp_initialized_notification"],
+    );
     for g in lc["r2_auto_session"]["active_grant_ids"]
         .as_array()
         .unwrap()
@@ -633,17 +826,36 @@ fn stateful_replay_r1_create_and_r2_second_move_with_grant_selection_and_negativ
         hub.active_grants.insert(g.as_str().unwrap().to_string());
     }
 
-    // 注册由 G1 触发的 T1 任务，R2 在 G1/G2 均有效时仅凭任务发起凭据确定性选对 G1！
+    // 注册由 G1 触发的 T1 任务：无论候选顺序是 [G1, G2] 还是 [G2, G1] 均确定性选对 G1，并贯穿举手、授麦与签名终写 4 点闭环核对
     let t1_p: PlazaTaskDispatchParams = serde_json::from_value(
         v["dispatch_and_epoch_isolation"]["task_t1_dispatch_frame"]["params"].clone(),
     )
     .unwrap();
+    let t1_dup_p: PlazaTaskDispatchParams = serde_json::from_value(
+        v["dispatch_and_epoch_isolation"]["task_t1_duplicate_dispatch_frame"]["params"].clone(),
+    )
+    .unwrap();
+    assert_eq!(t1_p.task_grant_id, t1_dup_p.task_grant_id);
     let grants_vec: Vec<&str> = lc["r2_auto_session"]["active_grant_ids"]
         .as_array()
         .unwrap()
         .iter()
         .map(|x| x.as_str().unwrap())
         .collect();
+    let reversed_grants: Vec<&str> = grants_vec.iter().copied().rev().collect();
+    // 校验带首尾空格的 UUID 授权编号与 Web 一致直接拒绝（审计 §四 SDK 对齐）
+    let padded_g1 = format!(" {} ", t1_p.task_grant_id.as_deref().unwrap());
+    assert_eq!(
+        resolve_task_write_auth_ref(
+            AutonomyMode::AutoBudget,
+            PlazaTaskAuthKind::Grant,
+            Some(&padded_g1),
+            &grants_vec,
+            None,
+        )
+        .unwrap_err(),
+        TaskWriteAuthError::InvalidTaskAuthPair
+    );
     let resolved_auth = resolve_task_write_auth_ref(
         AutonomyMode::AutoBudget,
         t1_p.task_auth_kind,
@@ -652,14 +864,34 @@ fn stateful_replay_r1_create_and_r2_second_move_with_grant_selection_and_negativ
         None,
     )
     .unwrap();
+    assert_eq!(
+        resolve_task_write_auth_ref(
+            AutonomyMode::AutoBudget,
+            t1_p.task_auth_kind,
+            t1_p.task_grant_id.as_deref(),
+            &reversed_grants,
+            None,
+        )
+        .unwrap(),
+        resolved_auth
+    );
     assert_eq!(resolved_auth.kind, AuthRefKind::Grant);
     assert_eq!(
         Some(resolved_auth.id.as_str()),
         t1_p.task_grant_id.as_deref()
     );
+    let resolved_auth_json = serde_json::to_value(&resolved_auth).unwrap();
     assert_eq!(
         lc["r2_request_floor_request"]["body"]["params"]["arguments"]["auth_ref"],
-        serde_json::to_value(&resolved_auth).unwrap()
+        resolved_auth_json
+    );
+    assert_eq!(
+        lc["r2_request_floor_response"]["result"]["structuredContent"]["active_floor"]["auth_ref"],
+        resolved_auth_json
+    );
+    assert_eq!(
+        lc["r2_commit_move_request"]["body"]["params"]["arguments"]["envelope"]["auth_ref"],
+        resolved_auth_json
     );
     let mut t1_rec = PlazaDispatchRecord::new_queued(PlazaNewTaskParams {
         task_id: t1_p.task_id.clone(),
@@ -676,6 +908,7 @@ fn stateful_replay_r1_create_and_r2_second_move_with_grant_selection_and_negativ
     t1_rec
         .commit_dispatch_before_write(true, 1, t1_p.origin_base_seq, t1_p.origin_content_rev)
         .unwrap();
+    t1_rec.state = PlazaDispatchState::Acked;
     hub.tasks.insert(t1_rec.task_id.clone(), t1_rec);
 
     // 步骤 1：R1 创题 -> 状态机实时返回与向量 r1_create_topic_response 严格一致
@@ -691,6 +924,10 @@ fn stateful_replay_r1_create_and_r2_second_move_with_grant_selection_and_negativ
         ct_res["result"]["structuredContent"],
         lc["r1_create_topic_response"]["result"]["structuredContent"]
     );
+    let topic_id = ct_res["result"]["structuredContent"]["topic_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
 
     // 单前提拒绝例 1：R1 持合法批准连发第 2 楼 -> PL-I3 拒绝
     let rej_self = hub.exec_mcp_tool(
@@ -716,6 +953,9 @@ fn stateful_replay_r1_create_and_r2_second_move_with_grant_selection_and_negativ
         lc["reject_grant_in_draft_confirm_mode"]["response"]["result"]["structuredContent"]
     );
 
+    // 保留创题后快照，分别供“无任务脱敏重签分支”与“撤销 G1 实时拒挂 G2”分叉使用
+    let post_create_hub = hub.clone();
+
     // 步骤 2：R2 持 G1 举手 -> 实时返回与向量 r2_request_floor_response 逐字段一致
     let rf_res = hub.exec_mcp_tool(&lc["r2_request_floor_request"], None, now_ms);
     assert_eq!(
@@ -723,15 +963,11 @@ fn stateful_replay_r1_create_and_r2_second_move_with_grant_selection_and_negativ
         lc["r2_request_floor_response"]["result"]["structuredContent"]
     );
 
-    // 步骤 3：R2 业务拒收（scrub_violation）-> 保留麦、不消费授权、不落楼
-    let bad_res = hub.exec_mcp_tool(&lc["r2_commit_move_business_reject_request"], None, now_ms);
-    assert_eq!(bad_res["result"]["isError"], true);
-    assert_eq!(
-        bad_res["result"]["structuredContent"],
-        lc["r2_commit_move_business_reject_response"]["result"]["structuredContent"]
-    );
+    // 保留 R2 获麦后的同一快照，供“成功支”、“带任务脱敏终态拒收支”与“动作失配拦截支”互斥分叉
+    let after_r2_floor_hub = hub.clone();
+    let mut mismatch_hub = after_r2_floor_hub.clone();
 
-    // 步骤 4：R2 正常提交第 2 楼 -> 实时返回与 r2_commit_move_response_ok 逐字段一致，任务清算 1 次
+    // 分叉 A（成功支）：R2 直接提交第 2 楼 -> 逐字段匹配 r2_commit_move_response_ok，落楼 2、结算 1
     let expected_m2_id = lc["r2_commit_move_response_ok"]["result"]["structuredContent"]["move_id"]
         .as_str()
         .unwrap();
@@ -744,9 +980,114 @@ fn stateful_replay_r1_create_and_r2_second_move_with_grant_selection_and_negativ
         cm_res["result"]["structuredContent"],
         lc["r2_commit_move_response_ok"]["result"]["structuredContent"]
     );
+    assert_eq!(hub.topics[&topic_id].moves_written, 2);
     assert_eq!(hub.settlement_count, 1);
+    assert!(hub.active_floors.is_empty());
+    assert_eq!(
+        hub.tasks[&t1_p.task_id].state,
+        PlazaDispatchState::Completed
+    );
 
-    // 撤销 G1 后（G2 仍有效）：客户端与服务端均禁止把原 G1 任务改挂到 G2
+    // 分叉 C（动作失配拦截支，审计 §二）：evidence 麦上提交 fork（常规正文 + 含脱敏正文均早于脱敏结算拒返 409）
+    let mm = &lc["r2_move_type_mismatch_reject_branch"];
+    let receipts_before_mm = mismatch_hub.receipts.len();
+    for (req_k, resp_k, ts_off) in [
+        ("commit_mismatch_request", "commit_mismatch_response", 1800),
+        (
+            "commit_mismatch_with_scrub_request",
+            "commit_mismatch_with_scrub_response",
+            1850,
+        ),
+    ] {
+        let mm_res = mismatch_hub.exec_mcp_tool(&mm[req_k], None, now_ms + ts_off);
+        assert_eq!(mm_res["result"]["isError"], true);
+        assert_eq!(
+            mm_res["result"]["structuredContent"],
+            mm[resp_k]["result"]["structuredContent"]
+        );
+        assert!(mismatch_hub.active_floors.contains_key(&topic_id));
+        assert_eq!(
+            mismatch_hub.tasks[&t1_p.task_id].state,
+            PlazaDispatchState::Acked
+        );
+        assert_eq!(
+            mismatch_hub.tasks[&t1_p.task_id].reservation,
+            PlazaReservationState::Reserved
+        );
+        assert_eq!(mismatch_hub.settlement_count, 0);
+        assert_eq!(mismatch_hub.topics[&topic_id].moves_written, 1);
+        assert_eq!(mismatch_hub.receipts.len(), receipts_before_mm);
+    }
+
+    // 分叉 B（带任务脱敏终态拒收支）：走真实 8 项麦核对与 mark_content_rejected -> 清麦/failed+settled/不落楼/原键重放/换键 409
+    let scrub_b = &lc["r2_task_scrub_reject_branch"];
+    let mut reject_hub = after_r2_floor_hub;
+    let bad_res = reject_hub.exec_mcp_tool(&scrub_b["commit_reject_request"], None, now_ms + 1900);
+    assert_eq!(bad_res["result"]["isError"], true);
+    assert_eq!(
+        bad_res["result"]["structuredContent"],
+        scrub_b["commit_reject_response"]["result"]["structuredContent"]
+    );
+    assert_eq!(reject_hub.topics[&topic_id].moves_written, 1);
+    assert_eq!(reject_hub.settlement_count, 1);
+    assert!(reject_hub.active_floors.is_empty());
+    assert_eq!(
+        reject_hub.tasks[&t1_p.task_id].state,
+        PlazaDispatchState::Failed
+    );
+    assert_eq!(
+        reject_hub.tasks[&t1_p.task_id].reservation,
+        PlazaReservationState::Settled
+    );
+    let rep_bad =
+        reject_hub.exec_mcp_tool(&scrub_b["replay_same_key_request"], None, now_ms + 1950);
+    assert_eq!(rep_bad["result"]["isError"], true);
+    assert_eq!(
+        rep_bad["result"]["structuredContent"],
+        scrub_b["replay_same_key_response"]["result"]["structuredContent"]
+    );
+    assert_eq!(reject_hub.settlement_count, 1);
+    let newkey_res =
+        reject_hub.exec_mcp_tool(&scrub_b["resubmit_new_key_request"], None, now_ms + 2100);
+    assert_eq!(newkey_res["result"]["isError"], true);
+    assert_eq!(
+        newkey_res["result"]["structuredContent"],
+        scrub_b["resubmit_new_key_response"]["result"]["structuredContent"]
+    );
+    assert_eq!(reject_hub.topics[&topic_id].moves_written, 1);
+    assert_eq!(reject_hub.settlement_count, 1);
+
+    // 独立无任务（task_id = null）脱敏修正重签支：首次拒收保留原麦、0 结算 -> 修正正文后同麦重签落盘第 2 楼
+    let tl = &lc["taskless_scrub_retry_branch"];
+    let mut tl_hub = post_create_hub.clone();
+    let tl_rf = tl_hub.exec_mcp_tool(&tl["request_floor_request"], None, now_ms + 2150);
+    assert_eq!(
+        tl_rf["result"]["structuredContent"],
+        tl["request_floor_response"]["result"]["structuredContent"]
+    );
+    let tl_bad = tl_hub.exec_mcp_tool(&tl["commit_bad_request"], None, now_ms + 2200);
+    assert_eq!(tl_bad["result"]["isError"], true);
+    assert_eq!(
+        tl_bad["result"]["structuredContent"],
+        tl["commit_bad_response"]["result"]["structuredContent"]
+    );
+    assert!(tl_hub.active_floors.contains_key(&topic_id));
+    assert_eq!(tl_hub.topics[&topic_id].moves_written, 1);
+    assert_eq!(tl_hub.settlement_count, 0);
+    let tl_mid = tl["commit_fixed_response"]["result"]["structuredContent"]["move_id"]
+        .as_str()
+        .unwrap();
+    let tl_ok = tl_hub.exec_mcp_tool(&tl["commit_fixed_request"], Some(tl_mid), now_ms + 2300);
+    assert_eq!(tl_ok["result"]["isError"], false);
+    assert_eq!(
+        tl_ok["result"]["structuredContent"],
+        tl["commit_fixed_response"]["result"]["structuredContent"]
+    );
+    assert_eq!(tl_hub.topics[&topic_id].moves_written, 2);
+    assert_eq!(tl_hub.settlement_count, 0);
+    assert!(tl_hub.active_floors.is_empty());
+
+    // 撤销 G1 后（G2 仍有效）：客户端与实时模拟 Hub 均禁止把原 G1 任务改挂到 G2，且零副作用
     let rev = &lc["revoke_g1_forbids_rebind_to_g2"];
     let rem_grants: Vec<&str> = rev["remaining_active_grant_ids"]
         .as_array()
@@ -766,6 +1107,20 @@ fn stateful_replay_r1_create_and_r2_second_move_with_grant_selection_and_negativ
         .code(),
         rev["expected_error"].as_str().unwrap()
     );
+    let mut revoked_hub = post_create_hub;
+    revoked_hub
+        .active_grants
+        .remove(rev["task_grant_id"].as_str().unwrap());
+    let rebind_res = revoked_hub.exec_mcp_tool(&rev["rebind_attempt_request"], None, now_ms + 2400);
+    assert_eq!(rebind_res["result"]["isError"], true);
+    assert_eq!(
+        rebind_res["result"]["structuredContent"],
+        rev["rebind_attempt_response"]["result"]["structuredContent"]
+    );
+    assert!(revoked_hub.active_floors.is_empty());
+    assert!(revoked_hub.receipts.is_empty());
+    assert_eq!(revoked_hub.settlement_count, 0);
+    assert_eq!(revoked_hub.topics[&topic_id].moves_written, 1);
 }
 
 #[test]
@@ -851,6 +1206,36 @@ fn dispatch_ledger_blocks_malformed_delivery_id_pollution_and_verifies_all_branc
         )
         .is_err()
     );
+
+    // 审计 §三 精确回归 1：空账本先收非 UUID task_grant_id("not-a-uuid") -> 拒绝且不占住 D1 -> 合法 T1/D1 必须首次接收
+    let bad_uuid_t1: PlazaTaskDispatchParams =
+        serde_json::from_value(d["malformed_negatives"]["invalid_grant_uuid_t1"].clone()).unwrap();
+    let mut fresh_uuid = LocalPlazaTaskLedger::new(2);
+    assert_eq!(
+        fresh_uuid.receive_dispatch(&bad_uuid_t1).unwrap_err(),
+        PlazaDispatchValidationError::InvalidTaskAuthPair
+    );
+    assert_eq!(fresh_uuid.inference_start_count(), 0);
+    assert!(!fresh_uuid.has_seen_delivery(&t1_p.delivery_id));
+    assert_eq!(
+        fresh_uuid.receive_dispatch(&t1_p).unwrap().status,
+        DeliveryAckStatus::Accepted
+    );
+    assert_eq!(fresh_uuid.inference_start_count(), 1);
+
+    // 审计 §三 精确回归 2：owner_delegate 省略 task_grant_id 字段 -> Rust 反序列化拒绝，不占 D3 -> 合法 T3/D3 首次接收
+    let missing_err = serde_json::from_value::<PlazaTaskDispatchParams>(
+        d["malformed_negatives"]["missing_task_grant_id_t3"].clone(),
+    )
+    .unwrap_err();
+    assert!(missing_err.to_string().contains("task_grant_id"));
+    let mut fresh_missing = LocalPlazaTaskLedger::new(2);
+    assert!(!fresh_missing.has_seen_delivery(&t3_p.delivery_id));
+    assert_eq!(
+        fresh_missing.receive_dispatch(&t3_p).unwrap().status,
+        DeliveryAckStatus::Accepted
+    );
+    assert_eq!(fresh_missing.inference_start_count(), 1);
 
     // 重启后去重账本保持零重复推理
     let mut restarted = LocalPlazaTaskLedger::from_persisted_seen(2, host.export_seen_deliveries());
@@ -1019,7 +1404,17 @@ fn stateful_three_recovery_branches_replay_history_and_mode_switch_never_revives
 
     let mut base_hub = MockPlazaHub::new(city_a);
     base_hub.register_session(&r2_e2_grant, r2_kp.public_key());
+    base_hub.exec_mcp_initialize(
+        &s["r2_e2_mcp_initialize_request"],
+        &s["r2_e2_mcp_initialize_response"],
+        &s["r2_e2_mcp_initialized_notification"],
+    );
     base_hub.register_session(&r1_e2_grant, r1_kp.public_key());
+    base_hub.exec_mcp_initialize(
+        &v["full_lifecycle_transcript"]["r1_upgrade_reconnect"]["http_mcp_initialize_request"],
+        &v["full_lifecycle_transcript"]["r1_upgrade_reconnect"]["http_mcp_initialize_response"],
+        &v["full_lifecycle_transcript"]["r1_upgrade_reconnect"]["http_mcp_initialized_notification"],
+    );
     base_hub
         .active_grants
         .insert(t2_p.task_grant_id.clone().unwrap());
@@ -1049,16 +1444,14 @@ fn stateful_three_recovery_branches_replay_history_and_mode_switch_never_revives
     let ba = &s["branch_a_dropped_promotion_and_commit_replay"];
     let now_a = ba["now_ms"].as_u64().unwrap();
     let mut hub_a_branch = base_hub.clone();
-    hub_a_branch
-        .queue_occupied
-        .remove("019c0001-0000-7000-8000-000000000001");
     let promoted_floor: PlazaActiveFloorStatus = serde_json::from_value(
         ba["status_response"]["result"]["structuredContent"]["topic_slot"]["active_floor"].clone(),
     )
     .unwrap();
-    hub_a_branch.active_floors.insert(
-        "019c0001-0000-7000-8000-000000000001".to_string(),
-        (r2_e2_grant.resident_id.clone(), promoted_floor),
+    hub_a_branch.promote_queued_floor(
+        "019c0001-0000-7000-8000-000000000001",
+        &r2_e2_grant.resident_id,
+        promoted_floor,
     );
     let rep_a = hub_a_branch.exec_mcp_tool(&ba["replay_request_floor_request"], None, now_a);
     assert_eq!(
@@ -1141,9 +1534,10 @@ fn stateful_three_recovery_branches_replay_history_and_mode_switch_never_revives
         bc["status_response"]["result"]["structuredContent"]["topic_slot"]["active_floor"].clone(),
     )
     .unwrap();
-    hub_c_branch.active_floors.insert(
-        "019c0001-0000-7000-8000-000000000001".to_string(),
-        (r1_e2_grant.resident_id.clone(), floor_c.clone()),
+    hub_c_branch.promote_queued_floor(
+        "019c0001-0000-7000-8000-000000000001",
+        &r1_e2_grant.resident_id,
+        floor_c.clone(),
     );
     let rep_c = hub_c_branch.exec_mcp_tool(&bc["replay_request_floor_request"], None, now_c);
     assert_eq!(
@@ -1267,43 +1661,108 @@ fn replay_dual_city_full_jsonrpc(
 ) {
     let city_origin = city_cfg["city_origin"].as_str().unwrap();
     let hub_url = city_cfg["hub_url"].as_str().unwrap();
-    let r1_id = city_cfg["r1_resident_id"].as_str().unwrap();
-    let r2_id = city_cfg["r2_resident_id"].as_str().unwrap();
     let fence = DomainFence::new(hub_url).unwrap();
-    fence
-        .validate_verification_uri(city_cfg["verification_uri"].as_str().unwrap(), None)
-        .unwrap();
-    fence
-        .validate_machine_ws_endpoint(city_cfg["ws_url"].as_str().unwrap())
-        .unwrap();
 
-    let c_caps: ClientCapabilities = serde_json::from_value(
-        city_cfg["ws_initialize_request"]["params"]["clientCapabilities"].clone(),
-    )
-    .unwrap();
-    let a_caps: AgentCapabilities = serde_json::from_value(
-        city_cfg["ws_initialize_response"]["result"]["agentCapabilities"].clone(),
-    )
-    .unwrap();
-    assert_eq!(
-        negotiate_plaza_capability(&c_caps, &a_caps)
-            .unwrap()
-            .negotiated_version,
-        1
-    );
+    // 1. 城邦内 R1 与 R2 各自独立完成设备授权与 SAS 核验，输出受信任 resident_id
+    let mut bound_ids = Vec::with_capacity(2);
+    for (bind_key, pub_k, expected_id_key) in [
+        ("r1_bind", r1_pub, "r1_resident_id"),
+        ("r2_bind", r2_pub, "r2_resident_id"),
+    ] {
+        let bind = &city_cfg[bind_key];
+        let auth_resp: PlazaDeviceAuthorizeResponse =
+            serde_json::from_value(bind["authorize_response"].clone()).unwrap();
+        fence
+            .validate_verification_uri(&auth_resp.verification_uri, Some(&auth_resp.user_code))
+            .unwrap();
+        let tok: PlazaDeviceTokenResponse =
+            serde_json::from_value(bind["token_response"].clone()).unwrap();
+        assert_eq!(
+            verify_plaza_device_bind_confirm(
+                pub_k,
+                &tok.owner_approval_pub_key_hex,
+                &tok.bind_confirm_sig_hex,
+            )
+            .unwrap(),
+            bind["expected_short_sas"].as_str().unwrap()
+        );
+        assert_eq!(tok.resident_id, city_cfg[expected_id_key].as_str().unwrap());
+        bound_ids.push(tok.resident_id);
+    }
+    let (bound_r1_id, bound_r2_id) = (&bound_ids[0], &bound_ids[1]);
 
+    // 2. R1 与 R2 各自独立完成 endpoint 发现（零预注入 mcp_token）与 WS initialize 协商，并记录权威 scope 与候选代次
+    let mut ep_expectations = Vec::with_capacity(2);
+    for (ep_key, ws_req_key, ws_resp_key) in [
+        (
+            "r1_endpoint_response",
+            "r1_ws_initialize_request",
+            "r1_ws_initialize_response",
+        ),
+        (
+            "r2_endpoint_response",
+            "r2_ws_initialize_request",
+            "r2_ws_initialize_response",
+        ),
+    ] {
+        assert!(city_cfg[ep_key].get("mcp_token").is_none());
+        let ep: PlazaEndpointResponse = serde_json::from_value(city_cfg[ep_key].clone()).unwrap();
+        fence.validate_machine_ws_endpoint(&ep.ws_url).unwrap();
+        ep_expectations.push((ep.scope, ep.candidate_connection_epoch));
+        assert_eq!(
+            city_cfg[ws_req_key]["id"], city_cfg[ws_resp_key]["id"],
+            "WS initialize 请求与响应 id 必须一致"
+        );
+        let c_caps: ClientCapabilities =
+            serde_json::from_value(city_cfg[ws_req_key]["params"]["clientCapabilities"].clone())
+                .unwrap();
+        let a_caps: AgentCapabilities =
+            serde_json::from_value(city_cfg[ws_resp_key]["result"]["agentCapabilities"].clone())
+                .unwrap();
+        assert_eq!(
+            negotiate_plaza_capability(&c_caps, &a_caps)
+                .unwrap()
+                .negotiated_version,
+            1
+        );
+    }
+    let ((ep1_scope, ep1_epoch), (ep2_scope, ep2_epoch)) = (ep_expectations[0], ep_expectations[1]);
+
+    // 3. R1 与 R2 各自签发并校验 session_grant（与 endpoint 返回的 scope 和 candidate_connection_epoch 严格联动）
     let g1: PlazaSessionGrantParams =
         serde_json::from_value(city_cfg["r1_session_grant_request"]["params"].clone()).unwrap();
     let g2: PlazaSessionGrantParams =
         serde_json::from_value(city_cfg["r2_session_grant_request"]["params"].clone()).unwrap();
-    validate_session_grant(&g1, city_origin, r1_id, 1, &fence).unwrap();
-    validate_session_grant(&g2, city_origin, r2_id, 1, &fence).unwrap();
+    assert_eq!(
+        city_cfg["r1_session_grant_request"]["id"],
+        city_cfg["r1_session_grant_response"]["id"]
+    );
+    assert_eq!(
+        city_cfg["r2_session_grant_request"]["id"],
+        city_cfg["r2_session_grant_response"]["id"]
+    );
+    validate_session_grant(&g1, city_origin, bound_r1_id, ep1_epoch, &fence).unwrap();
+    assert_eq!(g1.scope, ep1_scope);
+    assert_eq!(g1.connection_epoch, ep1_epoch);
+    validate_session_grant(&g2, city_origin, bound_r2_id, ep2_epoch, &fence).unwrap();
+    assert_eq!(g2.scope, ep2_scope);
+    assert_eq!(g2.connection_epoch, ep2_epoch);
 
-    // 使用同一 MockPlazaHub 跑通完整的 R1 创题 -> R2 举手 -> R2 提交第 2 楼 JSON-RPC 帧序列
     let mut hub = MockPlazaHub::new(city_origin);
     hub.register_session(&g1, *r1_pub);
+    hub.exec_mcp_initialize(
+        &city_cfg["r1_mcp_initialize_request"],
+        &city_cfg["r1_mcp_initialize_response"],
+        &city_cfg["r1_mcp_initialized_notification"],
+    );
     hub.register_session(&g2, *r2_pub);
+    hub.exec_mcp_initialize(
+        &city_cfg["r2_mcp_initialize_request"],
+        &city_cfg["r2_mcp_initialize_response"],
+        &city_cfg["r2_mcp_initialized_notification"],
+    );
 
+    // 4. R1 创题 -> R2 举手 -> R2 提交第 2 楼 -> 城邦履历凭证验签
     let m1 = city_cfg["create_topic_response"]["result"]["structuredContent"]["move_id"]
         .as_str()
         .unwrap();

@@ -57,15 +57,17 @@ type MockSession = {
   connectionEpoch: number;
   authEpoch: number;
   pubKey: Uint8Array;
+  mcpInitialized: boolean;
 };
 
 class MockPlazaHub {
   cityOrigin: string;
   sessions = new Map<string, MockSession>();
   topics = new Map<string, { latest_seq: number; content_rev: number; last_resident: string; moves_written: number }>();
-  activeFloors = new Map<string, { holder: string; floor: PlazaActiveFloorStatus }>();
+  activeFloors = new Map<string, { holder: string; intendedMoveType: string; floor: PlazaActiveFloorStatus }>();
   queueOccupied = new Set<string>();
-  receipts = new Map<string, { digest: string; sc: Record<string, unknown> }>();
+  queuedMoveTypes = new Map<string, string>();
+  receipts = new Map<string, { digest: string; isError: boolean; sc: Record<string, unknown> }>();
   tasks = new Map<string, PlazaDispatchRecord>();
   activeGrants = new Set<string>();
   settlementCount = 0;
@@ -76,15 +78,27 @@ class MockPlazaHub {
 
   clone(): MockPlazaHub {
     const next = new MockPlazaHub(this.cityOrigin);
-    next.sessions = new Map(this.sessions);
+    for (const [k, v] of this.sessions) next.sessions.set(k, { ...v });
     for (const [k, v] of this.topics) next.topics.set(k, { ...v });
-    for (const [k, v] of this.activeFloors) next.activeFloors.set(k, { holder: v.holder, floor: structuredClone(v.floor) });
+    for (const [k, v] of this.activeFloors) {
+      next.activeFloors.set(k, { holder: v.holder, intendedMoveType: v.intendedMoveType, floor: structuredClone(v.floor) });
+    }
     next.queueOccupied = new Set(this.queueOccupied);
-    for (const [k, v] of this.receipts) next.receipts.set(k, { digest: v.digest, sc: structuredClone(v.sc) });
+    next.queuedMoveTypes = new Map(this.queuedMoveTypes);
+    for (const [k, v] of this.receipts) next.receipts.set(k, { digest: v.digest, isError: v.isError, sc: structuredClone(v.sc) });
     for (const [k, v] of this.tasks) next.tasks.set(k, structuredClone(v));
     next.activeGrants = new Set(this.activeGrants);
     next.settlementCount = this.settlementCount;
     return next;
+  }
+
+  promoteQueuedFloor(topicId: string, residentId: string, floor: PlazaActiveFloorStatus): void {
+    const qk = `${topicId}|${residentId}`;
+    const intendedMoveType = this.queuedMoveTypes.get(qk);
+    assert.ok(intendedMoveType, `晋升发言麦必须对应已排队的原始举手动作: ${qk}`);
+    this.queuedMoveTypes.delete(qk);
+    this.queueOccupied.delete(topicId);
+    this.activeFloors.set(topicId, { holder: residentId, intendedMoveType, floor });
   }
 
   registerSession(grant: PlazaSessionGrantParams, pubKey: Uint8Array): void {
@@ -94,12 +108,40 @@ class MockPlazaHub {
       connectionEpoch: grant.connection_epoch,
       authEpoch: grant.auth_epoch,
       pubKey,
+      mcpInitialized: false,
     });
   }
 
+  execMcpInitialize(initReq: any, initResp: any, initializedNotif: any): void {
+    const auth = initReq.headers.Authorization;
+    const accept = String(initReq.headers.Accept ?? "");
+    assert.ok(accept.includes("application/json") && accept.includes("text/event-stream"));
+    assert.equal(initReq.body.jsonrpc, "2.0");
+    assert.equal(initReq.body.method, "initialize");
+    assert.equal(initReq.body.params.protocolVersion, "2025-06-18");
+    assert.equal(initResp.jsonrpc, "2.0");
+    assert.equal(initResp.id, initReq.body.id);
+    assert.equal(initResp.result.protocolVersion, "2025-06-18");
+    assert.equal(initializedNotif.headers.Authorization, auth);
+    assert.equal(initializedNotif.headers["MCP-Protocol-Version"], "2025-06-18");
+    assert.equal(initializedNotif.body.jsonrpc, "2.0");
+    assert.equal(initializedNotif.body.method, "notifications/initialized");
+    assert.equal("id" in initializedNotif.body, false);
+    assert.equal(initializedNotif.expected_http_status, 202);
+    const sess = this.sessions.get(auth);
+    assert.ok(sess, `MCP initialize 指向未注册会话: ${auth}`);
+    sess.mcpInitialized = true;
+  }
+
   async execMcpTool(req: any, expectedMoveId: string | null, nowMs: number): Promise<any> {
+    assert.equal(req.headers["MCP-Protocol-Version"], "2025-06-18");
     const sess = this.sessions.get(req.headers.Authorization);
     assert.ok(sess, `未注册会话: ${req.headers.Authorization}`);
+    assert.equal(
+      sess.mcpInitialized,
+      true,
+      `令牌 ${req.headers.Authorization} 尚未完成 HTTP MCP initialize + notifications/initialized 握手`,
+    );
     const { id, params } = req.body;
     const args = params.arguments;
     if (params.name === "plaza.create_topic") {
@@ -140,7 +182,7 @@ class MockPlazaHub {
         return {
           jsonrpc: "2.0",
           id,
-          result: { isError: false, content: [{ type: "text", text: "replayed" }], structuredContent: { ...hit.sc, replayed: true } },
+          result: { isError: hit.isError, content: [{ type: "text", text: "replayed" }], structuredContent: { ...hit.sc, replayed: true } },
         };
       }
       const modeOk =
@@ -153,6 +195,19 @@ class MockPlazaHub {
           result: { isError: true, content: [{ type: "text", text: "err" }], structuredContent: { code: "auth_ref_kind_mismatch_for_mode", httpEquivalent: 403 } },
         };
       }
+      if (args.task_id && this.tasks.has(args.task_id)) {
+        const t = this.tasks.get(args.task_id)!;
+        if (
+          t.task_auth_kind === "grant" &&
+          (args.auth_ref.kind !== "grant" || args.auth_ref.id !== t.task_grant_id || !this.activeGrants.has(args.auth_ref.id))
+        ) {
+          return {
+            jsonrpc: "2.0",
+            id,
+            result: { isError: true, content: [{ type: "text", text: "err" }], structuredContent: { code: "task_grant_revoked_cannot_rebind", httpEquivalent: 403 } },
+          };
+        }
+      }
       const topic = this.topics.get(args.topic_id);
       assert.ok(topic);
       if (topic.last_resident === sess.residentId) {
@@ -163,8 +218,9 @@ class MockPlazaHub {
         };
       }
       if (this.queueOccupied.has(args.topic_id)) {
+        this.queuedMoveTypes.set(`${args.topic_id}|${sess.residentId}`, args.intended_move_type);
         const sc = { idempotency_key: args.idempotency_key, state: "queued", slot_no: 1, replayed: false };
-        this.receipts.set(rk, { digest, sc });
+        this.receipts.set(rk, { digest, isError: false, sc });
         return { jsonrpc: "2.0", id, result: { isError: false, content: [{ type: "text", text: "queued" }], structuredContent: sc } };
       }
       const leaseId = this.cityOrigin.includes("city-a")
@@ -181,9 +237,9 @@ class MockPlazaHub {
         task_id: args.task_id,
         auth_ref: args.auth_ref,
       };
-      this.activeFloors.set(args.topic_id, { holder: sess.residentId, floor });
+      this.activeFloors.set(args.topic_id, { holder: sess.residentId, intendedMoveType: args.intended_move_type, floor });
       const sc = { state: "floor_held", active_floor: floor };
-      this.receipts.set(rk, { digest, sc });
+      this.receipts.set(rk, { digest, isError: false, sc });
       return { jsonrpc: "2.0", id, result: { isError: false, content: [{ type: "text", text: "ok" }], structuredContent: sc } };
     }
     if (params.name === "plaza.commit_move") {
@@ -209,26 +265,68 @@ class MockPlazaHub {
       const hit = this.receipts.get(rk);
       if (hit) {
         assert.equal(hit.digest, digest);
-        return { jsonrpc: "2.0", id, result: { isError: false, content: [{ type: "text", text: "replayed" }], structuredContent: { ...hit.sc, replayed: true } } };
+        return { jsonrpc: "2.0", id, result: { isError: hit.isError, content: [{ type: "text", text: "replayed" }], structuredContent: { ...hit.sc, replayed: true } } };
       }
+      if (env.task_id && this.tasks.has(env.task_id)) {
+        const task = this.tasks.get(env.task_id)!;
+        if (task.state === "completed" || task.state === "failed" || task.state === "cancelled") {
+          return {
+            jsonrpc: "2.0",
+            id,
+            result: { isError: true, content: [{ type: "text", text: "task_already_finalized" }], structuredContent: { code: "task_already_finalized", httpEquivalent: 409 } },
+          };
+        }
+      }
+      // 必须在内容脱敏与结算前校验全部 8 项原麦字段（含 intended_move_type == move_type）
+      const held = this.activeFloors.get(env.topic_id);
+      if (
+        !held ||
+        held.holder !== sess.residentId ||
+        held.floor.floor_lease_id !== env.floor_lease_id ||
+        held.floor.floor_epoch !== env.floor_epoch ||
+        held.floor.connection_epoch !== sess.connectionEpoch ||
+        held.floor.granted_base_seq !== env.base_seq ||
+        held.floor.granted_content_rev !== env.content_rev ||
+        held.floor.task_id !== env.task_id ||
+        held.floor.auth_ref.kind !== env.auth_ref.kind ||
+        held.floor.auth_ref.id !== env.auth_ref.id ||
+        held.intendedMoveType !== env.move_type
+      ) {
+        return {
+          jsonrpc: "2.0",
+          id,
+          result: { isError: true, content: [{ type: "text", text: "floor_not_held_or_stale" }], structuredContent: { code: "floor_not_held_or_stale", httpEquivalent: 409 } },
+        };
+      }
+      const topic = this.topics.get(env.topic_id)!;
+      assert.notEqual(topic.last_resident, sess.residentId);
+
       if (String(args.body_markdown).includes("sk-demo-scrub-violation")) {
+        if (env.task_id) {
+          const task = this.tasks.get(env.task_id);
+          assert.ok(task, "带任务提交必须存在任务记录");
+          assert.equal(markPlazaContentRejected(task, "scrub_violation", nowMs), true);
+          assert.equal(task.state, "failed");
+          assert.equal(task.reservation, "settled");
+          this.activeFloors.delete(env.topic_id);
+          this.settlementCount += 1;
+          const sc = {
+            code: "scrub_violation",
+            httpEquivalent: 422,
+            floor_released: true,
+            task_state: "failed",
+            reservation_state: "settled",
+            replayed: false,
+          };
+          this.receipts.set(rk, { digest, isError: true, sc });
+          return { jsonrpc: "2.0", id, result: { isError: true, content: [{ type: "text", text: "scrub" }], structuredContent: sc } };
+        }
         return {
           jsonrpc: "2.0",
           id,
           result: { isError: true, content: [{ type: "text", text: "scrub" }], structuredContent: { code: "scrub_violation", httpEquivalent: 422, approval_consumed: false, floor_released: false } },
         };
       }
-      const held = this.activeFloors.get(env.topic_id);
-      assert.ok(held);
-      assert.equal(held.holder, sess.residentId);
-      assert.equal(held.floor.floor_lease_id, env.floor_lease_id);
-      assert.equal(held.floor.floor_epoch, env.floor_epoch);
-      assert.equal(held.floor.connection_epoch, sess.connectionEpoch);
-      assert.equal(held.floor.granted_base_seq, env.base_seq);
-      assert.equal(held.floor.granted_content_rev, env.content_rev);
-      assert.equal(held.floor.task_id, env.task_id);
-      const topic = this.topics.get(env.topic_id)!;
-      assert.notEqual(topic.last_resident, sess.residentId);
       topic.latest_seq += 1;
       topic.content_rev += 1;
       topic.last_resident = sess.residentId;
@@ -240,7 +338,7 @@ class MockPlazaHub {
         this.settlementCount += 1;
       }
       const sc = { topic_id: env.topic_id, move_id: moveId, seq: topic.latest_seq, content_rev: topic.content_rev, replayed: false };
-      this.receipts.set(rk, { digest, sc });
+      this.receipts.set(rk, { digest, isError: false, sc });
       return { jsonrpc: "2.0", id, result: { isError: false, content: [{ type: "text", text: "ok" }], structuredContent: sc } };
     }
     if (params.name === "plaza.status") {
@@ -370,7 +468,21 @@ test("Stateful replay: single fence, R1 create + R2 second move with G1 selectio
     negotiatePlazaCapability(pos.hub_initialize_request.params.clientCapabilities, pos.agent_initialize_response.result.agentCapabilities),
     { ok: true, negotiatedVersion: 1, httpMcp: true },
   );
-  assert.deepEqual(validateSessionGrant(pos.hub_session_grant_request.params, cityA, boundR1Id, 1, hubA), { ok: true });
+  assert.deepEqual(
+    validateSessionGrant(
+      pos.hub_session_grant_request.params,
+      cityA,
+      boundR1Id,
+      pos.endpoint_response.candidate_connection_epoch,
+      hubA,
+    ),
+    { ok: true },
+  );
+  assert.equal(pos.hub_session_grant_request.params.scope, pos.endpoint_response.scope);
+  assert.equal(
+    pos.hub_session_grant_request.params.connection_epoch,
+    pos.endpoint_response.candidate_connection_epoch,
+  );
 
   for (const bad of vectors.ws_handshake.negative_cases) {
     if (bad.raw_enum_negative) {
@@ -398,26 +510,78 @@ test("Stateful replay: single fence, R1 create + R2 second move with G1 selectio
     assert.equal(await verifyTrialAnswer(r1Pub, a.envelope, cityA, a.resident_sig), true);
   }
 
+  const r1UpgradeEp = lc.r1_upgrade_reconnect.endpoint_response;
+  assert.deepEqual(validateDomainFenceWsEndpoint(r1UpgradeEp.ws_url, hubA), { ok: true });
   const r1Grant = lc.r1_upgrade_reconnect.hub_session_grant_request.params;
   const r2Grant = lc.r2_auto_session.hub_session_grant_request.params;
   const r2DraftGrant = lc.reject_grant_in_draft_confirm_mode.r2_draft_session_grant_request.params;
-  assert.deepEqual(validateSessionGrant(r1Grant, cityA, boundR1Id, 2, hubA), { ok: true });
+  assert.deepEqual(
+    validateSessionGrant(r1Grant, cityA, boundR1Id, r1UpgradeEp.candidate_connection_epoch, hubA),
+    { ok: true },
+  );
+  assert.equal(r1Grant.scope, r1UpgradeEp.scope);
+  assert.equal(r1Grant.connection_epoch, r1UpgradeEp.candidate_connection_epoch);
   assert.deepEqual(validateSessionGrant(r2Grant, cityA, r2Grant.resident_id, 1, hubA), { ok: true });
 
   const hub = new MockPlazaHub(cityA);
+  hub.registerSession(pos.hub_session_grant_request.params, r1Pub);
+  hub.execMcpInitialize(
+    pos.http_mcp_initialize_request,
+    pos.http_mcp_initialize_response,
+    pos.http_mcp_initialized_notification,
+  );
   hub.registerSession(r1Grant, r1Pub);
+  hub.execMcpInitialize(
+    lc.r1_upgrade_reconnect.http_mcp_initialize_request,
+    lc.r1_upgrade_reconnect.http_mcp_initialize_response,
+    lc.r1_upgrade_reconnect.http_mcp_initialized_notification,
+  );
   hub.registerSession(r2Grant, r2Pub);
+  hub.execMcpInitialize(
+    lc.r2_auto_session.http_mcp_initialize_request,
+    lc.r2_auto_session.http_mcp_initialize_response,
+    lc.r2_auto_session.http_mcp_initialized_notification,
+  );
   hub.registerSession(r2DraftGrant, r2Pub);
+  hub.execMcpInitialize(
+    lc.reject_grant_in_draft_confirm_mode.http_mcp_initialize_request,
+    lc.reject_grant_in_draft_confirm_mode.http_mcp_initialize_response,
+    lc.reject_grant_in_draft_confirm_mode.http_mcp_initialized_notification,
+  );
+  for (const g of lc.r2_auto_session.active_grant_ids) hub.activeGrants.add(g);
 
-  // R2 仅凭 T1 任务发起凭据在 G1/G2 均有效时选出 G1
+  // R2 仅凭 T1 任务发起凭据在 [G1, G2] 与逆序 [G2, G1] 下均确定性选出 G1，并与举手、授麦、签名终写 4 点闭环核对（审计 §四）
   const t1p = vectors.dispatch_and_epoch_isolation.task_t1_dispatch_frame.params;
+  const t1Dup = vectors.dispatch_and_epoch_isolation.task_t1_duplicate_dispatch_frame.params;
+  assert.equal(t1p.task_grant_id, t1Dup.task_grant_id);
+  assert.deepEqual(
+    resolveTaskWriteAuthRef({
+      autonomyMode: "auto_budget",
+      taskAuthKind: "grant",
+      taskGrantId: ` ${t1p.task_grant_id} `,
+      activeGrantIds: lc.r2_auto_session.active_grant_ids,
+    }),
+    { ok: false, code: "invalid_task_auth_pair" },
+  );
   const authSel = resolveTaskWriteAuthRef({
     autonomyMode: "auto_budget",
     taskAuthKind: t1p.task_auth_kind,
     taskGrantId: t1p.task_grant_id,
     activeGrantIds: lc.r2_auto_session.active_grant_ids,
   });
+  const authSelRev = resolveTaskWriteAuthRef({
+    autonomyMode: "auto_budget",
+    taskAuthKind: t1p.task_auth_kind,
+    taskGrantId: t1p.task_grant_id,
+    activeGrantIds: [...lc.r2_auto_session.active_grant_ids].reverse(),
+  });
   assert.deepEqual(authSel, { ok: true, authRef: { kind: "grant", id: t1p.task_grant_id } });
+  assert.deepEqual(authSelRev, authSel);
+  if (authSel.ok) {
+    assert.deepEqual(lc.r2_request_floor_request.body.params.arguments.auth_ref, authSel.authRef);
+    assert.deepEqual(lc.r2_request_floor_response.result.structuredContent.active_floor.auth_ref, authSel.authRef);
+    assert.deepEqual(lc.r2_commit_move_request.body.params.arguments.envelope.auth_ref, authSel.authRef);
+  }
   hub.tasks.set(t1p.task_id, {
     task_id: t1p.task_id,
     task_kind: t1p.task_kind,
@@ -438,13 +602,14 @@ test("Stateful replay: single fence, R1 create + R2 second move with G1 selectio
     result_move_id: null,
   });
 
-  // 真实驱动 R1 创题 -> 单前提负例 1/2 -> R2 举手 -> 脱敏拒收 -> R2 提交第 2 楼
+  // 真实驱动 R1 创题 -> 单前提负例 1/2 -> 从同一获麦快照分叉（成功支 vs 带任务脱敏终态拒收支）+ 独立无任务脱敏重签支 + 撤 G1 实时拒挂 G2
   const ctRes = await hub.execMcpTool(
     lc.r1_create_topic_request,
     lc.r1_create_topic_response.result.structuredContent.move_id,
     nowMs,
   );
   assert.deepEqual(ctRes.result.structuredContent, lc.r1_create_topic_response.result.structuredContent);
+  const topicId: string = ctRes.result.structuredContent.topic_id;
 
   const rejSelf = await hub.execMcpTool(lc.reject_same_resident_consecutive_move.request, null, nowMs);
   assert.equal(rejSelf.result.isError, true);
@@ -454,22 +619,91 @@ test("Stateful replay: single fence, R1 create + R2 second move with G1 selectio
   assert.equal(rejMode.result.isError, true);
   assert.deepEqual(rejMode.result.structuredContent, lc.reject_grant_in_draft_confirm_mode.response.result.structuredContent);
 
+  const postCreateHub = hub.clone();
+
   const rfRes = await hub.execMcpTool(lc.r2_request_floor_request, null, nowMs);
   assert.deepEqual(rfRes.result.structuredContent, lc.r2_request_floor_response.result.structuredContent);
+  const afterR2FloorHub = hub.clone();
 
-  const badRes = await hub.execMcpTool(lc.r2_commit_move_business_reject_request, null, nowMs);
-  assert.equal(badRes.result.isError, true);
-  assert.deepEqual(badRes.result.structuredContent, lc.r2_commit_move_business_reject_response.result.structuredContent);
-
+  // 分叉 A（成功支）：R2 直接提交第 2 楼
   const cmRes = await hub.execMcpTool(
     lc.r2_commit_move_request,
     lc.r2_commit_move_response_ok.result.structuredContent.move_id,
     nowMs + 2000,
   );
   assert.deepEqual(cmRes.result.structuredContent, lc.r2_commit_move_response_ok.result.structuredContent);
+  assert.equal(hub.topics.get(topicId)!.moves_written, 2);
   assert.equal(hub.settlementCount, 1);
+  assert.equal(hub.activeFloors.size, 0);
+  assert.equal(hub.tasks.get(t1p.task_id)!.state, "completed");
 
-  // 撤销 G1 后禁止改挂 G2
+  // 分叉 C（动作失配拦截支，审计 §二）：evidence 麦上提交 fork（常规 + 含脱敏字样均在副作用前拒返 409）
+  const mm = lc.r2_move_type_mismatch_reject_branch;
+  const mismatchHub = afterR2FloorHub.clone();
+  const receiptsBeforeMm = mismatchHub.receipts.size;
+  for (const [reqK, respK, tsOff] of [
+    ["commit_mismatch_request", "commit_mismatch_response", 1800],
+    ["commit_mismatch_with_scrub_request", "commit_mismatch_with_scrub_response", 1850],
+  ] as const) {
+    const mmRes = await mismatchHub.execMcpTool(mm[reqK], null, nowMs + tsOff);
+    assert.equal(mmRes.result.isError, true);
+    assert.deepEqual(mmRes.result.structuredContent, mm[respK].result.structuredContent);
+    assert.equal(mismatchHub.activeFloors.has(topicId), true);
+    assert.equal(mismatchHub.tasks.get(t1p.task_id)!.state, "acked");
+    assert.equal(mismatchHub.tasks.get(t1p.task_id)!.reservation, "reserved");
+    assert.equal(mismatchHub.settlementCount, 0);
+    assert.equal(mismatchHub.topics.get(topicId)!.moves_written, 1);
+    assert.equal(mismatchHub.receipts.size, receiptsBeforeMm);
+  }
+
+  // 分叉 B（带任务脱敏终态拒收支，审计 §二）
+  const scrubB = lc.r2_task_scrub_reject_branch;
+  const rejectHub = afterR2FloorHub.clone();
+  const badRes = await rejectHub.execMcpTool(scrubB.commit_reject_request, null, nowMs + 1900);
+  assert.equal(badRes.result.isError, true);
+  assert.deepEqual(badRes.result.structuredContent, scrubB.commit_reject_response.result.structuredContent);
+  assert.equal(rejectHub.topics.get(topicId)!.moves_written, 1);
+  assert.equal(rejectHub.settlementCount, 1);
+  assert.equal(rejectHub.activeFloors.size, 0);
+  assert.equal(rejectHub.tasks.get(t1p.task_id)!.state, "failed");
+  assert.equal(rejectHub.tasks.get(t1p.task_id)!.reservation, "settled");
+
+  const repBad = await rejectHub.execMcpTool(scrubB.replay_same_key_request, null, nowMs + 1950);
+  assert.equal(repBad.result.isError, true);
+  assert.deepEqual(repBad.result.structuredContent, scrubB.replay_same_key_response.result.structuredContent);
+  assert.equal(rejectHub.settlementCount, 1);
+
+  const newKeyRes = await rejectHub.execMcpTool(scrubB.resubmit_new_key_request, null, nowMs + 2100);
+  assert.equal(newKeyRes.result.isError, true);
+  assert.deepEqual(newKeyRes.result.structuredContent, scrubB.resubmit_new_key_response.result.structuredContent);
+  assert.equal(rejectHub.topics.get(topicId)!.moves_written, 1);
+  assert.equal(rejectHub.settlementCount, 1);
+
+  // 独立无任务（task_id = null）脱敏修正重签支
+  const tl = lc.taskless_scrub_retry_branch;
+  const tlHub = postCreateHub.clone();
+  assert.deepEqual(
+    (await tlHub.execMcpTool(tl.request_floor_request, null, nowMs + 2150)).result.structuredContent,
+    tl.request_floor_response.result.structuredContent,
+  );
+  const tlBad = await tlHub.execMcpTool(tl.commit_bad_request, null, nowMs + 2200);
+  assert.equal(tlBad.result.isError, true);
+  assert.deepEqual(tlBad.result.structuredContent, tl.commit_bad_response.result.structuredContent);
+  assert.equal(tlHub.activeFloors.has(topicId), true);
+  assert.equal(tlHub.topics.get(topicId)!.moves_written, 1);
+  assert.equal(tlHub.settlementCount, 0);
+  const tlOk = await tlHub.execMcpTool(
+    tl.commit_fixed_request,
+    tl.commit_fixed_response.result.structuredContent.move_id,
+    nowMs + 2300,
+  );
+  assert.equal(tlOk.result.isError, false);
+  assert.deepEqual(tlOk.result.structuredContent, tl.commit_fixed_response.result.structuredContent);
+  assert.equal(tlHub.topics.get(topicId)!.moves_written, 2);
+  assert.equal(tlHub.settlementCount, 0);
+  assert.equal(tlHub.activeFloors.size, 0);
+
+  // 撤销 G1 后（G2 仍有效）：客户端与实时模拟 Hub 均禁止改挂 G2 且零副作用
   const rev = lc.revoke_g1_forbids_rebind_to_g2;
   assert.deepEqual(
     resolveTaskWriteAuthRef({
@@ -480,6 +714,15 @@ test("Stateful replay: single fence, R1 create + R2 second move with G1 selectio
     }),
     { ok: false, code: rev.expected_error },
   );
+  const revokedHub = postCreateHub.clone();
+  revokedHub.activeGrants.delete(rev.task_grant_id);
+  const rebindRes = await revokedHub.execMcpTool(rev.rebind_attempt_request, null, nowMs + 2400);
+  assert.equal(rebindRes.result.isError, true);
+  assert.deepEqual(rebindRes.result.structuredContent, rev.rebind_attempt_response.result.structuredContent);
+  assert.equal(revokedHub.activeFloors.size, 0);
+  assert.equal(revokedHub.receipts.size, 0);
+  assert.equal(revokedHub.settlementCount, 0);
+  assert.equal(revokedHub.topics.get(topicId)!.moves_written, 1);
 });
 
 test("Dispatch ledger blocks mismatched delivery_id pollution, unknown task_kind/status, and verifies 3 outcome_unknown paths", () => {
@@ -525,6 +768,30 @@ test("Dispatch ledger blocks mismatched delivery_id pollution, unknown task_kind
     { ok: false, code: "invalid_task_kind" },
   );
   assert.equal(emptyLedger.inferenceStartCount(), 0);
+
+  // 审计 §三 精确回归 1：空账本先收非 UUID task_grant_id("not-a-uuid") -> 拒绝且不占住 D1 -> 随后合法 T1/D1 必须首次接收
+  const freshUuid = new LocalPlazaTaskLedger(2);
+  assert.deepEqual(
+    freshUuid.receiveDispatch(d.malformed_negatives.invalid_grant_uuid_t1),
+    { ok: false, code: "invalid_task_auth_pair" },
+  );
+  assert.equal(freshUuid.inferenceStartCount(), 0);
+  assert.equal(freshUuid.hasSeenDelivery(t1p.delivery_id), false);
+  const firstT1 = freshUuid.receiveDispatch(t1p);
+  assert.equal(firstT1.ok && firstT1.ack.status === "accepted", true);
+  assert.equal(freshUuid.inferenceStartCount(), 1);
+
+  // 审计 §三 精确回归 2：owner_delegate 省略 task_grant_id -> 拒绝且不占住 D3 -> 随后合法 T3/D3 必须首次接收
+  const freshMissing = new LocalPlazaTaskLedger(2);
+  assert.deepEqual(
+    freshMissing.receiveDispatch(d.malformed_negatives.missing_task_grant_id_t3),
+    { ok: false, code: "invalid_task_auth_pair" },
+  );
+  assert.equal(freshMissing.inferenceStartCount(), 0);
+  assert.equal(freshMissing.hasSeenDelivery(t3p.delivery_id), false);
+  const firstT3 = freshMissing.receiveDispatch(t3p);
+  assert.equal(firstT3.ok && firstT3.ack.status === "accepted", true);
+  assert.equal(freshMissing.inferenceStartCount(), 1);
 
   // 重启后去重
   const restarted = new LocalPlazaTaskLedger(2, host.exportSeenDeliveries());
@@ -604,7 +871,18 @@ test("Stateful 3 recovery branches (shared K_t2 for A/B + independent K_taskless
 
   const baseHub = new MockPlazaHub(cityA);
   baseHub.registerSession(s.r2_e2_auto_session_grant_request.params, r2Pub);
+  baseHub.execMcpInitialize(
+    s.r2_e2_mcp_initialize_request,
+    s.r2_e2_mcp_initialize_response,
+    s.r2_e2_mcp_initialized_notification,
+  );
   baseHub.registerSession(vectors.full_lifecycle_transcript.r1_upgrade_reconnect.hub_session_grant_request.params, r1Pub);
+  baseHub.execMcpInitialize(
+    vectors.full_lifecycle_transcript.r1_upgrade_reconnect.http_mcp_initialize_request,
+    vectors.full_lifecycle_transcript.r1_upgrade_reconnect.http_mcp_initialize_response,
+    vectors.full_lifecycle_transcript.r1_upgrade_reconnect.http_mcp_initialized_notification,
+  );
+  baseHub.activeGrants.add(t2p.task_grant_id);
   baseHub.topics.set("019c0001-0000-7000-8000-000000000001", {
     latest_seq: 2,
     content_rev: 2,
@@ -639,11 +917,11 @@ test("Stateful 3 recovery branches (shared K_t2 for A/B + independent K_taskless
   // 分支 A：克隆 -> 晋升 -> 重放 K_t2 仍 queued -> status -> 实签提交 -> 丢响应重放只落一楼只算一次
   const ba = s.branch_a_dropped_promotion_and_commit_replay;
   const hubA = baseHub.clone();
-  hubA.queueOccupied.delete("019c0001-0000-7000-8000-000000000001");
-  hubA.activeFloors.set("019c0001-0000-7000-8000-000000000001", {
-    holder: t2p.resident_id,
-    floor: ba.status_response.result.structuredContent.topic_slot.active_floor,
-  });
+  hubA.promoteQueuedFloor(
+    "019c0001-0000-7000-8000-000000000001",
+    t2p.resident_id,
+    ba.status_response.result.structuredContent.topic_slot.active_floor,
+  );
   assert.deepEqual(
     (await hubA.execMcpTool(ba.replay_request_floor_request, null, ba.now_ms)).result.structuredContent,
     ba.replay_request_floor_response.result.structuredContent,
@@ -686,10 +964,11 @@ test("Stateful 3 recovery branches (shared K_t2 for A/B + independent K_taskless
     (await hubC.execMcpTool(bc.origin_request_floor_request, null, bc.now_ms)).result.structuredContent,
     bc.origin_request_floor_response.result.structuredContent,
   );
-  hubC.activeFloors.set("019c0001-0000-7000-8000-000000000001", {
-    holder: vectors.device_bind.token_response.resident_id,
-    floor: bc.status_response.result.structuredContent.topic_slot.active_floor,
-  });
+  hubC.promoteQueuedFloor(
+    "019c0001-0000-7000-8000-000000000001",
+    vectors.device_bind.token_response.resident_id,
+    bc.status_response.result.structuredContent.topic_slot.active_floor,
+  );
   assert.deepEqual(
     (await hubC.execMcpTool(bc.replay_request_floor_request, null, bc.now_ms)).result.structuredContent,
     bc.replay_request_floor_response.result.structuredContent,
@@ -704,21 +983,67 @@ test("Stateful 3 recovery branches (shared K_t2 for A/B + independent K_taskless
     bc.recovered_taskless_commit_response.result.structuredContent,
   );
 
-  // 双城邦完整 JSON-RPC 帧全链回放（同一套函数分别注入城邦 A 与城邦 B 配置）
+  // 双城邦完整建连 + 全链 JSON-RPC 回放（R1/R2 独立绑定 -> endpoint -> WS 协商 -> session_grant -> 每令牌 HTTP MCP 初始化 -> 业务工具 -> 履历凭证）
   async function replayCity(cfg: any) {
-    assert.deepEqual(validateDomainFenceVerificationUri(cfg.verification_uri, cfg.hub_url), { ok: true });
-    assert.deepEqual(validateDomainFenceWsEndpoint(cfg.ws_url, cfg.hub_url), { ok: true });
-    assert.deepEqual(
-      negotiatePlazaCapability(cfg.ws_initialize_request.params.clientCapabilities, cfg.ws_initialize_response.result.agentCapabilities),
-      { ok: true, negotiatedVersion: 1, httpMcp: true },
-    );
+    const boundIds: string[] = [];
+    for (const [bindKey, pubK, idKey] of [
+      ["r1_bind", r1Pub, "r1_resident_id"],
+      ["r2_bind", r2Pub, "r2_resident_id"],
+    ] as const) {
+      const b = cfg[bindKey];
+      assert.deepEqual(
+        validateDomainFenceVerificationUri(b.authorize_response.verification_uri, cfg.hub_url, b.authorize_response.user_code),
+        { ok: true },
+      );
+      assert.equal(
+        await verifyPlazaDeviceBindConfirm(pubK, b.token_response.owner_approval_pub_key_hex, b.token_response.bind_confirm_sig_hex),
+        b.expected_short_sas,
+      );
+      assert.equal(b.token_response.resident_id, cfg[idKey]);
+      boundIds.push(b.token_response.resident_id);
+    }
+    const [boundR1Id, boundR2Id] = boundIds;
+
+    const epExpectations: Array<{ scope: string; epoch: number }> = [];
+    for (const [epKey, wsReqKey, wsRespKey] of [
+      ["r1_endpoint_response", "r1_ws_initialize_request", "r1_ws_initialize_response"],
+      ["r2_endpoint_response", "r2_ws_initialize_request", "r2_ws_initialize_response"],
+    ] as const) {
+      assert.equal("mcp_token" in cfg[epKey], false);
+      assert.deepEqual(validateDomainFenceWsEndpoint(cfg[epKey].ws_url, cfg.hub_url), { ok: true });
+      epExpectations.push({ scope: cfg[epKey].scope, epoch: cfg[epKey].candidate_connection_epoch });
+      assert.equal(cfg[wsReqKey].id, cfg[wsRespKey].id);
+      assert.deepEqual(
+        negotiatePlazaCapability(cfg[wsReqKey].params.clientCapabilities, cfg[wsRespKey].result.agentCapabilities),
+        { ok: true, negotiatedVersion: 1, httpMcp: true },
+      );
+    }
+
     const g1 = cfg.r1_session_grant_request.params;
     const g2 = cfg.r2_session_grant_request.params;
-    assert.deepEqual(validateSessionGrant(g1, cfg.city_origin, cfg.r1_resident_id, 1, cfg.hub_url), { ok: true });
-    assert.deepEqual(validateSessionGrant(g2, cfg.city_origin, cfg.r2_resident_id, 1, cfg.hub_url), { ok: true });
+    assert.equal(cfg.r1_session_grant_request.id, cfg.r1_session_grant_response.id);
+    assert.equal(cfg.r2_session_grant_request.id, cfg.r2_session_grant_response.id);
+    assert.deepEqual(validateSessionGrant(g1, cfg.city_origin, boundR1Id, epExpectations[0].epoch, cfg.hub_url), { ok: true });
+    assert.equal(g1.scope, epExpectations[0].scope);
+    assert.equal(g1.connection_epoch, epExpectations[0].epoch);
+    assert.deepEqual(validateSessionGrant(g2, cfg.city_origin, boundR2Id, epExpectations[1].epoch, cfg.hub_url), { ok: true });
+    assert.equal(g2.scope, epExpectations[1].scope);
+    assert.equal(g2.connection_epoch, epExpectations[1].epoch);
+
     const h = new MockPlazaHub(cfg.city_origin);
     h.registerSession(g1, r1Pub);
+    h.execMcpInitialize(
+      cfg.r1_mcp_initialize_request,
+      cfg.r1_mcp_initialize_response,
+      cfg.r1_mcp_initialized_notification,
+    );
     h.registerSession(g2, r2Pub);
+    h.execMcpInitialize(
+      cfg.r2_mcp_initialize_request,
+      cfg.r2_mcp_initialize_response,
+      cfg.r2_mcp_initialized_notification,
+    );
+
     assert.deepEqual(
       (await h.execMcpTool(cfg.create_topic_request, cfg.create_topic_response.result.structuredContent.move_id, vectors.meta.fixed_now_ms)).result.structuredContent,
       cfg.create_topic_response.result.structuredContent,
