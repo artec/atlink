@@ -169,3 +169,5 @@ ATLink 是一种面向个人电脑与远端协作平台之间的通用 Agent 连
 [按需读取会话问答与第三方 Agent 接入示例](session-history-v0.md)
 
 [设备登记与维护排空](device-registry-v0.md)
+
+[ATLink Plaza v0 开放联盟广场协议（`cn.at/plaza` v1）](plaza-v0.md)

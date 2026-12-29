@@ -112,6 +112,16 @@ impl Ed25519Signature {
         BASE64_STANDARD.encode(self.0)
     }
 
+    /// 从 128 字符十六进制字符串解码 64 字节签名。
+    pub fn from_hex(hex: &str) -> Result<Self, CoreError> {
+        decode_hex_64(hex).map(Self)
+    }
+
+    /// 编码为 128 字符小写十六进制字符串。
+    pub fn to_hex_lower(&self) -> String {
+        encode_hex_lower(&self.0)
+    }
+
     /// 导出原始 64 字节。
     pub const fn as_bytes(&self) -> &[u8; 64] {
         &self.0
@@ -423,6 +433,21 @@ pub fn decode_hex_32(hex: &str) -> Result<[u8; 32], CoreError> {
     }
     let mut out = [0u8; 32];
     for i in 0..32 {
+        let hi = decode_nibble(bytes[i * 2])?;
+        let lo = decode_nibble(bytes[i * 2 + 1])?;
+        out[i] = (hi << 4) | lo;
+    }
+    Ok(out)
+}
+
+/// 将 128 字符十六进制字符串解码为 64 字节数组。
+pub fn decode_hex_64(hex: &str) -> Result<[u8; 64], CoreError> {
+    let bytes = hex.as_bytes();
+    if bytes.len() != 128 {
+        return Err(CoreError::InvalidHex);
+    }
+    let mut out = [0u8; 64];
+    for i in 0..64 {
         let hi = decode_nibble(bytes[i * 2])?;
         let lo = decode_nibble(bytes[i * 2 + 1])?;
         out[i] = (hi << 4) | lo;

@@ -134,11 +134,13 @@ ATLink 是一个 MIT 许可的协议与工具链，用于在不开放入站端�
 - [Agent 接入指南 · 按需读取历史问答](spec/session-history-v0.md)
 - [可选设备登记扩展](spec/device-registry-v0.md)
 - [可选会话控制与纠偏扩展](spec/session-controls-v0.md)
+- [可选开放联盟广场扩展（`cn.at/plaza` v1）](spec/plaza-v0.md)
 - [`short_sas` 跨语言测试向量](spec/vectors/short_sas_v0.json)
 - [Activity 扩展黄金向量](spec/vectors/activity_v0.json)
 - [Session History 扩展黄金向量](spec/vectors/session_history_v0.json)
 - [Device Registry 扩展黄金向量](spec/vectors/device_registry_v0.json)
 - [Session Controls 扩展黄金向量](spec/vectors/session_controls_v0.json)
+- [Plaza 开放联盟广场跨语言互操作向量](spec/vectors/plaza_v0.json)
 - [P0 冻结实测报告](spec/p0-freeze-report.md)
 - [Web 工具包 README](packages/atlink-web/README.md)
 

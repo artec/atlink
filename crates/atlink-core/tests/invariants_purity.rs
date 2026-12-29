@@ -8,6 +8,19 @@ use atlink_core::{
 };
 use serde_json::json;
 
+fn collect_files_with_ext(root: &std::path::Path, ext: &str, out: &mut Vec<std::path::PathBuf>) {
+    let entries = std::fs::read_dir(root)
+        .unwrap_or_else(|e| panic!("读取源码目录失败 {}: {e}", root.display()));
+    for entry in entries {
+        let path = entry.expect("读取目录项失败").path();
+        if path.is_dir() {
+            collect_files_with_ext(&path, ext, out);
+        } else if path.extension().and_then(|s| s.to_str()) == Some(ext) {
+            out.push(path);
+        }
+    }
+}
+
 #[test]
 fn cargo_manifest_and_sources_obey_sans_io_and_neutrality_constitution() {
     let manifest = include_str!("../Cargo.toml");
@@ -26,45 +39,64 @@ fn cargo_manifest_and_sources_obey_sans_io_and_neutrality_constitution() {
         );
     }
 
-    let sources: &[(&str, &str)] = &[
-        ("lib.rs", include_str!("../src/lib.rs")),
-        ("error.rs", include_str!("../src/error.rs")),
-        ("sas.rs", include_str!("../src/sas.rs")),
-        ("crypto.rs", include_str!("../src/crypto.rs")),
-        ("trust.rs", include_str!("../src/trust.rs")),
-        ("delivery.rs", include_str!("../src/delivery.rs")),
-        ("scrub.rs", include_str!("../src/scrub.rs")),
-        ("wire/mod.rs", include_str!("../src/wire/mod.rs")),
-        ("wire/config.rs", include_str!("../src/wire/config.rs")),
-        ("wire/chunk.rs", include_str!("../src/wire/chunk.rs")),
-        ("wire/mcp.rs", include_str!("../src/wire/mcp.rs")),
-        ("wire/relay.rs", include_str!("../src/wire/relay.rs")),
-        ("wire/frames.rs", include_str!("../src/wire/frames.rs")),
-        (
-            "wire/device_registry.rs",
-            include_str!("../src/wire/device_registry.rs"),
-        ),
-    ];
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let core_src = manifest_dir.join("src");
+    let web_src = manifest_dir.join("../../packages/atlink-web/src");
 
-    let forbidden_tokens = [
-        "std::fs",
-        "std::net",
-        "std::process",
+    let mut rust_files = Vec::new();
+    collect_files_with_ext(&core_src, "rs", &mut rust_files);
+    assert!(
+        rust_files.len() >= 15,
+        "期望递归扫描到全部 atlink-core 源码文件（含 plaza/），实际仅 {} 个",
+        rust_files.len()
+    );
+
+    let mut web_files = Vec::new();
+    collect_files_with_ext(&web_src, "ts", &mut web_files);
+    assert!(
+        web_files.len() >= 4,
+        "期望递归扫描到全部 atlink-web 源码文件（含 plaza.ts），实际仅 {} 个",
+        web_files.len()
+    );
+
+    let forbidden_domains_and_brands = [
+        "at.cn",
         "link.at.cn",
         "my.at.cn",
         "ch.at.cn",
+        "au.at.cn",
+        "mo.at.cn",
+        "rd.at.cn",
         "wechat",
         "feishu",
         "telegram",
         "\"clat\"",
     ];
+    let forbidden_rust_io = ["std::fs", "std::net", "std::process"];
 
-    for (file, content) in sources {
+    for path in &rust_files {
+        let content = std::fs::read_to_string(path).expect("读取 Rust 源码失败");
         let lower = content.to_ascii_lowercase();
-        for token in forbidden_tokens {
+        for token in forbidden_rust_io
+            .iter()
+            .chain(forbidden_domains_and_brands.iter())
+        {
             assert!(
                 !lower.contains(token),
-                "文件 {file} 违反核心宪法红线，包含禁止标记：{token}"
+                "文件 {} 违反核心宪法红线（PL-I18），包含禁止标记：{token}",
+                path.display()
+            );
+        }
+    }
+
+    for path in &web_files {
+        let content = std::fs::read_to_string(path).expect("读取 TS 源码失败");
+        let lower = content.to_ascii_lowercase();
+        for token in forbidden_domains_and_brands {
+            assert!(
+                !lower.contains(token),
+                "文件 {} 违反协议纯度红线（PL-I18），包含禁止标记：{token}",
+                path.display()
             );
         }
     }

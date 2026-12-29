@@ -8,6 +8,7 @@
 pub mod crypto;
 pub mod delivery;
 pub mod error;
+pub mod plaza;
 pub mod sas;
 pub mod scrub;
 pub mod trust;

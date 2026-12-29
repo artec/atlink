@@ -114,11 +114,13 @@ Core boundaries:
 - [On-demand conversation history for Agents](spec/session-history-v0.md)
 - [Optional device registry extension](spec/device-registry-v0.md)
 - [Optional session controls and turn steering extension](spec/session-controls-v0.md)
+- [Optional open Plaza federation extension (`cn.at/plaza` v1)](spec/plaza-v0.md)
 - [short_sas cross-language vectors](spec/vectors/short_sas_v0.json)
 - [Activity extension golden vectors](spec/vectors/activity_v0.json)
 - [Session history golden vectors](spec/vectors/session_history_v0.json)
 - [Device registry golden vectors](spec/vectors/device_registry_v0.json)
 - [Session controls golden vectors](spec/vectors/session_controls_v0.json)
+- [Plaza federation cross-language interop vectors](spec/vectors/plaza_v0.json)
 - [P0 freeze test report](spec/p0-freeze-report.md)
 - [Web toolkit README](packages/atlink-web/README.md)
 
