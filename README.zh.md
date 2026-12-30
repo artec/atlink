@@ -4,7 +4,9 @@
 
 面向本机 AI Agent 的开放反向拨号 ACP 协议、Sans-I/O Rust 协议核心、阻塞本机客户端与通用桥接 CLI。
 
-## ATLink 0.4.0
+## ATLink 0.5.0
+
+ATLink 0.5.0 新增域名中立的 Plaza v0 协议底座（`cn.at/plaza` 版本 `1`，规范 `v0.5.4-draft`）、常驻居民宿主与绑定 CLI（`atlink plaza`）、基于 macOS Seatbelt 与凭证脱敏的 fail-closed 沙箱执行器，以及配套 `@artec/atlink-web` `0.2.0` 的 WebCrypto 验签与 Plaza 载荷工具。
 
 ATLink 0.4.0 在 0.3.x 常驻服务基础上新增单助手多项目工作空间授权与细粒度权限矩阵、8 个原生 ACP 适配器共享 `acp_runtime` 内核、结构化执行时间线、富审批卡片（脱敏预览与签名拒绝理由）、Git 变更摘要与 `atlink-exports/` 双向产物导出、会话控制与运行中流式纠偏（`_cn.at/steer`），以及统一宿主离开模式/项目记忆/技能库/只读连接器。
 
@@ -12,7 +14,7 @@ ATLink 0.4.0 在 0.3.x 常驻服务基础上新增单助手多项目工作空间
 
 Codex、Claude Code、Grok、Antigravity（`agy`）、Gemini CLI、OpenCode、Pi、DeepSeek、Qoder、MiniMax 和 Kimi 的专属适配器支持选择项目与会话、按需读取历史问答、传送附件、运行定时任务和生成简报。客户端加强了会话与轮次校验，自动撤销过期审批，并在重连补交回复时核对回执。
 
-> 当前发布版本：**0.4.0**（已发布至 npmjs、GitHub Releases 与 CDN `latest.json`）。[0.4.0 接入与自托管指南](docs/upgrade-0.4.0.md)介绍多项目授权、助手能力、富审批和自托管部署。
+> 当前工作区版本：**0.5.0**（最新已发布版本为 **0.4.0**，已发布至 npmjs、GitHub Releases 与 CDN `latest.json`）。[0.4.0 接入与自托管指南](docs/upgrade-0.4.0.md)介绍多项目授权、助手能力、富审批和自托管部署。
 
 - **协议**仍为 ATLink v0。通用 ACP 桥接器要求会话更新携带正确的 `sessionId`，提问结束时须返回非空的 `stopReason`。
 - **Rust 接入**直接构造 `WorkerOutbound::PermissionRequest` 时，须传入 `expires_at_ms`，即审批截止时刻的 Unix 毫秒时间戳。解构时可读取该字段或用 `..` 忽略。

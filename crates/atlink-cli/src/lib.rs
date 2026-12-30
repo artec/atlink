@@ -6,6 +6,7 @@ pub mod connect;
 pub mod control;
 pub mod migrate;
 pub mod platform;
+pub mod plaza;
 pub mod registry;
 pub mod runtime;
 pub mod service;

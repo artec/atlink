@@ -57,6 +57,7 @@ fn main() -> ExitCode {
         "service" => cmd_service(&args[1..]),
         "update" => cmd_update(&args[1..]),
         "migrate" => cmd_migrate(&args[1..]),
+        "plaza" => atlink_cli::plaza::plaza_cli(default_state_dir(), DEFAULT_HUB_URL, &args[1..]),
         "codex-tasks" => guarded_tasks(atlink_cli::codex::tasks_cli, &args[1..]),
         "claude-tasks" => guarded_tasks(atlink_cli::claude::tasks_cli, &args[1..]),
         "grok-tasks" => guarded_tasks(atlink_cli::grok::tasks_cli, &args[1..]),
@@ -109,6 +110,7 @@ fn print_help() {
            atlink service status|locate|wake|run|start|stop|restart|install|uninstall|update [--state-dir <dir>]\n\
            atlink update [--check] [--yes] [--recover] [--state-dir <dir>]\n\
            atlink migrate [preview|apply|resume] [--state-dir <dir>] [--confirm-adapter <id>]\n\
+           atlink plaza bind|list|run [--city-origin <url>] [--resident-id <uuid>]\n\
            atlink --version | --help",
         env!("CARGO_PKG_VERSION")
     );

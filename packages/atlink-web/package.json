@@ -1,6 +1,6 @@
 {
   "name": "@artec/atlink-web",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "ATLink v0 Web/PWA helpers for short SAS, WebCrypto Ed25519, and frame chunking",
   "license": "MIT",
   "type": "module",

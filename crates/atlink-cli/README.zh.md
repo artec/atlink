@@ -6,7 +6,7 @@ ATLink v0 的通用 stdio ACP 桥接 CLI 与本机专属 Agent 适配器集合�
 
 ## 概览
 
-当前工作区基线为 ATLink **0.4.0**；CLI 与四个平台二进制包必须保持精确同版。
+当前工作区基线为 ATLink **0.5.0**；CLI 与四个平台二进制包必须保持精确同版。
 
 `atlink-cli` 通过 `atlink-client` 将本机 AI Agent 接入 ATLink Hub。通用桥接路径不包含任何 Agent 名称特判：任何 stdio ACP 命令都可以通过 `--` 传入。同时本 crate 内置了 11 个专属适配器（8 个原生 ACP 适配器共享 `acp_runtime` 内核，另含 Codex `app-server`、Claude Code `stream-json` 与 Pi RPC，统一支持多项目工作空间权限、会话控制、按需历史问答、附件与 `atlink-exports/` 产物导出及 `agent_jobs` 定时简报）：[Codex](../../docs/codex.md)、[Claude Code](../../docs/claude.md)、[Grok](../../docs/grok.md)、[Antigravity（`agy`）](../../docs/antigravity.md)、[Gemini CLI](../../docs/gemini.md)、[OpenCode](../../docs/opencode.md)、[Pi](../../docs/pi.md)、[DeepSeek](../../docs/deepseek.md)、[Qoder](../../docs/qoder.md)、[MiniMax](../../docs/minimax.md) 与 [Kimi](../../docs/kimi.md)。本 crate 还提供 `StdioAcpBackend` 库类型，供测试与嵌入式宿主使用。
 

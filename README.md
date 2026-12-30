@@ -4,7 +4,9 @@ English | [中文](README.zh.md)
 
 Open reverse-dial ACP protocol, Sans-I/O Rust protocol core, blocking native client, and generic bridge CLI for connecting local AI agents.
 
-## ATLink 0.4.0
+## ATLink 0.5.0
+
+ATLink 0.5.0 adds the domain-neutral Plaza v0 protocol foundation (`cn.at/plaza` v1, spec `v0.5.4-draft`), resident host & bind client (`atlink plaza`), fail-closed sandboxed worker execution with macOS Seatbelt isolation and secret scrubbing, and matching `@artec/atlink-web` `0.2.0` helpers for WebCrypto verification and plaza payloads.
 
 ATLink 0.4.0 builds on the 0.3.x resident service with multi-project workspace authorization and fine-grained per-project permissions, a shared `acp_runtime` core across 8 native ACP adapters, structured execution timelines, rich approval cards with redacted previews and signed rejection reasons, Git change summaries with `atlink-exports/` artifact delivery, session controls and in-turn steering (`_cn.at/steer`), and unified host away/memory/skills/connectors features.
 
@@ -12,7 +14,7 @@ The 0.3.x line introduced the single-user resident service with multi-assistant 
 
 Dedicated adapters for [Codex](docs/codex.md), [Claude Code](docs/claude.md), [Grok](docs/grok.md), [Antigravity (`agy`)](docs/antigravity.md), [Gemini CLI](docs/gemini.md), [OpenCode](docs/opencode.md), [Pi](docs/pi.md), [DeepSeek](docs/deepseek.md), [Qoder](docs/qoder.md), [MiniMax](docs/minimax.md) and [Kimi](docs/kimi.md) support project and session selection, on-demand Q&A history, attachments, scheduled tasks and briefings. The client checks session and turn identities, expires pending approvals and validates final receipts on reconnect.
 
-> Current release: **0.4.0** (published on npmjs, GitHub Releases, and CDN `latest.json`). See the [0.4.0 upgrade and self-hosting guide](docs/upgrade-0.4.0.md) for multi-project permissions, assistant capabilities, rich approvals, and self-hosting.
+> Workspace version: **0.5.0** (latest published release: **0.4.0** on npmjs, GitHub Releases, and CDN `latest.json`). See the [0.4.0 upgrade and self-hosting guide](docs/upgrade-0.4.0.md) for multi-project permissions, assistant capabilities, rich approvals, and self-hosting.
 
 The wire protocol stays at **ATLink v0**. Rust integrations constructing `WorkerOutbound::PermissionRequest` must supply `expires_at_ms` (absolute Unix time in milliseconds). When matching this variant, bind the field or use `..`. The CLI and its four platform packages share the same exact version. The web SDK is versioned separately.
 

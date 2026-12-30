@@ -3,6 +3,7 @@
 pub mod backend;
 pub mod bind;
 pub mod error;
+pub mod plaza;
 pub mod registry;
 pub mod storage;
 pub mod transport;
