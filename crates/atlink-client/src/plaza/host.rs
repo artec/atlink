@@ -208,7 +208,9 @@ impl PlazaHostRunner {
             .as_ref()
             .ok_or_else(|| ClientError::BindFailed("缺少 initialize params".into()))?;
         if init_params["protocolVersion"].as_u64() != Some(1) {
-            return Err(ClientError::BindFailed("initialize protocolVersion 非 1".into()));
+            return Err(ClientError::BindFailed(
+                "initialize protocolVersion 非 1".into(),
+            ));
         }
         let client_caps: ClientCapabilities =
             serde_json::from_value(init_params["clientCapabilities"].clone())
@@ -457,7 +459,14 @@ impl PlazaHostRunner {
         else {
             let task = raw_params["task_id"].as_str().unwrap_or_default();
             let delivery = raw_params["delivery_id"].as_str().unwrap_or_default();
-            send_reject(ws, frame_id, grant, task, delivery, "invalid_dispatch_frame")?;
+            send_reject(
+                ws,
+                frame_id,
+                grant,
+                task,
+                delivery,
+                "invalid_dispatch_frame",
+            )?;
             return Ok(TaskEnd::Continue);
         };
 
@@ -614,8 +623,10 @@ impl PlazaHostRunner {
                                         reason: None,
                                         never_enqueued: false,
                                     };
-                                    let _ =
-                                        send_json_frame(ws, &build_task_ack_response_frame(id, &ack));
+                                    let _ = send_json_frame(
+                                        ws,
+                                        &build_task_ack_response_frame(id, &ack),
+                                    );
                                 }
                                 Ok(Some(_)) => {
                                     let _ = send_reject(

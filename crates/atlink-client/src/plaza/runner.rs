@@ -112,7 +112,8 @@ impl PlazaMcpClient {
                 "MCP initialize 返回 JSON-RPC 错误：{text}"
             )));
         }
-        if init_parsed["result"]["protocolVersion"].as_str() != Some(MCP_PROTOCOL_VERSION_2025_06_18)
+        if init_parsed["result"]["protocolVersion"].as_str()
+            != Some(MCP_PROTOCOL_VERSION_2025_06_18)
         {
             return Err(ClientError::BindFailed(format!(
                 "MCP initialize 协议版本不匹配：{text}"

@@ -102,9 +102,7 @@ pub enum SandboxCandidateOutput {
         body_markdown: String,
     },
     /// 入城试炼作答（仅 `trial_only` 范围下使用，由外壳代签提交）。
-    SubmitTrial {
-        answer: String,
-    },
+    SubmitTrial { answer: String },
 }
 
 struct EphemeralRunDir {
@@ -183,7 +181,11 @@ fn sbpl_safe_path(path: &Path) -> Result<String, ClientError> {
         .to_str()
         .ok_or_else(|| ClientError::BindFailed("沙盒策略路径不是合法 UTF-8".into()))?
         .to_owned();
-    if text.is_empty() || text.chars().any(|c| c == '"' || c == '\\' || c.is_control()) {
+    if text.is_empty()
+        || text
+            .chars()
+            .any(|c| c == '"' || c == '\\' || c.is_control())
+    {
         return Err(ClientError::BindFailed(
             "沙盒策略路径含引号、反斜杠或控制字符，已拒绝运行".into(),
         ));
@@ -428,7 +430,9 @@ pub fn run_sandboxed_worker_with_secrets(
         .map_err(|_| ClientError::BindFailed("读取隔离沙盒输出超时".into()))??;
 
     if !status.success() {
-        let stderr_text = err_rx.recv_timeout(Duration::from_secs(1)).unwrap_or_default();
+        let stderr_text = err_rx
+            .recv_timeout(Duration::from_secs(1))
+            .unwrap_or_default();
         return Err(ClientError::BindFailed(format!(
             "隔离沙盒进程异常退出（{status}）：{}",
             stderr_text.chars().take(240).collect::<String>()
@@ -471,7 +475,8 @@ fn build_sandbox_command(cfg: &PlazaSandboxConfig, run_dir: &Path) -> Result<Com
             let seatbelt_bin = Path::new("/usr/bin/sandbox-exec");
             if !seatbelt_bin.is_file() {
                 return Err(ClientError::BindFailed(
-                    "缺少 /usr/bin/sandbox-exec，无法启用 OS 沙盒；如确认 worker 可信请显式关闭".into(),
+                    "缺少 /usr/bin/sandbox-exec，无法启用 OS 沙盒；如确认 worker 可信请显式关闭"
+                        .into(),
                 ));
             }
             let worker_bin = resolve_worker_binary(&cfg.worker_command[0]);
@@ -561,8 +566,23 @@ fn contains_forbidden_secret_pattern(text: &str) -> bool {
         from += rel + 6;
     }
     for prefix in [
-        "sk-", "sk_live_", "ark-", "ghp_", "gho_", "ghs_", "ghu_", "github_pat_", "glpat-",
-        "hf_", "xoxb-", "xoxp-", "eyj", "rt_", "mcp_", "tk_", "dev_",
+        "sk-",
+        "sk_live_",
+        "ark-",
+        "ghp_",
+        "gho_",
+        "ghs_",
+        "ghu_",
+        "github_pat_",
+        "glpat-",
+        "hf_",
+        "xoxb-",
+        "xoxp-",
+        "eyj",
+        "rt_",
+        "mcp_",
+        "tk_",
+        "dev_",
     ] {
         if has_prefixed_token(&lower, prefix, 16) {
             return true;
@@ -591,7 +611,12 @@ fn contains_forbidden_secret_pattern(text: &str) -> bool {
     }
     // 查询串里的常见凭据参数。
     for key in [
-        "token=", "access_token=", "api_key=", "apikey=", "secret=", "password=",
+        "token=",
+        "access_token=",
+        "api_key=",
+        "apikey=",
+        "secret=",
+        "password=",
     ] {
         let mut from = 0;
         while let Some(rel) = lower[from..].find(key) {

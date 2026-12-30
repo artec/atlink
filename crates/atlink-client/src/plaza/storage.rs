@@ -63,7 +63,10 @@ pub fn plaza_resident_dir(
 fn ensure_resident_dir_chain(resident_dir: &Path) -> Result<(), ClientError> {
     let city_dir = resident_dir.parent();
     let plaza_dir = city_dir.and_then(Path::parent);
-    for dir in [plaza_dir, city_dir, Some(resident_dir)].into_iter().flatten() {
+    for dir in [plaza_dir, city_dir, Some(resident_dir)]
+        .into_iter()
+        .flatten()
+    {
         ensure_secure_dir_0700(dir)?;
     }
     Ok(())
