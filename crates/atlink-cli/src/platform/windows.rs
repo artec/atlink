@@ -302,9 +302,9 @@ pub fn named_pipe_path(config_root: &str, user_sid: &str) -> Result<String> {
 
 pub fn pipe_sddl(user_sid: &str) -> Result<String> {
     validate_sid(user_sid)?;
-    Ok(format!(
-        "D:P(D;;GA;;;AN)(D;;GA;;;WD)(A;;GA;;;{user_sid})(A;;GA;;;SY)"
-    ))
+    // 保护性 DACL 仅允许当前用户与 SYSTEM，并显式拒绝匿名登录。
+    // 禁止添加 (D;;GA;;;WD)：Everyone 包含当前用户且显式 deny 优先于 allow，会把本人锁在门外。
+    Ok(format!("D:P(D;;GA;;;AN)(A;;GA;;;{user_sid})(A;;GA;;;SY)"))
 }
 
 pub fn directory_acl_sddl(user_sid: &str) -> Result<String> {
@@ -1288,9 +1288,12 @@ mod tests {
     #[test]
     fn pipe_sddl_is_current_user_only() {
         let sddl = pipe_sddl(TEST_SID).unwrap();
-        assert!(sddl.contains(TEST_SID));
-        assert!(sddl.contains("(D;;GA;;;WD)"));
+        assert!(sddl.starts_with("D:P"));
+        assert!(sddl.contains(&format!("(A;;GA;;;{TEST_SID})")));
+        assert!(sddl.contains("(A;;GA;;;SY)"));
         assert!(sddl.contains("(D;;GA;;;AN)"));
+        // Everyone 包含当前用户本人，绝不能添加 deny Everyone ACE 导致本人 ERROR_ACCESS_DENIED。
+        assert!(!sddl.contains("(D;;GA;;;WD)"));
         assert!(!sddl_allows_everyone(&sddl));
         let err = pipe_sddl("S-1-5-21-1;WD)").unwrap_err();
         assert_eq!(err.code, "invalid_sid");
@@ -1461,7 +1464,8 @@ mod tests {
         let dir = directory_acl_sddl(TEST_SID).unwrap();
         assert_eq!(pipe, dir);
         assert!(!sddl_allows_everyone(&dir));
-        assert!(dir.contains("(D;;GA;;;WD)"));
+        assert!(!dir.contains("(D;;GA;;;WD)"));
+        assert!(dir.contains("(D;;GA;;;AN)"));
         assert!(dir.contains(TEST_SID));
     }
 

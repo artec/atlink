@@ -581,7 +581,7 @@ fn write_json_line<W: Write, T: serde::Serialize>(writer: &mut W, value: &T) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     use crate::control::contract::ControlOp;
     #[cfg(unix)]
     use crate::control::test_support::short_temp_root;
@@ -630,5 +630,33 @@ mod tests {
         handle.join().unwrap().unwrap();
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&other);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_ipc_hello_roundtrip_same_user() {
+        let root = std::env::temp_dir().join(format!("atlink-win-ipc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let lock = crate::control::lock::InstanceLock::acquire(&root).unwrap();
+        let server = bind_user_ipc(&root, &lock).unwrap();
+        let root2 = root.clone();
+        let handle = std::thread::spawn(move || {
+            let first = server.serve_one(|req| {
+                ControlResponse::ok(1, 1, serde_json::json!({"op": format!("{:?}", req.op)}))
+            });
+            // 保留管道实例供后续 named_pipe_connectable 探测，避免与 Hello 往返抢占首帧。
+            let _ = first.as_ref().ok();
+            let second = server.accept_one();
+            (first, second.is_ok())
+        });
+        let req = ControlRequest::new(ControlOp::Hello, root2.to_string_lossy().as_ref());
+        let resp = IpcClient::call(&root2, &req).unwrap();
+        assert!(resp.ok);
+        assert!(crate::platform::windows::named_pipe_connectable(&root2));
+        let (first, second_ok) = handle.join().unwrap();
+        first.unwrap();
+        assert!(second_ok);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
