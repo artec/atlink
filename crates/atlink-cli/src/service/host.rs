@@ -19,7 +19,7 @@ use crate::control::{
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -131,22 +131,64 @@ impl ServiceHost {
     }
 
     pub fn handle(&mut self, req: ControlRequest) -> ControlResponse {
-        self.poll_workers();
-        if let Err(err) = self.check_envelope(&req) {
-            return ControlResponse::err(self.config.revision, self.generation, err.code);
-        }
-        if let Some(prev) = self.cached_write(&req) {
-            return prev;
-        }
-        if is_write_op(req.op)
-            && let Err(err) = self.check_revision(req.expected_revision)
-        {
-            return ControlResponse::err(self.config.revision, self.generation, err.code);
+        if let Some(resp) = self.prepare_request(&req) {
+            return resp;
         }
         let mut resp = self.dispatch(&req);
         resp.operation_id = req.operation_id.clone();
         self.remember_write(&req, &resp);
         resp
+    }
+
+    /// 供 IPC 循环使用：`ControlOp::Update` 会在释放 `ServiceHost` 互斥锁后执行远端 HTTP，
+    /// 避免检查更新期间阻塞快照、托盘刷新与 `127.0.0.1:9527` 管理页。
+    pub fn handle_shared(shared: &Arc<Mutex<Self>>, req: ControlRequest) -> ControlResponse {
+        Self::handle_shared_with(shared, req, crate::update::handle_control_update)
+    }
+
+    fn handle_shared_with(
+        shared: &Arc<Mutex<Self>>,
+        req: ControlRequest,
+        update_fn: impl FnOnce(&Path, u64, u64, &Value) -> ControlResponse,
+    ) -> ControlResponse {
+        if req.op != ControlOp::Update {
+            return shared.lock().expect("host").handle(req);
+        }
+        let (root, revision, generation) = {
+            let mut host = shared.lock().expect("host");
+            if let Some(resp) = host.prepare_request(&req) {
+                return resp;
+            }
+            (host.root.clone(), host.config.revision, host.generation)
+        };
+        let mut resp = update_fn(&root, revision, generation, &req.payload);
+        resp.operation_id = req.operation_id.clone();
+        shared.lock().expect("host").remember_write(&req, &resp);
+        resp
+    }
+
+    fn prepare_request(&mut self, req: &ControlRequest) -> Option<ControlResponse> {
+        self.poll_workers();
+        if let Err(err) = self.check_envelope(req) {
+            return Some(ControlResponse::err(
+                self.config.revision,
+                self.generation,
+                err.code,
+            ));
+        }
+        if let Some(prev) = self.cached_write(req) {
+            return Some(prev);
+        }
+        if is_write_op(req.op)
+            && let Err(err) = self.check_revision(req.expected_revision)
+        {
+            return Some(ControlResponse::err(
+                self.config.revision,
+                self.generation,
+                err.code,
+            ));
+        }
+        None
     }
 
     fn dispatch(&mut self, req: &ControlRequest) -> ControlResponse {
@@ -844,19 +886,36 @@ fn sync_device_revocations(root: &Path) {
     let _ = atlink_client::sync_revoked_assistants(&opts);
 }
 
+const MAX_CONCURRENT_UPDATE_REQUESTS: usize = 4;
+
 fn ipc_loop(server: &IpcServer, shared: Arc<Mutex<ServiceHost>>) {
+    let active_updates = Arc::new(AtomicUsize::new(0));
     loop {
         if shared.lock().expect("host").quit.load(Ordering::Acquire) {
             break;
         }
-        let shared_handler = Arc::clone(&shared);
-        let server_ref = server;
-        thread::scope(|scope| {
-            scope.spawn(|| {
-                let _ = server_ref
-                    .serve_one(move |req| shared_handler.lock().expect("host").handle(req));
+        let Ok(Some(accepted)) = server.accept_request() else {
+            continue;
+        };
+        if accepted.request().op == ControlOp::Update {
+            let (stream, req) = accepted.into_request();
+            if active_updates.fetch_add(1, Ordering::AcqRel) >= MAX_CONCURRENT_UPDATE_REQUESTS {
+                active_updates.fetch_sub(1, Ordering::AcqRel);
+                let _ = stream.reply(&ControlResponse::err(0, 0, "update_busy"));
+                continue;
+            }
+            let shared_worker = Arc::clone(&shared);
+            let counter = Arc::clone(&active_updates);
+            thread::spawn(move || {
+                let resp = ServiceHost::handle_shared(&shared_worker, req);
+                let _ = stream.reply(&resp);
+                counter.fetch_sub(1, Ordering::AcqRel);
             });
-        });
+            continue;
+        }
+        let (stream, req) = accepted.into_request();
+        let resp = ServiceHost::handle_shared(&shared, req);
+        let _ = stream.reply(&resp);
     }
 }
 
@@ -982,6 +1041,63 @@ mod loopback_tests {
             &root,
             "http://127.0.0.1.evil.example/"
         ));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn handle_shared_releases_mutex_while_update_runs() {
+        use super::{ServiceHost, ServiceOptions};
+        use crate::control::contract::{ControlOp, ControlRequest, ControlResponse};
+        use serde_json::json;
+        use std::sync::{Arc, Mutex, mpsc};
+        use std::time::Duration;
+
+        let root = std::env::temp_dir().join(format!(
+            "atlink-shared-upd-{}",
+            atlink_client::generate_random_hex_id(6).unwrap()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut opts = ServiceOptions::new(root.clone());
+        opts.skip_panel = true;
+        let host = ServiceHost::start(opts).unwrap();
+        let ipc_root = host.root.to_string_lossy().into_owned();
+        let rev = host.config.revision;
+        let shared = Arc::new(Mutex::new(host));
+
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let mut upd_req = ControlRequest::new(ControlOp::Update, &ipc_root);
+        upd_req.expected_revision = Some(rev);
+        upd_req.operation_id = Some("upd-lock-test".into());
+        upd_req.payload = json!({ "action": "check" });
+
+        let shared_upd = Arc::clone(&shared);
+        let worker = std::thread::spawn(move || {
+            ServiceHost::handle_shared_with(&shared_upd, upd_req, |_root, r, g, _p| {
+                let _ = entered_tx.send(());
+                let _ = release_rx.recv_timeout(Duration::from_secs(2));
+                ControlResponse::ok(r, g, json!({ "available": false }))
+            })
+        });
+
+        entered_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("update entered");
+        let (snap_tx, snap_rx) = mpsc::channel();
+        let shared_snap = Arc::clone(&shared);
+        let snap_req = ControlRequest::new(ControlOp::Snapshot, &ipc_root);
+        std::thread::spawn(move || {
+            let resp = ServiceHost::handle_shared(&shared_snap, snap_req);
+            let _ = snap_tx.send(resp.ok);
+        });
+        assert!(
+            snap_rx
+                .recv_timeout(Duration::from_millis(500))
+                .expect("snapshot must not block behind update"),
+        );
+
+        let _ = release_tx.send(());
+        assert!(worker.join().unwrap().ok);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

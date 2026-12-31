@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use std::ffi::{CString, c_char, c_void};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, Once, OnceLock};
 use std::thread;
 use std::time::Duration;
@@ -93,6 +93,40 @@ struct TraySnapshot {
     update_available_version: Option<String>,
 }
 
+const PHASE_CHECKING_SUFFIX: &str = " · 正在检查更新…";
+const PHASE_APPLYING_SUFFIX: &str = " · 正在准备更新…";
+
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UpdateUiPhase {
+    Idle = 0,
+    Checking = 1,
+    Applying = 2,
+}
+
+impl UpdateUiPhase {
+    fn from_u8(raw: u8) -> Self {
+        match raw {
+            1 => Self::Checking,
+            2 => Self::Applying,
+            _ => Self::Idle,
+        }
+    }
+}
+
+enum PendingUpdateUi {
+    CheckDone {
+        reply: UpdateCheckReply,
+        snapshot: Option<TraySnapshot>,
+        login_start: bool,
+    },
+    ApplyDone {
+        result: Result<Option<Value>, String>,
+        snapshot: Option<TraySnapshot>,
+        login_start: bool,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct TrayMenuView {
     status_line: String,
@@ -102,11 +136,16 @@ struct TrayMenuView {
     dim_icon: bool,
     login_start: bool,
     update_menu_title: String,
+    update_menu_enabled: bool,
 }
+
+type PendingUpdateSlot = Arc<Mutex<Option<PendingUpdateUi>>>;
 
 struct TrayContext {
     config_root: PathBuf,
     stop_flag: Arc<AtomicBool>,
+    update_phase: Arc<AtomicU8>,
+    pending_update_ui: PendingUpdateSlot,
     app: usize,
     status_item: usize,
     menu: usize,
@@ -172,9 +211,13 @@ unsafe fn run_tray_on_main_thread(
         msg1_id(item, sel("setMenu:"), menu);
 
         let slot = TRAY_CTX.get_or_init(|| Mutex::new(None));
+        let update_phase = Arc::new(AtomicU8::new(UpdateUiPhase::Idle as u8));
+        let pending_update_ui = Arc::new(Mutex::new(None));
         *slot.lock().expect("tray ctx") = Some(TrayContext {
             config_root: config_root.clone(),
             stop_flag: Arc::clone(&stop_flag),
+            update_phase,
+            pending_update_ui,
             app: app as usize,
             status_item: item as usize,
             menu: menu as usize,
@@ -362,10 +405,11 @@ extern "C" fn on_menu_needs_update(_this: Id, _cmd: Sel, menu: Id) {
     let Some(root) = current_config_root() else {
         return;
     };
-    let view = build_tray_menu_view(
+    let mut view = build_tray_menu_view(
         fetch_tray_snapshot(&root).as_ref(),
         super::is_login_start_enabled(),
     );
+    apply_update_phase_view(&mut view, current_update_phase());
     unsafe {
         refresh_menu_from_view(menu, &view);
     }
@@ -445,25 +489,230 @@ struct UpdateCheckReply {
 }
 
 fn handle_check_update_action(root: &Path) {
-    let reply = check_update_reply(root);
-    if !reply.available {
-        show_alert("检查更新", &reply.message);
+    let Some(phase) = current_update_phase_arc() else {
+        return;
+    };
+    if phase
+        .compare_exchange(
+            UpdateUiPhase::Idle as u8,
+            UpdateUiPhase::Checking as u8,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        )
+        .is_err()
+    {
         return;
     }
-    if alerts::confirm_update(reply.version.as_deref(), &reply.message) {
-        match send_control_write(
-            root,
+    // 立即更新菜单与状态栏 tooltip，避免点击后无反馈地等待网络请求。
+    apply_phase_immediate_on_main(UpdateUiPhase::Checking);
+    let root_bg = root.to_path_buf();
+    thread::spawn(move || {
+        let reply = check_update_reply(&root_bg);
+        let snapshot = fetch_tray_snapshot(&root_bg);
+        let login_start = super::is_login_start_enabled();
+        enqueue_pending_update_ui(PendingUpdateUi::CheckDone {
+            reply,
+            snapshot,
+            login_start,
+        });
+    });
+}
+
+fn spawn_apply_update_thread(root: PathBuf) {
+    thread::spawn(move || {
+        let result = send_control_write(
+            &root,
             ControlOp::Update,
             "tray-update-apply",
-            json!({ "action": "apply" }),
-        ) {
-            Ok(_) => show_alert(
-                "正在更新 ATLink",
-                "正在后台下载并校验更新。助手空闲后，ATLink 会自动切换到新版本。",
-            ),
-            Err(err) => show_alert("启动更新失败", &err),
+            json!({ "action": "apply", "skipPrecheck": true }),
+        );
+        let snapshot = fetch_tray_snapshot(&root);
+        let login_start = super::is_login_start_enabled();
+        enqueue_pending_update_ui(PendingUpdateUi::ApplyDone {
+            result,
+            snapshot,
+            login_start,
+        });
+    });
+}
+
+fn enqueue_pending_update_ui(item: PendingUpdateUi) {
+    let Some(slot) = TRAY_CTX.get() else {
+        return;
+    };
+    let pending = {
+        let Ok(guard) = slot.lock() else {
+            return;
+        };
+        guard.as_ref().map(|ctx| Arc::clone(&ctx.pending_update_ui))
+    };
+    let Some(pending) = pending else {
+        return;
+    };
+    *pending.lock().expect("pending update ui") = Some(item);
+    unsafe {
+        dispatch_async_f(
+            &_dispatch_main_q as *const c_void,
+            std::ptr::null_mut(),
+            handle_pending_update_ui_on_main,
+        );
+    }
+}
+
+extern "C" fn handle_pending_update_ui_on_main(_ctx: *mut c_void) {
+    let Some((root, phase, pending_arc)) = current_update_handles() else {
+        return;
+    };
+    let Some(item) = pending_arc.lock().expect("pending update ui").take() else {
+        return;
+    };
+    unsafe {
+        let pool = objc_autoreleasePoolPush();
+        process_pending_update_ui(item, &root, &phase);
+        objc_autoreleasePoolPop(pool);
+    }
+}
+
+fn process_pending_update_ui(item: PendingUpdateUi, root: &Path, phase: &AtomicU8) {
+    match item {
+        PendingUpdateUi::CheckDone {
+            reply,
+            snapshot,
+            login_start,
+        } => {
+            if !reply.available {
+                phase.store(UpdateUiPhase::Idle as u8, Ordering::Release);
+                refresh_view_on_main(snapshot.as_ref(), login_start, UpdateUiPhase::Idle);
+                show_alert("检查更新", &reply.message);
+                return;
+            }
+            if alerts::confirm_update(reply.version.as_deref(), &reply.message) {
+                phase.store(UpdateUiPhase::Applying as u8, Ordering::Release);
+                apply_phase_immediate_on_main(UpdateUiPhase::Applying);
+                spawn_apply_update_thread(root.to_path_buf());
+            } else {
+                phase.store(UpdateUiPhase::Idle as u8, Ordering::Release);
+                refresh_view_on_main(snapshot.as_ref(), login_start, UpdateUiPhase::Idle);
+            }
+        }
+        PendingUpdateUi::ApplyDone {
+            result,
+            snapshot,
+            login_start,
+        } => {
+            phase.store(UpdateUiPhase::Idle as u8, Ordering::Release);
+            refresh_view_on_main(snapshot.as_ref(), login_start, UpdateUiPhase::Idle);
+            match result {
+                Ok(_) => show_alert(
+                    "正在更新 ATLink",
+                    "正在后台下载并校验更新。助手空闲后，ATLink 会自动切换到新版本。",
+                ),
+                Err(err) => show_alert("启动更新失败", &err),
+            }
         }
     }
+}
+
+fn apply_phase_immediate_on_main(phase: UpdateUiPhase) {
+    let ui = {
+        let Some(slot) = TRAY_CTX.get() else {
+            return;
+        };
+        let Ok(mut guard) = slot.lock() else {
+            return;
+        };
+        let Some(ctx) = guard.as_mut() else {
+            return;
+        };
+        let base = strip_update_phase_suffix(&ctx.tooltip).to_owned();
+        let tooltip = match phase {
+            UpdateUiPhase::Idle => base,
+            UpdateUiPhase::Checking => format!("{base}{PHASE_CHECKING_SUFFIX}"),
+            UpdateUiPhase::Applying => format!("{base}{PHASE_APPLYING_SUFFIX}"),
+        };
+        ctx.tooltip = tooltip.clone();
+        (ctx.menu as Id, ctx.status_item as Id, ctx.dim_icon, tooltip)
+    };
+    let (title, enabled) = match phase {
+        UpdateUiPhase::Idle => ("检查更新", YES),
+        UpdateUiPhase::Checking => ("正在检查更新…", NO),
+        UpdateUiPhase::Applying => ("正在准备更新…", NO),
+    };
+    unsafe {
+        if !ui.0.is_null() {
+            let item = msg1_isize_id(ui.0, sel("itemWithTag:"), CHECK_UPDATE_ITEM_TAG);
+            if !item.is_null() {
+                msg1_id(item, sel("setTitle:"), ns_string(title));
+                msg1_bool(item, sel("setEnabled:"), enabled);
+            }
+        }
+        apply_button_view(ui.1, ui.2, &ui.3);
+    }
+}
+
+fn refresh_view_on_main(snapshot: Option<&TraySnapshot>, login_start: bool, phase: UpdateUiPhase) {
+    let mut view = build_tray_menu_view(snapshot, login_start);
+    apply_update_phase_view(&mut view, phase);
+    let menu = {
+        let Some(slot) = TRAY_CTX.get() else {
+            return;
+        };
+        let Ok(guard) = slot.lock() else {
+            return;
+        };
+        guard.as_ref().map(|ctx| ctx.menu as Id)
+    };
+    if let Some(menu) = menu {
+        unsafe { refresh_menu_from_view(menu, &view) };
+    }
+    update_cached_button_view(view.dim_icon, view.tooltip, true);
+}
+
+fn strip_update_phase_suffix(tooltip: &str) -> &str {
+    tooltip
+        .strip_suffix(PHASE_CHECKING_SUFFIX)
+        .or_else(|| tooltip.strip_suffix(PHASE_APPLYING_SUFFIX))
+        .unwrap_or(tooltip)
+}
+
+fn apply_update_phase_view(view: &mut TrayMenuView, phase: UpdateUiPhase) {
+    let base = strip_update_phase_suffix(&view.tooltip).to_owned();
+    match phase {
+        UpdateUiPhase::Idle => view.tooltip = base,
+        UpdateUiPhase::Checking => {
+            view.update_menu_title = "正在检查更新…".into();
+            view.update_menu_enabled = false;
+            view.tooltip = format!("{base}{PHASE_CHECKING_SUFFIX}");
+        }
+        UpdateUiPhase::Applying => {
+            view.update_menu_title = "正在准备更新…".into();
+            view.update_menu_enabled = false;
+            view.tooltip = format!("{base}{PHASE_APPLYING_SUFFIX}");
+        }
+    }
+}
+
+fn current_update_phase_arc() -> Option<Arc<AtomicU8>> {
+    let slot = TRAY_CTX.get()?;
+    let guard = slot.lock().ok()?;
+    guard.as_ref().map(|ctx| Arc::clone(&ctx.update_phase))
+}
+
+fn current_update_handles() -> Option<(PathBuf, Arc<AtomicU8>, PendingUpdateSlot)> {
+    let slot = TRAY_CTX.get()?;
+    let guard = slot.lock().ok()?;
+    let ctx = guard.as_ref()?;
+    Some((
+        ctx.config_root.clone(),
+        Arc::clone(&ctx.update_phase),
+        Arc::clone(&ctx.pending_update_ui),
+    ))
+}
+
+fn current_update_phase() -> UpdateUiPhase {
+    current_update_phase_arc()
+        .map(|flag| UpdateUiPhase::from_u8(flag.load(Ordering::Acquire)))
+        .unwrap_or(UpdateUiPhase::Idle)
 }
 
 fn check_update_reply(root: &Path) -> UpdateCheckReply {
@@ -623,6 +872,7 @@ fn build_tray_menu_view(snapshot: Option<&TraySnapshot>, login_start: bool) -> T
             dim_icon: true,
             login_start,
             update_menu_title: "检查更新".into(),
+            update_menu_enabled: true,
         };
     };
     let brand = if snap.pending_notice.is_empty() {
@@ -643,6 +893,7 @@ fn build_tray_menu_view(snapshot: Option<&TraySnapshot>, login_start: bool) -> T
             dim_icon: true,
             login_start,
             update_menu_title,
+            update_menu_enabled: true,
         };
     }
     if snap.online_count > 0 {
@@ -655,6 +906,7 @@ fn build_tray_menu_view(snapshot: Option<&TraySnapshot>, login_start: bool) -> T
             dim_icon: false,
             login_start,
             update_menu_title,
+            update_menu_enabled: true,
         };
     }
     if snap.enabled_count > 0 {
@@ -667,6 +919,7 @@ fn build_tray_menu_view(snapshot: Option<&TraySnapshot>, login_start: bool) -> T
             dim_icon: false,
             login_start,
             update_menu_title,
+            update_menu_enabled: true,
         };
     }
     TrayMenuView {
@@ -677,6 +930,7 @@ fn build_tray_menu_view(snapshot: Option<&TraySnapshot>, login_start: bool) -> T
         dim_icon: false,
         login_start,
         update_menu_title,
+        update_menu_enabled: true,
     }
 }
 
@@ -720,6 +974,11 @@ unsafe fn refresh_menu_from_view(menu: Id, view: &TrayMenuView) {
                 update_item,
                 sel("setTitle:"),
                 ns_string(&view.update_menu_title),
+            );
+            msg1_bool(
+                update_item,
+                sel("setEnabled:"),
+                if view.update_menu_enabled { YES } else { NO },
             );
         }
         let login_item = msg1_isize_id(menu, sel("itemWithTag:"), LOGIN_ITEM_TAG);
@@ -876,10 +1135,11 @@ fn spawn_tray_watcher(stop_flag: Arc<AtomicBool>, config_root: PathBuf) {
             thread::sleep(Duration::from_millis(120));
             ticks = ticks.wrapping_add(1);
             if ticks.is_multiple_of(BUTTON_SYNC_TICKS) && !stop_flag.load(Ordering::Acquire) {
-                let view = build_tray_menu_view(
+                let mut view = build_tray_menu_view(
                     fetch_tray_snapshot(&config_root).as_ref(),
                     super::is_login_start_enabled(),
                 );
+                apply_update_phase_view(&mut view, current_update_phase());
                 update_cached_button_view(view.dim_icon, view.tooltip, false);
             }
         }
@@ -1155,8 +1415,9 @@ unsafe fn msg_other_event(
 #[cfg(test)]
 mod tests {
     use super::{
-        TRAY_ICON_PT_SIZE, TraySnapshot, action_for_tag, build_control_write_request,
-        build_tray_menu_view, format_update_alert, parse_tray_snapshot,
+        TRAY_ICON_PT_SIZE, TraySnapshot, UpdateUiPhase, action_for_tag, apply_update_phase_view,
+        build_control_write_request, build_tray_menu_view, format_update_alert,
+        parse_tray_snapshot, strip_update_phase_suffix,
     };
     use crate::control::contract::ControlOp;
     use crate::platform::macos::MenuAction;
@@ -1302,5 +1563,27 @@ mod tests {
             body("ATLink 0.4.0 支持离线更新"),
             "ATLink 0.4.0 支持离线更新"
         );
+    }
+
+    #[test]
+    fn update_phase_view_disables_item_and_avoids_duplicate_tooltip_suffix() {
+        let mut view = build_tray_menu_view(None, false);
+        assert!(view.update_menu_enabled);
+        let base_tip = view.tooltip.clone();
+
+        apply_update_phase_view(&mut view, UpdateUiPhase::Checking);
+        assert!(!view.update_menu_enabled);
+        assert_eq!(view.update_menu_title, "正在检查更新…");
+        assert!(view.tooltip.starts_with(&base_tip));
+        assert!(view.tooltip.ends_with(" · 正在检查更新…"));
+
+        apply_update_phase_view(&mut view, UpdateUiPhase::Applying);
+        assert!(!view.update_menu_enabled);
+        assert_eq!(view.update_menu_title, "正在准备更新…");
+        assert_eq!(strip_update_phase_suffix(&view.tooltip), base_tip);
+        assert!(!view.tooltip.contains("正在检查更新"));
+
+        apply_update_phase_view(&mut view, UpdateUiPhase::Idle);
+        assert_eq!(view.tooltip, base_tip);
     }
 }

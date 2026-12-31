@@ -143,8 +143,17 @@ fn http_get_bounded(
     max_bytes: u64,
     timeout_secs: u64,
 ) -> Result<(u16, Vec<u8>)> {
-    validate_remote_url(url, allow_loopback)?;
     let agent = build_http_agent(timeout_secs);
+    http_get_bounded_with(&agent, url, allow_loopback, max_bytes)
+}
+
+fn http_get_bounded_with(
+    agent: &ureq::Agent,
+    url: &str,
+    allow_loopback: bool,
+    max_bytes: u64,
+) -> Result<(u16, Vec<u8>)> {
+    validate_remote_url(url, allow_loopback)?;
     let mut response = agent
         .get(url)
         .header("User-Agent", concat!("atlink/", env!("CARGO_PKG_VERSION")))
@@ -186,9 +195,12 @@ pub fn fetch_remote_manifest(cfg: &RemoteUpdateConfig) -> Result<Value> {
         .map_err(|_| UpdateError::new("bad-manifest", "远端更新清单不是合法 JSON"))
 }
 
-fn http_head_content_length(url: &str, allow_loopback: bool, timeout_secs: u64) -> Option<u64> {
+fn http_head_content_length_with(
+    agent: &ureq::Agent,
+    url: &str,
+    allow_loopback: bool,
+) -> Option<u64> {
     validate_remote_url(url, allow_loopback).ok()?;
-    let agent = build_http_agent(timeout_secs);
     let response = agent
         .head(url)
         .header("User-Agent", concat!("atlink/", env!("CARGO_PKG_VERSION")))
@@ -220,15 +232,38 @@ fn probe_cdn_release_packages(
     cfg: &RemoteUpdateConfig,
     manifest: &VerifiedManifest,
 ) -> Option<BTreeMap<String, PackageBytes>> {
+    let urls: Vec<_> = manifest
+        .packages
+        .iter()
+        .map(|pkg| {
+            let url = cdn_tarball_url(&cfg.manifest_url, &manifest.version, &pkg.file)?;
+            Some((pkg.name.as_str(), pkg.size, url))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    // 复用单个 ureq::Agent 连接池并并发探测五个镜像包，避免多次串行 TLS 握手。
+    let agent = build_http_agent(HTTP_JSON_TIMEOUT_SECS);
+    let results: Vec<Option<String>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = urls
+            .iter()
+            .map(|(name, expected_size, url)| {
+                let agent = &agent;
+                let allow_loopback = cfg.allow_loopback;
+                scope.spawn(move || {
+                    let len = http_head_content_length_with(agent, url, allow_loopback)?;
+                    (len == *expected_size).then(|| (*name).to_string())
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().ok().flatten())
+            .collect()
+    });
     let mut out = BTreeMap::new();
-    for pkg in &manifest.packages {
-        let url = cdn_tarball_url(&cfg.manifest_url, &manifest.version, &pkg.file)?;
-        let len = http_head_content_length(&url, cfg.allow_loopback, HTTP_JSON_TIMEOUT_SECS)?;
-        if len != pkg.size {
-            return None;
-        }
+    for item in results {
+        let name = item?;
         out.insert(
-            pkg.name.clone(),
+            name,
             PackageBytes {
                 status: "published".into(),
                 bytes: Vec::new(),
@@ -239,55 +274,84 @@ fn probe_cdn_release_packages(
     (out.len() == RELEASE_PACKAGES.len()).then_some(out)
 }
 
-/// 逐包核验 npmjs 上五个公开包是否已全部可见，不信任同源返回的 digest。
+/// 并发核验 npmjs 上五个公开包是否已全部可见，不信任同源返回的 digest。
 pub fn probe_npm_release_packages(
     cfg: &RemoteUpdateConfig,
     version: &str,
 ) -> Result<BTreeMap<String, PackageBytes>> {
+    let agent = build_http_agent(HTTP_JSON_TIMEOUT_SECS);
+    let results: Vec<Result<(String, PackageBytes)>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = RELEASE_PACKAGES
+            .iter()
+            .map(|name| {
+                let agent = &agent;
+                let url = npm_package_version_url(&cfg.registry_url, name, version);
+                let allow_loopback = cfg.allow_loopback;
+                scope.spawn(move || {
+                    probe_single_npm_package(agent, name, &url, version, allow_loopback)
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| {
+                h.join().unwrap_or_else(|_| {
+                    Err(UpdateError::new(
+                        "network-interrupt",
+                        "查询 npmjs 包状态异常",
+                    ))
+                })
+            })
+            .collect()
+    });
     let mut out = BTreeMap::new();
-    for name in RELEASE_PACKAGES {
-        let url = npm_package_version_url(&cfg.registry_url, name, version);
-        let (status, bytes) = http_get_bounded(
-            &url,
-            cfg.allow_loopback,
-            MAX_JSON_BYTES,
-            HTTP_JSON_TIMEOUT_SECS,
-        )?;
-        if status == 404 {
-            out.insert(
-                name.into(),
-                PackageBytes {
-                    status: "missing".into(),
-                    bytes: Vec::new(),
-                    reported_digest: None,
-                },
-            );
-            continue;
-        }
-        if status != 200 {
-            return Err(UpdateError::new(
-                "network-interrupt",
-                format!("查询 npmjs 包状态失败（HTTP {status}）"),
-            ));
-        }
-        let meta: Value = serde_json::from_slice(&bytes)
-            .map_err(|_| UpdateError::new("network-interrupt", "npmjs 元数据格式异常"))?;
-        let published = meta.get("version").and_then(Value::as_str) == Some(version)
-            && meta
-                .get("dist")
-                .and_then(|dist| dist.get("tarball"))
-                .and_then(Value::as_str)
-                .is_some();
-        out.insert(
+    for res in results {
+        let (name, pkg) = res?;
+        out.insert(name, pkg);
+    }
+    Ok(out)
+}
+
+fn probe_single_npm_package(
+    agent: &ureq::Agent,
+    name: &str,
+    url: &str,
+    version: &str,
+    allow_loopback: bool,
+) -> Result<(String, PackageBytes)> {
+    let (status, bytes) = http_get_bounded_with(agent, url, allow_loopback, MAX_JSON_BYTES)?;
+    if status == 404 {
+        return Ok((
             name.into(),
             PackageBytes {
-                status: if published { "published" } else { "missing" }.into(),
+                status: "missing".into(),
                 bytes: Vec::new(),
                 reported_digest: None,
             },
-        );
+        ));
     }
-    Ok(out)
+    if status != 200 {
+        return Err(UpdateError::new(
+            "network-interrupt",
+            format!("查询 npmjs 包状态失败（HTTP {status}）"),
+        ));
+    }
+    let meta: Value = serde_json::from_slice(&bytes)
+        .map_err(|_| UpdateError::new("network-interrupt", "npmjs 元数据格式异常"))?;
+    let published = meta.get("version").and_then(Value::as_str) == Some(version)
+        && meta
+            .get("dist")
+            .and_then(|dist| dist.get("tarball"))
+            .and_then(Value::as_str)
+            .is_some();
+    Ok((
+        name.into(),
+        PackageBytes {
+            status: if published { "published" } else { "missing" }.into(),
+            bytes: Vec::new(),
+            reported_digest: None,
+        },
+    ))
 }
 
 /// 通过 HTTPS 从 npmjs 拉取本机平台 `.tgz`，随后交由 `download_verified` 按签名清单核对 size/SHA-256。
@@ -508,6 +572,127 @@ mod tests {
             npm_tarball_url("https://registry.npmjs.org", "@artec/atlink", "0.3.3"),
             "https://registry.npmjs.org/@artec/atlink/-/atlink-0.3.3.tgz"
         );
+    }
+
+    #[test]
+    fn concurrent_probe_runs_in_parallel_and_falls_back_to_npm_on_cdn_404() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::{Duration, Instant};
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind slow mock");
+        let addr = listener.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_srv = Arc::clone(&stop);
+        let cdn_ok = Arc::new(AtomicBool::new(true));
+        let cdn_ok_srv = Arc::clone(&cdn_ok);
+        listener.set_nonblocking(true).unwrap();
+
+        let server = thread::spawn(move || {
+            let mut workers = Vec::new();
+            while !stop_srv.load(Ordering::Acquire) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let cdn_ok = Arc::clone(&cdn_ok_srv);
+                        workers.push(thread::spawn(move || {
+                            let mut buf = [0u8; 2048];
+                            let n = stream.read(&mut buf).unwrap_or(0);
+                            let req = String::from_utf8_lossy(&buf[..n]);
+                            let first = req.lines().next().unwrap_or("");
+                            let mut parts = first.split_whitespace();
+                            let method = parts.next().unwrap_or("");
+                            let path = parts.next().unwrap_or("");
+                            thread::sleep(Duration::from_millis(120));
+                            if method == "HEAD" && path.starts_with("/atlink/v0.5.1/") {
+                                let resp = if cdn_ok.load(Ordering::Acquire) {
+                                    "HTTP/1.1 200 OK\r\nContent-Length: 42\r\nConnection: close\r\n\r\n"
+                                } else {
+                                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                                };
+                                let _ = stream.write_all(resp.as_bytes());
+                            } else if method == "GET" && path.starts_with("/@artec/") {
+                                let body = r#"{"version":"0.5.1","dist":{"tarball":"http://127.0.0.1/pkg.tgz"}}"#;
+                                let resp = format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                    body.len(),
+                                    body
+                                );
+                                let _ = stream.write_all(resp.as_bytes());
+                            }
+                        }));
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+            for w in workers {
+                let _ = w.join();
+            }
+        });
+
+        let cfg = RemoteUpdateConfig {
+            manifest_url: format!("http://{addr}/atlink/latest.json"),
+            registry_url: format!("http://{addr}"),
+            allow_loopback: true,
+        };
+        let manifest = VerifiedManifest {
+            raw: serde_json::json!({}),
+            version: "0.5.1".into(),
+            sequence: 10,
+            min_launcher_version: "0.2.1".into(),
+            storage_min: 1,
+            storage_max: 1,
+            release_notes: String::new(),
+            packages: RELEASE_PACKAGES
+                .iter()
+                .map(|name| SignedPackage {
+                    name: (*name).into(),
+                    version: "0.5.1".into(),
+                    role: if *name == "@artec/atlink" {
+                        "launcher"
+                    } else {
+                        "platform"
+                    }
+                    .into(),
+                    platform: None,
+                    arch: None,
+                    size: 42,
+                    digest_hex: "0".repeat(64),
+                    file: tarball_filename(name, "0.5.1"),
+                })
+                .collect(),
+            yanked: Vec::new(),
+            revoked: Vec::new(),
+            revoked_key_ids: Vec::new(),
+            key_id: "ed25519:test".into(),
+        };
+
+        let t0 = Instant::now();
+        let cdn_res = probe_release_packages(&cfg, &manifest).expect("parallel cdn probe");
+        let cdn_elapsed = t0.elapsed();
+        assert_eq!(cdn_res.len(), 5);
+        assert!(cdn_res.values().all(|item| item.status == "published"));
+        assert!(
+            cdn_elapsed < Duration::from_millis(450),
+            "CDN 五包探测应并发执行，实际耗时 {cdn_elapsed:?}"
+        );
+
+        cdn_ok.store(false, Ordering::Release);
+        let t1 = Instant::now();
+        let npm_res = probe_release_packages(&cfg, &manifest).expect("parallel npm fallback");
+        let npm_elapsed = t1.elapsed();
+        assert_eq!(npm_res.len(), 5);
+        assert!(npm_res.values().all(|item| item.status == "published"));
+        assert!(
+            npm_elapsed < Duration::from_millis(550),
+            "CDN 404 回退 npmjs 五包探测应并发执行，实际耗时 {npm_elapsed:?}"
+        );
+
+        stop.store(true, Ordering::Release);
+        server.join().unwrap();
     }
 
     #[test]

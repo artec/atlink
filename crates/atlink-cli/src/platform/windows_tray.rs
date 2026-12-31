@@ -34,6 +34,27 @@ pub struct TraySnapshot {
     pub update_available_version: Option<String>,
 }
 
+const PHASE_CHECKING_SUFFIX: &str = " · 正在检查更新…";
+const PHASE_APPLYING_SUFFIX: &str = " · 正在准备更新…";
+
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateUiPhase {
+    Idle = 0,
+    Checking = 1,
+    Applying = 2,
+}
+
+impl UpdateUiPhase {
+    pub fn from_u8(raw: u8) -> Self {
+        match raw {
+            1 => Self::Checking,
+            2 => Self::Applying,
+            _ => Self::Idle,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrayMenuView {
     pub status_line: String,
@@ -42,6 +63,31 @@ pub struct TrayMenuView {
     pub can_resume: bool,
     pub login_start: bool,
     pub update_menu_title: String,
+    pub update_menu_enabled: bool,
+}
+
+pub fn strip_update_phase_suffix(tooltip: &str) -> &str {
+    tooltip
+        .strip_suffix(PHASE_CHECKING_SUFFIX)
+        .or_else(|| tooltip.strip_suffix(PHASE_APPLYING_SUFFIX))
+        .unwrap_or(tooltip)
+}
+
+pub fn apply_update_phase_view(view: &mut TrayMenuView, phase: UpdateUiPhase) {
+    let base = strip_update_phase_suffix(&view.tooltip).to_owned();
+    match phase {
+        UpdateUiPhase::Idle => view.tooltip = base,
+        UpdateUiPhase::Checking => {
+            view.update_menu_title = "正在检查更新…".into();
+            view.update_menu_enabled = false;
+            view.tooltip = format!("{base}{PHASE_CHECKING_SUFFIX}");
+        }
+        UpdateUiPhase::Applying => {
+            view.update_menu_title = "正在准备更新…".into();
+            view.update_menu_enabled = false;
+            view.tooltip = format!("{base}{PHASE_APPLYING_SUFFIX}");
+        }
+    }
 }
 
 /// 从标准 `.ico` 字节流挑选最贴近 `desired_px`（如 `SM_CXSMICON`）的图标帧，返回 `(w, h, frame_bytes)`。
@@ -233,6 +279,7 @@ pub fn build_tray_menu_view(snapshot: Option<&TraySnapshot>, login_start: bool) 
             can_resume: false,
             login_start,
             update_menu_title: "检查更新".into(),
+            update_menu_enabled: true,
         };
     };
     let brand = if snap.pending_notice.is_empty() {
@@ -272,6 +319,7 @@ pub fn build_tray_menu_view(snapshot: Option<&TraySnapshot>, login_start: bool) 
         can_resume,
         login_start,
         update_menu_title,
+        update_menu_enabled: true,
     }
 }
 
@@ -335,7 +383,7 @@ pub mod win32 {
     use crate::platform::windows::{TrayIconSlot, raster_tray_icon, runtime};
     use serde_json::json;
     use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
     use std::sync::{Arc, Mutex};
     use std::thread;
     use std::time::{Duration, Instant};
@@ -373,7 +421,7 @@ pub mod win32 {
     struct TrayContext {
         config_root: PathBuf,
         stop_flag: Arc<AtomicBool>,
-        update_busy: Arc<AtomicBool>,
+        update_phase: Arc<AtomicU8>,
         view: Arc<Mutex<TrayMenuView>>,
         hwnd: HWND,
         icon: HICON,
@@ -466,11 +514,12 @@ pub mod win32 {
         let initial_login = is_login_start_enabled(config_root);
         let initial_view = build_tray_menu_view(initial_snap.as_ref(), initial_login);
         let stop_flag = Arc::new(AtomicBool::new(false));
+        let update_phase = Arc::new(AtomicU8::new(UpdateUiPhase::Idle as u8));
         let view = Arc::new(Mutex::new(initial_view));
         let mut ctx = Box::new(TrayContext {
             config_root: config_root.to_path_buf(),
             stop_flag: Arc::clone(&stop_flag),
-            update_busy: Arc::new(AtomicBool::new(false)),
+            update_phase: Arc::clone(&update_phase),
             view: Arc::clone(&view),
             hwnd: 0,
             icon: 0,
@@ -485,6 +534,7 @@ pub mod win32 {
             ctx.hwnd,
             config_root.to_path_buf(),
             Arc::clone(&stop_flag),
+            Arc::clone(&update_phase),
             Arc::clone(&view),
         );
         message_loop();
@@ -723,7 +773,17 @@ pub mod win32 {
             "恢复",
         );
         append_sep(menu);
-        append_text(menu, MF_STRING, MENU_ID_UPDATE, &view.update_menu_title);
+        append_text(
+            menu,
+            MF_STRING
+                | if view.update_menu_enabled {
+                    0
+                } else {
+                    MF_GRAYED | MF_DISABLED
+                },
+            MENU_ID_UPDATE,
+            &view.update_menu_title,
+        );
         append_text(
             menu,
             MF_STRING
@@ -776,6 +836,7 @@ pub mod win32 {
     fn dispatch_menu_command(ctx: &TrayContext, cmd: u16) {
         let root = ctx.config_root.clone();
         let view = Arc::clone(&ctx.view);
+        let phase = Arc::clone(&ctx.update_phase);
         let hwnd = ctx.hwnd;
         match cmd {
             MENU_ID_OPEN => {
@@ -790,7 +851,7 @@ pub mod win32 {
                     {
                         show_message("暂停失败", &err, MB_OK | MB_ICONWARNING);
                     }
-                    refresh_shared_view(hwnd, &root, &view);
+                    refresh_shared_view(hwnd, &root, &view, &phase);
                 });
             }
             MENU_ID_RESUME => {
@@ -800,18 +861,25 @@ pub mod win32 {
                     {
                         show_message("恢复失败", &err, MB_OK | MB_ICONWARNING);
                     }
-                    refresh_shared_view(hwnd, &root, &view);
+                    refresh_shared_view(hwnd, &root, &view, &phase);
                 });
             }
             MENU_ID_UPDATE => {
-                let busy = Arc::clone(&ctx.update_busy);
-                if busy.swap(true, Ordering::AcqRel) {
+                if phase
+                    .compare_exchange(
+                        UpdateUiPhase::Idle as u8,
+                        UpdateUiPhase::Checking as u8,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    )
+                    .is_err()
+                {
                     return;
                 }
+                // 立即刷新菜单项与通知区 tooltip，让用户第一时间看到正在检查。
+                set_phase_view(hwnd, &view, UpdateUiPhase::Checking);
                 thread::spawn(move || {
-                    handle_update_click(&root);
-                    refresh_shared_view(hwnd, &root, &view);
-                    busy.store(false, Ordering::Release);
+                    handle_update_click(hwnd, &root, &view, &phase);
                 });
             }
             MENU_ID_LOGIN_START => {
@@ -820,7 +888,7 @@ pub mod win32 {
                     if let Err(err) = set_login_start(&root, next) {
                         show_message("登录时启动设置失败", &err.message, MB_OK | MB_ICONWARNING);
                     }
-                    refresh_shared_view(hwnd, &root, &view);
+                    refresh_shared_view(hwnd, &root, &view, &phase);
                 });
             }
             MENU_ID_QUIT => {
@@ -837,7 +905,22 @@ pub mod win32 {
         }
     }
 
-    fn handle_update_click(root: &Path) {
+    fn set_phase_view(hwnd: HWND, view: &Arc<Mutex<TrayMenuView>>, phase: UpdateUiPhase) {
+        {
+            let mut guard = view.lock().expect("view");
+            apply_update_phase_view(&mut guard, phase);
+        }
+        unsafe {
+            PostMessageW(hwnd, WM_SYNC_TRAY, 0, 0);
+        }
+    }
+
+    fn handle_update_click(
+        hwnd: HWND,
+        root: &Path,
+        view: &Arc<Mutex<TrayMenuView>>,
+        phase: &Arc<AtomicU8>,
+    ) {
         let (available, version, reason, notes) = match send_control_write(
             root,
             ControlOp::Update,
@@ -869,17 +952,24 @@ pub mod win32 {
         };
         let message = format_update_alert(available, version.as_deref(), &reason, &notes);
         if !available {
+            phase.store(UpdateUiPhase::Idle as u8, Ordering::Release);
+            refresh_shared_view(hwnd, root, view, phase);
             show_message("检查更新", &message, MB_OK | MB_ICONINFORMATION);
             return;
         }
         let title = format!("发现新版本 {}", version.as_deref().unwrap_or("新版本"));
         if show_message(&title, &message, MB_YESNO | MB_ICONINFORMATION) == IDYES {
-            match send_control_write(
+            phase.store(UpdateUiPhase::Applying as u8, Ordering::Release);
+            set_phase_view(hwnd, view, UpdateUiPhase::Applying);
+            let apply_res = send_control_write(
                 root,
                 ControlOp::Update,
                 "tray-update-apply",
-                json!({ "action": "apply" }),
-            ) {
+                json!({ "action": "apply", "skipPrecheck": true }),
+            );
+            phase.store(UpdateUiPhase::Idle as u8, Ordering::Release);
+            refresh_shared_view(hwnd, root, view, phase);
+            match apply_res {
                 Ok(_) => {
                     show_message(
                         "正在更新 ATLink",
@@ -891,6 +981,9 @@ pub mod win32 {
                     show_message("启动更新失败", &err, MB_OK | MB_ICONWARNING);
                 }
             }
+        } else {
+            phase.store(UpdateUiPhase::Idle as u8, Ordering::Release);
+            refresh_shared_view(hwnd, root, view, phase);
         }
     }
 
@@ -925,6 +1018,7 @@ pub mod win32 {
         hwnd: HWND,
         root: PathBuf,
         stop_flag: Arc<AtomicBool>,
+        phase: Arc<AtomicU8>,
         view: Arc<Mutex<TrayMenuView>>,
     ) {
         thread::spawn(move || {
@@ -952,7 +1046,11 @@ pub mod win32 {
                 } else {
                     down_streak = 0;
                 }
-                let next = build_tray_menu_view(snap.as_ref(), is_login_start_enabled(&root));
+                let mut next = build_tray_menu_view(snap.as_ref(), is_login_start_enabled(&root));
+                apply_update_phase_view(
+                    &mut next,
+                    UpdateUiPhase::from_u8(phase.load(Ordering::Acquire)),
+                );
                 let mut guard = view.lock().expect("view");
                 if *guard != next {
                     *guard = next;
@@ -965,9 +1063,18 @@ pub mod win32 {
         });
     }
 
-    fn refresh_shared_view(hwnd: HWND, root: &Path, view: &Arc<Mutex<TrayMenuView>>) {
+    fn refresh_shared_view(
+        hwnd: HWND,
+        root: &Path,
+        view: &Arc<Mutex<TrayMenuView>>,
+        phase: &Arc<AtomicU8>,
+    ) {
         let snap = fetch_tray_snapshot(root);
-        let next = build_tray_menu_view(snap.as_ref(), is_login_start_enabled(root));
+        let mut next = build_tray_menu_view(snap.as_ref(), is_login_start_enabled(root));
+        apply_update_phase_view(
+            &mut next,
+            UpdateUiPhase::from_u8(phase.load(Ordering::Acquire)),
+        );
         *view.lock().expect("view") = next;
         unsafe {
             PostMessageW(hwnd, WM_SYNC_TRAY, 0, 0);
@@ -1450,5 +1557,26 @@ mod tests {
         assert_eq!(theme_from_registry_dword(Some(1)), TrayTheme::LightTaskbar);
         assert_eq!(theme_from_registry_dword(Some(0)), TrayTheme::DarkTaskbar);
         assert_eq!(theme_from_registry_dword(None), TrayTheme::DarkTaskbar);
+    }
+
+    #[test]
+    fn update_phase_view_disables_item_and_avoids_duplicate_tooltip_suffix() {
+        let mut view = build_tray_menu_view(None, false);
+        assert!(view.update_menu_enabled);
+        let base_tip = view.tooltip.clone();
+
+        apply_update_phase_view(&mut view, UpdateUiPhase::Checking);
+        assert!(!view.update_menu_enabled);
+        assert_eq!(view.update_menu_title, "正在检查更新…");
+        assert!(view.tooltip.ends_with(" · 正在检查更新…"));
+
+        apply_update_phase_view(&mut view, UpdateUiPhase::Applying);
+        assert!(!view.update_menu_enabled);
+        assert_eq!(view.update_menu_title, "正在准备更新…");
+        assert_eq!(strip_update_phase_suffix(&view.tooltip), base_tip);
+        assert!(!view.tooltip.contains("正在检查更新"));
+
+        apply_update_phase_view(&mut view, UpdateUiPhase::Idle);
+        assert_eq!(view.tooltip, base_tip);
     }
 }

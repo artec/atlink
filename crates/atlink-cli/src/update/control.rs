@@ -22,30 +22,32 @@ pub fn handle_control_update(
         return handle_set_auto_update(config_root, revision, generation, payload);
     }
     let req = request_from_payload(config_root, payload);
+    if action == "apply"
+        && can_skip_apply_precheck(payload)
+        && let Some((version, notes)) = cached_available_update(config_root)
+    {
+        return start_apply_response(
+            config_root,
+            revision,
+            generation,
+            &req,
+            Some(version),
+            notes,
+        );
+    }
     let outcome = check_update(&req);
     super::schedule::record_manual_check_outcome(config_root, &outcome);
     if action == "apply" {
         if !outcome.available {
             return ControlResponse::err(revision, generation, &outcome.reason);
         }
-        if let Err(err) = spawn_apply_worker(config_root, &req) {
-            return ControlResponse::err(revision, generation, &err);
-        }
-        return ControlResponse::ok(
+        return start_apply_response(
+            config_root,
             revision,
             generation,
-            json!({
-                "available": true,
-                "installed": false,
-                "started": true,
-                "stage": "checking",
-                "channel": "stable",
-                "version": outcome.version,
-                "currentVersion": env!("CARGO_PKG_VERSION"),
-                "reason": "started",
-                "notes": outcome.notes,
-                "autoUpdate": super::schedule::load_update_prefs(config_root).auto_update,
-            }),
+            &req,
+            outcome.version,
+            outcome.notes,
         );
     }
     ControlResponse::ok(
@@ -60,6 +62,52 @@ pub fn handle_control_update(
             "currentVersion": env!("CARGO_PKG_VERSION"),
             "reason": outcome.reason,
             "notes": outcome.notes,
+            "autoUpdate": super::schedule::load_update_prefs(config_root).auto_update,
+        }),
+    )
+}
+
+fn can_skip_apply_precheck(payload: &Value) -> bool {
+    payload.get("skipPrecheck").and_then(Value::as_bool) == Some(true)
+        && payload.get("manifest").is_none()
+        && payload.get("registry").is_none()
+}
+
+fn cached_available_update(config_root: &Path) -> Option<(String, String)> {
+    let state = super::schedule::load_update_check_state(config_root)?;
+    if !state.available {
+        return None;
+    }
+    let version = state.version?;
+    super::manifest::compare_stable_version(&version, env!("CARGO_PKG_VERSION"))
+        .is_ok_and(|ord| ord > 0)
+        .then_some((version, state.notes))
+}
+
+fn start_apply_response(
+    config_root: &Path,
+    revision: u64,
+    generation: u64,
+    req: &UpdateRequest,
+    version: Option<String>,
+    notes: String,
+) -> ControlResponse {
+    if let Err(err) = spawn_apply_worker(config_root, req) {
+        return ControlResponse::err(revision, generation, &err);
+    }
+    ControlResponse::ok(
+        revision,
+        generation,
+        json!({
+            "available": true,
+            "installed": false,
+            "started": true,
+            "stage": "checking",
+            "channel": "stable",
+            "version": version,
+            "currentVersion": env!("CARGO_PKG_VERSION"),
+            "reason": "started",
+            "notes": notes,
             "autoUpdate": super::schedule::load_update_prefs(config_root).auto_update,
         }),
     )
@@ -159,4 +207,88 @@ fn registry_from_payload(payload: &Value) -> BTreeMap<String, PackageBytes> {
         );
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{cached_available_update, can_skip_apply_precheck};
+    use crate::update::schedule::{UpdateCheckState, save_update_check_state};
+    use serde_json::json;
+
+    #[test]
+    fn skip_precheck_requires_explicit_flag_and_no_inline_sources() {
+        assert!(can_skip_apply_precheck(&json!({
+            "action": "apply",
+            "skipPrecheck": true
+        })));
+        assert!(!can_skip_apply_precheck(&json!({
+            "action": "apply"
+        })));
+        assert!(!can_skip_apply_precheck(&json!({
+            "action": "apply",
+            "skipPrecheck": true,
+            "manifest": { "schema": "nope" }
+        })));
+        assert!(!can_skip_apply_precheck(&json!({
+            "action": "apply",
+            "skipPrecheck": true,
+            "registry": {}
+        })));
+    }
+
+    #[test]
+    fn cached_available_update_only_accepts_strictly_newer_available_version() {
+        let root = std::env::temp_dir().join(format!(
+            "atlink-skip-precheck-{}",
+            atlink_client::generate_random_hex_id(6).unwrap()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        assert_eq!(cached_available_update(&root), None);
+
+        save_update_check_state(
+            &root,
+            &UpdateCheckState {
+                checked_at_ms: 1,
+                available: true,
+                version: Some(env!("CARGO_PKG_VERSION").into()),
+                reason: "complete".into(),
+                notes: "same".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(cached_available_update(&root), None);
+
+        save_update_check_state(
+            &root,
+            &UpdateCheckState {
+                checked_at_ms: 2,
+                available: true,
+                version: Some("99.0.0".into()),
+                reason: "complete".into(),
+                notes: "newer".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            cached_available_update(&root),
+            Some(("99.0.0".into(), "newer".into()))
+        );
+
+        save_update_check_state(
+            &root,
+            &UpdateCheckState {
+                checked_at_ms: 3,
+                available: false,
+                version: Some("99.0.0".into()),
+                reason: "yanked".into(),
+                notes: String::new(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(cached_available_update(&root), None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

@@ -91,6 +91,29 @@ mod unix {
         })
     }
 
+    pub struct AcceptedRequest {
+        stream: UnixStream,
+        request: ControlRequest,
+    }
+
+    impl AcceptedRequest {
+        pub fn request(&self) -> &ControlRequest {
+            &self.request
+        }
+
+        pub fn into_request(self) -> (SelfStream, ControlRequest) {
+            (SelfStream(self.stream), self.request)
+        }
+    }
+
+    pub struct SelfStream(UnixStream);
+
+    impl SelfStream {
+        pub fn reply(mut self, resp: &ControlResponse) -> Result<()> {
+            write_response(&mut self.0, resp)
+        }
+    }
+
     impl IpcServer {
         pub fn path(&self) -> &Path {
             &self.path
@@ -112,19 +135,30 @@ mod unix {
             Ok(stream)
         }
 
-        pub fn serve_one(
-            &self,
-            mut handler: impl FnMut(ControlRequest) -> ControlResponse,
-        ) -> Result<ControlResponse> {
+        pub fn accept_request(&self) -> Result<Option<AcceptedRequest>> {
             let mut stream = self.accept_one()?;
             let req = read_request(&mut stream)?;
             if let Err(err) = verify_hello(&req, &self.config_root) {
                 let resp = ControlResponse::err(0, 0, err.code);
                 write_response(&mut stream, &resp)?;
-                return Ok(resp);
+                return Ok(None);
             }
+            Ok(Some(AcceptedRequest {
+                stream,
+                request: req,
+            }))
+        }
+
+        pub fn serve_one(
+            &self,
+            mut handler: impl FnMut(ControlRequest) -> ControlResponse,
+        ) -> Result<ControlResponse> {
+            let Some(accepted) = self.accept_request()? else {
+                return Ok(ControlResponse::err(0, 0, "hello_rejected"));
+            };
+            let (stream, req) = accepted.into_request();
             let resp = handler(req);
-            write_response(&mut stream, &resp)?;
+            stream.reply(&resp)?;
             Ok(resp)
         }
     }
@@ -295,6 +329,29 @@ mod windows_pipe {
         })
     }
 
+    pub struct AcceptedRequest {
+        stream: NamedPipeStream,
+        request: ControlRequest,
+    }
+
+    impl AcceptedRequest {
+        pub fn request(&self) -> &ControlRequest {
+            &self.request
+        }
+
+        pub fn into_request(self) -> (SelfStream, ControlRequest) {
+            (SelfStream(self.stream), self.request)
+        }
+    }
+
+    pub struct SelfStream(NamedPipeStream);
+
+    impl SelfStream {
+        pub fn reply(mut self, resp: &ControlResponse) -> Result<()> {
+            write_response(&mut self.0, resp)
+        }
+    }
+
     impl IpcServer {
         pub fn path(&self) -> &Path {
             &self.path
@@ -312,19 +369,30 @@ mod windows_pipe {
             })
         }
 
-        pub fn serve_one(
-            &self,
-            mut handler: impl FnMut(ControlRequest) -> ControlResponse,
-        ) -> Result<ControlResponse> {
+        pub fn accept_request(&self) -> Result<Option<AcceptedRequest>> {
             let mut stream = self.accept_one()?;
             let req = read_request(&mut stream)?;
             if let Err(err) = verify_hello(&req, &self.config_root) {
                 let resp = ControlResponse::err(0, 0, err.code);
                 write_response(&mut stream, &resp)?;
-                return Ok(resp);
+                return Ok(None);
             }
+            Ok(Some(AcceptedRequest {
+                stream,
+                request: req,
+            }))
+        }
+
+        pub fn serve_one(
+            &self,
+            mut handler: impl FnMut(ControlRequest) -> ControlResponse,
+        ) -> Result<ControlResponse> {
+            let Some(accepted) = self.accept_request()? else {
+                return Ok(ControlResponse::err(0, 0, "hello_rejected"));
+            };
+            let (stream, req) = accepted.into_request();
             let resp = handler(req);
-            write_response(&mut stream, &resp)?;
+            stream.reply(&resp)?;
             Ok(resp)
         }
     }
