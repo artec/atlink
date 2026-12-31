@@ -27,6 +27,7 @@ import {
   loadProductionSigningKey,
   signProductionManifest,
   resolveNextSequence,
+  parseRemoteTagCommit,
   publishGithubReleaseManifest,
   resolveMacosSigningIdentity,
   renderMacosAppInfoPlist,
@@ -554,6 +555,83 @@ test("自动推送 GitHub Release：新建直接触发发布，已存在则覆�
   expect(mode2).toBe("updated");
   expect(calls2[1]).toEqual(["gh", "release", "upload", "v0.3.0", "/tmp/latest.json", "--clobber"]);
   expect(calls2[2]).toEqual(["gh", "workflow", "run", "mirror-r2.yml", "-f", "tag=v0.3.0"]);
+});
+
+test("GitHub Release tag 校验：复用匹配签名 tag、拒绝错位 tag、无 tag 时精确绑定 --target", () => {
+  const head = "896f54acce64e685b8064f79cf66ec0ff6e12f98";
+  const tagObj = "1bff3fcc543ab70d802bece0171245232fbb42b4";
+  const wrong = "f42d842c009a4913ca71c4c0f5c47f8e380a7928";
+
+  expect(
+    parseRemoteTagCommit(
+      `${tagObj}\trefs/tags/v0.5.0\n${head}\trefs/tags/v0.5.0^{}\n`,
+      "v0.5.0",
+    ),
+  ).toBe(head);
+  expect(parseRemoteTagCommit(`${head}\trefs/tags/v0.5.0\n`, "v0.5.0")).toBe(head);
+  expect(parseRemoteTagCommit("", "v0.5.0")).toBeNull();
+
+  // 1) 远端已有匹配签名 tag：传 --verify-tag，绝不偷打新 tag。
+  const matchedCalls: string[][] = [];
+  publishGithubReleaseManifest(
+    "0.5.0",
+    "/tmp/latest.json",
+    "ATLink 0.5.0",
+    (args) => {
+      matchedCalls.push(args);
+      if (args[1] === "release" && args[2] === "view") throw Error("not found");
+      if (args[1] === "ls-remote") {
+        return `${tagObj}\trefs/tags/v0.5.0\n${head}\trefs/tags/v0.5.0^{}\n`;
+      }
+      return "";
+    },
+    head,
+  );
+  expect(matchedCalls[2]).toContain("--verify-tag");
+  expect(matchedCalls[2]).not.toContain("--target");
+
+  // 2) 远端同名 tag 指向其他 commit：立即中止。
+  expect(() =>
+    publishGithubReleaseManifest(
+      "0.5.0",
+      "/tmp/latest.json",
+      "ATLink 0.5.0",
+      (args) => {
+        if (args[1] === "release" && args[2] === "view") throw Error("not found");
+        if (args[1] === "ls-remote") return `${wrong}\trefs/tags/v0.5.0\n`;
+        return "";
+      },
+      head,
+    ),
+  ).toThrow("不一致");
+
+  // 3) 远端无 tag：显式传 --target <headSha> 防止错位。
+  const targetCalls: string[][] = [];
+  publishGithubReleaseManifest(
+    "0.5.1",
+    "/tmp/latest.json",
+    "ATLink 0.5.1",
+    (args) => {
+      targetCalls.push(args);
+      if (args[1] === "release" && args[2] === "view") throw Error("not found");
+      if (args[1] === "ls-remote") return "";
+      return "";
+    },
+    head,
+  );
+  expect(targetCalls[2]).toEqual([
+    "gh",
+    "release",
+    "create",
+    "v0.5.1",
+    "/tmp/latest.json",
+    "--title",
+    "ATLink v0.5.1",
+    "--notes",
+    "ATLink 0.5.1",
+    "--target",
+    head,
+  ]);
 });
 
 test("macOS 签名配置、Info.plist 与 codesign 验签校验规则", () => {

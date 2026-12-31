@@ -1309,6 +1309,71 @@ export async function resolveNextSequence(
   return live.version === version ? live.sequence : live.sequence + 1;
 }
 
+/** 解析 `git ls-remote --tags origin refs/tags/<tag> refs/tags/<tag>^{}` 输出，优先返回 annotated tag 解引用后的 commit SHA。 */
+export function parseRemoteTagCommit(output: string, tag: string): string | null {
+  const ref = `refs/tags/${tag}`;
+  const peeledRef = `${ref}^{}`;
+  let direct: string | null = null;
+  let peeled: string | null = null;
+  for (const rawLine of output.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const [sha, name] = line.split(/\s+/);
+    if (!sha || !/^[0-9a-f]{40}$/i.test(sha)) continue;
+    if (name === peeledRef) peeled = sha.toLowerCase();
+    else if (name === ref) direct = sha.toLowerCase();
+  }
+  return peeled ?? direct;
+}
+
+function assertPushedReleaseCommit(
+  version: string,
+  exec: (args: string[], capture?: boolean) => string = (args, capture) =>
+    run(args, capture),
+): string {
+  const current = syncVersion(root);
+  if (current !== version) {
+    throw Error(
+      `当前 HEAD 版本为 ${current}，与发布目标 ${version} 不一致。\n请先运行 bun run bump ${version} → git commit → git push，再执行 bun run release ${version}。`,
+    );
+  }
+  const dirty = exec(
+    [
+      "git",
+      "status",
+      "--porcelain",
+      "--",
+      "Cargo.toml",
+      "Cargo.lock",
+      "npm/",
+    ],
+    true,
+  );
+  if (dirty) {
+    throw Error(
+      `版本文件存在未提交改动，无法保证 GitHub Release tag 指向正确提交。\n请先提交并推送版本 ${version} 改动（git commit → git push），再执行 bun run release ${version}。`,
+    );
+  }
+  const headSha = exec(["git", "rev-parse", "HEAD"], true).toLowerCase();
+  const remoteBranches = exec(["git", "branch", "-r", "--contains", headSha], true);
+  if (!remoteBranches) {
+    throw Error(
+      `当前提交 ${headSha.slice(0, 8)} 尚未推送到 GitHub 远端，为防止 tag 错位已中止发布。\n请先执行 git push（如需签名 tag，可先 git tag -s v${version} && git push origin v${version}），再执行 bun run release ${version}。`,
+    );
+  }
+  const tag = "v" + version;
+  const remoteTagSha = parseRemoteTagCommit(
+    exec(["git", "ls-remote", "--tags", "origin", `refs/tags/${tag}`, `refs/tags/${tag}^{}`], true),
+    tag,
+  );
+  if (remoteTagSha && remoteTagSha !== headSha) {
+    throw Error(
+      `远端已存在标签 ${tag}，但它指向 ${remoteTagSha.slice(0, 8)}，与当前提交 ${headSha.slice(0, 8)} 不一致，已中止发布以防张冠李戴。`,
+    );
+  }
+  return headSha;
+}
+
 /** 将已签名的 latest.json 挂到 GitHub Release，自动触发 mirror-r2.yml 上传至 R2 CDN。 */
 export function publishGithubReleaseManifest(
   version: string,
@@ -1316,6 +1381,7 @@ export function publishGithubReleaseManifest(
   notes: string,
   exec: (args: string[], capture?: boolean) => string = (args, capture) =>
     run(args, capture),
+  targetCommit?: string,
 ) {
   const tag = "v" + version;
   let exists = false;
@@ -1326,7 +1392,7 @@ export function publishGithubReleaseManifest(
     exists = false;
   }
   if (!exists) {
-    exec([
+    const args = [
       "gh",
       "release",
       "create",
@@ -1336,7 +1402,36 @@ export function publishGithubReleaseManifest(
       "ATLink " + tag,
       "--notes",
       notes,
-    ]);
+    ];
+    if (targetCommit) {
+      const normalizedTarget = targetCommit.toLowerCase();
+      const remoteTagSha = parseRemoteTagCommit(
+        exec(
+          [
+            "git",
+            "ls-remote",
+            "--tags",
+            "origin",
+            `refs/tags/${tag}`,
+            `refs/tags/${tag}^{}`,
+          ],
+          true,
+        ),
+        tag,
+      );
+      if (remoteTagSha) {
+        if (remoteTagSha !== normalizedTarget) {
+          throw Error(
+            `远端已存在标签 ${tag}，但它指向 ${remoteTagSha.slice(0, 8)}，与当前提交 ${normalizedTarget.slice(0, 8)} 不一致，已中止创建 Release。`,
+          );
+        }
+        // 远端已有同名 tag（例如负责人手工 SSH 签名推送），显式复用而不让 gh 新建未签名 tag。
+        args.push("--verify-tag");
+      } else {
+        args.push("--target", normalizedTarget);
+      }
+    }
+    exec(args);
     return "created";
   }
   exec(["gh", "release", "upload", tag, manifestFile, "--clobber"]);
@@ -1344,7 +1439,12 @@ export function publishGithubReleaseManifest(
   return "updated";
 }
 
-async function publishCdnUpdate(out: string, version: string, notes: string) {
+async function publishCdnUpdate(
+  out: string,
+  version: string,
+  notes: string,
+  targetCommit: string,
+) {
   const keyPath = defaultProductionKeyPath();
   if (!existsSync(keyPath)) {
     console.warn(
@@ -1362,7 +1462,13 @@ async function publishCdnUpdate(out: string, version: string, notes: string) {
   });
   verifyManifest(signed, PRODUCTION_TRUST_ROOT, { allowTestTrustRoot: false });
   console.log("✓ 已自动签名更新清单", outFile, `(sequence=${sequence})`);
-  const mode = publishGithubReleaseManifest(version, outFile, notes);
+  const mode = publishGithubReleaseManifest(
+    version,
+    outFile,
+    notes,
+    undefined,
+    targetCommit,
+  );
   console.log(
     mode === "created"
       ? `✓ 已发布 GitHub Release v${version}，GitHub Actions 将自动验签并更新 cdn.artec.net/atlink/latest.json`
@@ -1464,6 +1570,7 @@ async function mainCommand() {
   }
   const version = versionFor(current, resume ? current : arg);
   console.log("ATLink", current, "→", version);
+  let releaseCommit: string | undefined;
   if (action === "publish") {
     const scoped = run(["npm", "config", "get", "@artec:registry"], true);
     if (
@@ -1471,6 +1578,9 @@ async function mainCommand() {
       scoped.replace(/\/$/, "") !== registry.slice(0, -1)
     )
       throw Error("请检查 @artec:registry，目标必须为 npmjs");
+    if (!skipCdn) {
+      releaseCommit = assertPushedReleaseCommit(version);
+    }
     if (!resume) {
       // 编译前先检查之前的部分发布，避免覆盖续发所需的原始压缩包。
       for (const name of [...names].reverse()) {
@@ -1503,7 +1613,12 @@ async function mainCommand() {
     try {
       await publish(out, version, resume);
       if (!skipCdn) {
-        await publishCdnUpdate(out, version, notesOpt ?? `ATLink ${version}`);
+        await publishCdnUpdate(
+          out,
+          version,
+          notesOpt ?? `ATLink ${version}`,
+          releaseCommit ?? assertPushedReleaseCommit(version),
+        );
       }
     } catch (e) {
       console.error(
